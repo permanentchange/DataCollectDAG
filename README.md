@@ -368,7 +368,8 @@ When fresh input timestamps show sustained lag and complete groups stop being
 accepted, collection closes the recording, finishes admitted writes and rebuilds
 the affected subscriptions asynchronously. Retries continue while the session
 stays `RUNNING`; `last_error` reports `input_recovery:` until a new complete group
-is accepted. Manual pause, stop and shutdown take priority. Set `enabled: false`
+is accepted. Recovery clears its own active alarm; the cumulative warning count
+remains. Manual pause, stop and shutdown take priority. Set `enabled: false`
 to disable this recovery. All sensors must still share a valid source clock.
 
 Looping bag playback starts a new capture epoch on source-time rollback. Other
@@ -418,6 +419,12 @@ Inspect the delivered dataset with the standalone offline viewer:
 /usr/bin/python3 tools/nuscenes/viewer.py DELIVERY_DIR -o DELIVERY_DIR_viewer --open
 ```
 
+Export and preview outputs must be new paths. After generation, open
+`DELIVERY_DIR_viewer/index.html` in modern Chrome or Edge with Canvas and
+`DecompressionStream` support. The page works offline without a web server.
+Preview generation uses the base Python dependencies and OpenCV; it needs no
+Plotly installation.
+
 The page places a large BEV beside the selected camera, with raw-image thumbnails
 below. It generates `index.html`, a BEV for each frame and interactive point-cloud
 overlays for every camera. Open the HTML directly to browse recordings, switch
@@ -427,6 +434,17 @@ start with X/Y −50…50 m and Z −3…5 m. Adjust XYZ bounds and screen-pixel
 point size directly in HTML; the BEV remains independent. CLI `--pcd-range` and
 `--point-size` set initial values. The original stays fully visible beneath the
 Canvas layer, with a separate projection opacity control.
+Expand “投影范围 (XYZ)” to edit the projection bounds; use “点径” to adjust
+0.5–8 CSS pixels. Projection opacity starts at 50%. Uncheck “显示点云投影” to
+inspect the original at the same zoom, or use “重置参数” to restore initial
+settings. Range and point-size changes carry across frames and cameras; color
+mode/limits and BEV settings are chosen when generating the preview.
+
+Generation stores compressed point data for all frames, which adds disk usage
+and generation work. The browser loads only the requested frame and keeps at
+most two decoded frames. Changing the initial projection range does not reduce
+the stored points or prevent expanding that range later.
+
 Images are referenced by relative paths; keep the delivery and preview directories in
 the same relative positions when moving them. Both tools run from the checkout;
 their options are documented in the [tool guide](tools/README.md#custom-nuscenes-offline-viewer).
@@ -486,7 +504,12 @@ The checkout includes a separate toolkit; it is not an installed `data_collect_d
 | `ros` | `sync`, `record`, `camera-reset` |
 | `monitor` | `jetson`, `report` |
 
-Existing script paths delegate to shared implementations in `tools/lib/`. The toolkit supports offline HTML viewers, pinhole/fisheye camera projection, hard-link dataset preparation, ZIP archives and vehicle diagnostics. Optional tool dependencies remain separate from the base install. See the [toolkit guide](tools/README.md) for dependencies, defaults, compatibility details and complete workflows.
+The grouped commands and their script wrappers use `tools/lib/`. Custom nuScenes
+has separate [export](tools/nuscenes/export.py) and [viewer](tools/nuscenes/viewer.py)
+entry points under `tools/nuscenes/`. The toolkit supports offline HTML viewers,
+camera projection, hard-link dataset preparation, ZIP archives and vehicle
+diagnostics. Optional dependencies remain separate from the base install.
+See the [toolkit guide](tools/README.md) for dependencies, defaults and workflows.
 
 ## Tests
 

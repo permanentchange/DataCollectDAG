@@ -11,7 +11,8 @@ python tools/toolkit.py dataset split --help
 The entry point adds this checkout's `src` to its Python path. No installed command is added, and the tools are not bundled configuration templates or part of `data_collect_dag init`. Use Python 3.8 and the project's base dependencies; see the [installation guide](../README.md#install). Optional dependencies load only when used: Plotly 6.9.0 generates offline HTML, Open3D 0.19.0 reads compressed PCD, and the existing YOLO installation provides Ultralytics. Models must already exist locally. ROS commands require the sourced ROS1 Noetic environment; Jetson monitoring requires `tegrastats`.
 
 Custom nuScenes export and inspection are standalone scripts under `tools/nuscenes/`.
-The viewer uses NumPy, Pillow and lazy-loaded OpenCV, with browser-native HTML/JS.
+The viewer uses NumPy, Pillow and lazy-loaded OpenCV, with browser-native Canvas/JS
+and gzip decompression. Plotly is used by `cloud view`.
 It generates a static page that opens directly from disk and requires no server.
 
 For the optional visualization dependencies, install only those you use into the selected interpreter:
@@ -196,10 +197,33 @@ server are unnecessary. All frames are prepared once, one point cloud at a time.
 
 Existing output is refused. Generation writes static BEV PNGs and compressed
 per-frame projection data in local JS resources under `assets/<sample-token>/`,
-then writes the HTML entry last. Existing PNG-based previews must be regenerated
-into a new directory to use interactive controls. Failures can leave assets
-without an HTML entry. JPEGs remain relative references: preserve the delivery
+then writes the HTML entry last. Failures can leave assets without an HTML entry.
+JPEGs remain relative references: preserve the delivery
 and preview directories' relative positions when moving them.
+
+```text
+DELIVERY_DIR/
+├── recording.json
+├── scene.json
+├── sensor.json
+├── calibrated_sensor.json
+├── sample.json
+├── sample_data.json
+├── ego_pose.json
+└── samples/<channel>/<media-file>
+DELIVERY_DIR_viewer/
+├── index.html
+└── assets/<sample-token>/
+    ├── bev.png
+    └── projection.js
+```
+
+Each `projection.js` contains gzip-compressed, base64-encoded point arrays;
+the page loads and decodes it locally. Open `index.html` to use the viewer.
+The preview is not a replacement delivery package: images still live in
+`DELIVERY_DIR`. It adds per-frame XYZ, colors, pixel coordinates and indices,
+so generation time and disk usage grow with frame/point counts. Narrowing
+`--pcd-range` changes the initial view, not stored data size.
 
 The desktop page places a large BEV beside the selected camera, with raw-image
 thumbnails below. Recording selection, keyboard/buttons/slider navigation,
@@ -220,6 +244,26 @@ and affects only the transparent Canvas point layer. Unchecking the projection
 switch reveals the same original at the same zoom. Missing originals suppress
 points and show an error rather than a standalone cloud. Reset restores initial
 range, point size and opacity without changing camera selection or zoom.
+
+“全部可投影” counts valid in-image points before the interactive range filter;
+“当前范围” on the image counts points inside the current XYZ bounds. Zoom/pan
+can move some of those points outside the visible viewport. Bounds are inclusive
+and use the fusion's `base_link` coordinates, in meters. “重置参数” restores the
+CLI-provided bounds/point size and 50% opacity. Page settings persist while
+navigating, but are not saved back to disk and reset when the page is reloaded.
+
+For example, set initial obstacle-height projection bounds and a 1.5-pixel marker,
+then expand the range in HTML to compare with the full scene:
+
+```bash
+/usr/bin/python3 tools/nuscenes/viewer.py DELIVERY_DIR -o PREVIEW_OBSTACLES \
+  --pcd-range -20 30 -20 20 0.2 2 --point-size 1.5
+```
+
+`--color-by` and `--color-range` are generation-time presets; `d` is 3D
+Euclidean distance from the fusion's base origin. The color range does not filter
+points. `--bev-range`, `--z-range` and `--resolution` affect only the generated
+BEV. New color or BEV settings require generation into another output directory.
 
 Each frame's XYZ, colors and per-camera pixel/index arrays are gzip-compressed.
 Only the current frame's data are loaded via local script resources; the decoded
@@ -246,6 +290,16 @@ are shown as per-view messages. Available original images and other views remain
 usable. Missing/malformed top-level tables and output I/O failures stop generation
 with a nonzero result. This performs the checks needed to render, not a general
 dataset validation pass.
+
+If the image is hard to see, uncheck “显示点云投影” or reduce projection
+opacity. If the original still does not appear, check the on-screen error and
+whether the relative JPEG path still exists; copying only the HTML or only the
+preview directory will not include the originals. Missing originals suppress
+projection rendering. If points are absent but the original is visible, check
+the current XYZ bounds, the point count, projection switch/opacity and per-view
+pose/calibration messages. A browser decompression error requires a browser with
+native `DecompressionStream` support. These checks use the same original
+image and do not change calibration or delivery files.
 
 ### `pcd_viewer.py` / `cloud view`
 
