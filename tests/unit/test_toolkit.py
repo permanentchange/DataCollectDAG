@@ -232,7 +232,7 @@ class Block(importlib.abc.MetaPathFinder):
             raise AssertionError(fullname)
 sys.meta_path.insert(0,Block())
 from tools.lib.cli import main
-for args in [[],['cloud','view','--help'],['yolo','filter','--help'],['ros','sync','--help']]:
+for args in [[],['cloud','view','--help'],['yolo','filter','--help'],['ros','sync','--help'],['nuscenes','export','--help']]:
     try: main(args)
     except SystemExit as exc: assert exc.code==0
 '''

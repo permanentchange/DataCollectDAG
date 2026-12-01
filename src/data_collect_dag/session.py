@@ -60,6 +60,7 @@ class SessionRuntime:
         self.main_frame_queue: "queue.Queue[MainFrameEvent]" = queue.Queue(maxsize=app_config.runtime.main_frame_queue_size)
         self._workers = []
         self._nodes = {}
+        self._raw_recorder = None
         self._dag = None
         self._node_pool = None
         self._warnings = []
@@ -120,8 +121,8 @@ class SessionRuntime:
             self.ros_adapter.bind_session(self)
             self._workers = []
             configured_workers = self.app_config.runtime.sample_workers
-            effective_workers = max(1, configured_workers)
-            if configured_workers != effective_workers:
+            effective_workers = 0 if self._raw_recorder is not None else max(1, configured_workers)
+            if self._raw_recorder is None and configured_workers != effective_workers:
                 self.logger.warning(
                     "sample_workers=%s is coerced to %s; update the config to avoid misleading runtime behavior",
                     configured_workers,
@@ -254,6 +255,8 @@ class SessionRuntime:
         self.cancel_event.set()
         self._run_cleanup_step(cleanup_errors, "storage_monitor_shutdown", self._stop_storage_monitor)
         self._run_cleanup_step(cleanup_errors, "unbind_session", lambda: self.ros_adapter.unbind_session(self))
+        if self._raw_recorder is not None:
+            self._run_cleanup_step(cleanup_errors, "raw_recorder_close", self._raw_recorder.close)
         for _ in self._workers:
             try:
                 self.main_frame_queue.put_nowait(MainFrameEvent(main_frame=None))
@@ -308,6 +311,11 @@ class SessionRuntime:
     def accept_frame(self, topic_key: str, frame: Any) -> None:
         with self._state_lock:
             if not self._active or self.cancel_event.is_set() or not self._accepting_frames or self._paused or self._completion_requested:
+                return
+            if self._raw_recorder is not None:
+                self.metrics.received_message(topic_key)
+                self._raw_recorder.accept(topic_key, frame)
+                self.status_manager.update_metrics(self.metrics.metrics)
                 return
         self.metrics.received_message(topic_key)
         dropped = self.cache.append(topic_key, frame)
@@ -440,6 +448,8 @@ class SessionRuntime:
                 return
             self._paused = True
             self._accepting_frames = False
+            if self._raw_recorder is not None:
+                self._raw_recorder.boundary()
             if self._run_started_monotonic is not None:
                 self._active_elapsed_sec += max(0.0, time.monotonic() - self._run_started_monotonic)
                 self._run_started_monotonic = None
@@ -459,6 +469,10 @@ class SessionRuntime:
         self.logger.info("session resumed session_id=%s", self.session_id)
 
     def _build_nodes(self) -> None:
+        if self.pipeline.raw_recording is not None:
+            from data_collect_dag.raw_recording import RawRecorder
+            self._raw_recorder = RawRecorder(self)
+            return
         self._node_pool = concurrent.futures.ThreadPoolExecutor(max_workers=self.app_config.runtime.node_workers)
         for node_config in self.pipeline.nodes_by_id.values():
             node_cls = load_node_type(node_config.node_type)
@@ -617,7 +631,17 @@ class SessionRuntime:
         if self.metrics.metrics.samples_saved >= max_saved_samples:
             self._request_completion("max_saved_samples_reached")
 
-    def _request_completion(self, reason: str) -> None:
+    def _raw_recording_failed(self, error: Exception) -> None:
+        with self._state_lock:
+            if self._completion_requested and self._last_error == str(error):
+                return
+        self._last_error = str(error)
+        self.logger.error("raw recording failed: %s", error)
+        self.metrics.error()
+        self.status_manager.set_last_error(self._last_error)
+        self._request_completion("raw_recording_failed", RecentSessionStatus.FAILED)
+
+    def _request_completion(self, reason: str, status: RecentSessionStatus = RecentSessionStatus.COMPLETED) -> None:
         with self._state_condition:
             if self._completion_requested or self.cancel_event.is_set():
                 return
@@ -632,7 +656,7 @@ class SessionRuntime:
                 kind="complete",
                 session_id=self.session_id,
                 reason=reason,
-                end_status=RecentSessionStatus.COMPLETED.value,
+                end_status=status.value,
             )
         )
 

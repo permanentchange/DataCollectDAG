@@ -25,6 +25,14 @@ class ConfigError(ValueError):
     pass
 
 
+def validate_storage_name(value: Any) -> str:
+    """Validate a sensor directory component without restricting channel names."""
+    if (not isinstance(value, str) or not value.strip() or value in (".", "..")
+            or any(character in value for character in ("/", "\\", "\x00"))):
+        raise ValueError(f"invalid sensor name {value!r}: expected a non-empty single directory name")
+    return value
+
+
 def _mapping(value: Any, location: str) -> Dict[str, Any]:
     if value is None:
         return {}
@@ -191,12 +199,15 @@ def _parse_topics(raw_topics: Dict[str, Any]) -> Dict[str, TopicConfig]:
     for topic_key, payload in raw_topics.items():
         if topic_key in topics:
             raise ConfigError(f"duplicate topic_key: {topic_key}")
+        sensor_name = payload.get("sensor_name", topic_key)
+        if not isinstance(sensor_name, str) or not sensor_name.strip():
+            raise ConfigError(f"ros.topics.{topic_key}.sensor_name must be a non-empty string")
         topics[topic_key] = TopicConfig(
             topic_key=topic_key,
             topic=str(payload["topic"]),
             msg_type=str(payload["msg_type"]),
             role=str(payload["role"]),
-            sensor_name=str(payload.get("sensor_name", topic_key)),
+            sensor_name=sensor_name,
         )
     return topics
 
@@ -261,6 +272,9 @@ def _parse_pipelines(raw_pipelines: Dict[str, Any], topics: Dict[str, TopicConfi
             raise ConfigError(f"pipeline {name} must contain exactly one end node")
         _validate_pipeline_graph(name, nodes_by_id, predecessors, successors, start_nodes[0], end_nodes[0])
         precheck_topics, time_delay_ms = _parse_pipeline_topic_precheck(name, payload, topics)
+        if payload.get("raw_recording") is not None and (
+                len(nodes_by_id) != 2 or {node.node_type for node in nodes_by_id.values()} != {"start", "end"}):
+            raise ConfigError(f"pipeline {name}: raw_recording uses only start/end placeholder nodes")
         pipelines[name] = PipelineDefinition(
             name=name,
             description=payload.get("description", ""),
@@ -273,8 +287,115 @@ def _parse_pipelines(raw_pipelines: Dict[str, Any], topics: Dict[str, TopicConfi
             stop_conditions=_parse_stop_conditions(name, payload.get("stop_conditions") or {}),
             topics=precheck_topics,
             time_delay_ms=time_delay_ms,
+            raw_recording=_parse_raw_recording(name, payload.get("raw_recording"), topics, main_source),
         )
     return pipelines
+
+
+def _parse_raw_recording(name: str, raw: Any, topics: Dict[str, TopicConfig],
+                         main_source: str) -> Optional[Dict[str, Any]]:
+    if raw is None:
+        return None
+    location = f"pipeline {name} raw_recording"
+    raw = dict(_mapping(raw, location))
+    for field, role in (("cameras", "image"), ("lidars", "pointcloud")):
+        keys = _sequence(raw.get(field), f"{location}.{field}")
+        if not keys or any(not isinstance(key, str) for key in keys) or len(set(keys)) != len(keys):
+            raise ConfigError(f"{location}.{field} must be non-empty and unique")
+        for key in keys:
+            if key not in topics or topics[key].role != role:
+                raise ConfigError(f"{location}.{field}: {key!r} must have role {role}")
+        try:
+            names = [validate_storage_name(topics[key].sensor_name) for key in keys]
+        except ValueError as exc:
+            raise ConfigError(f"{location}.{field}: {exc}") from exc
+        if len(names) != len(set(names)):
+            raise ConfigError(f"{location}.{field}: sensor_name values must be unique")
+    media = raw["cameras"] + raw["lidars"]
+    if main_source not in media:
+        raise ConfigError(f"{location}: main_source must be a recorded camera or lidar")
+    sync = dict(_mapping(raw.get("sync"), location + ".sync"))
+    if sync.get("reference_key") != main_source:
+        raise ConfigError(f"{location}.sync.reference_key must equal main_source")
+    rules = _mapping(sync.get("rules"), location + ".sync.rules")
+    if set(rules) != set(media) - {main_source}:
+        raise ConfigError(f"{location}.sync.rules must contain exactly every non-reference media key")
+    ordered = {}
+    visiting = set()
+
+    def visit(key):
+        if key == main_source or key in ordered:
+            return
+        if key in visiting:
+            raise ConfigError(f"{location}.sync.rules contains a reference cycle")
+        visiting.add(key)
+        rule = dict(_mapping(rules[key], f"{location}.sync.rules.{key}"))
+        reference = rule.get("reference_key")
+        if not isinstance(reference, str) or reference not in media or reference == key:
+            raise ConfigError(f"{location}.sync.rules.{key}: invalid reference_key")
+        for field in ("min_offset_ms", "max_offset_ms"):
+            rule[field] = _raw_number(rule.get(field), f"{location}.sync.rules.{key}.{field}")
+        if rule["min_offset_ms"] > rule["max_offset_ms"]:
+            raise ConfigError(f"{location}.sync.rules.{key}: min_offset_ms exceeds max_offset_ms")
+        visit(reference)
+        ordered[key] = rule
+        visiting.remove(key)
+
+    for key in sorted(rules):
+        visit(key)
+    sync["rules"] = ordered
+    for field, default in (("wait_timeout_ms", 400), ("max_main_gap_ms", 150)):
+        sync[field] = _raw_number(sync.get(field, default), location + ".sync." + field)
+        if sync[field] <= 0:
+            raise ConfigError(f"{location}.sync.{field} must be positive")
+    raw["sync"] = sync
+    fps = raw.get("max_fps")
+    if fps is not None:
+        fps = _raw_number(fps, location + ".max_fps")
+        if fps <= 0 or not math.isfinite(1e9 / fps):
+            raise ConfigError(f"{location}.max_fps must be positive and representable")
+    raw["max_fps"] = fps
+    for field, roles in (("pose_source", ("localization", "odometry")),
+                         ("speed_source", ("vehicle_status",))):
+        key = _required(raw, field, location)
+        if key not in topics or topics[key].role not in roles:
+            raise ConfigError(f"{location}.{field}: invalid topic role")
+    size = raw.get("queue_size", 32)
+    if isinstance(size, bool) or not isinstance(size, int) or size < 1:
+        raise ConfigError(f"{location}.queue_size must be a positive integer")
+    raw["queue_size"] = size
+    for field, default in (("min_abs_speed_mps", 0.01), ("speed_max_age_ms", 500.0)):
+        value = raw.get(field, default)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ConfigError(f"{location}.{field} must be a finite number")
+        try:
+            value = float(value)
+        except OverflowError as exc:
+            raise ConfigError(f"{location}.{field} must be finite") from exc
+        if not math.isfinite(value) or value < 0 or (field == "speed_max_age_ms" and value == 0):
+            raise ConfigError(f"{location}.{field} must be finite and {'> 0' if field == 'speed_max_age_ms' else '>= 0'}")
+        if field == "min_abs_speed_mps" and value > 3.4028234663852886e38:
+            raise ConfigError(f"{location}.{field} exceeds float32 range")
+        raw[field] = value
+    policy = raw.get("overflow_policy", "stop")
+    if policy not in ("stop", "pause_until_empty"):
+        raise ConfigError(f"{location}.overflow_policy must be stop or pause_until_empty")
+    raw["overflow_policy"] = policy
+    # Legacy export-only aliases are accepted but no longer affect naming.
+    raw.pop("channels", None)
+    return raw
+
+
+def _raw_number(value: Any, location: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ConfigError(f"{location} must be a finite number")
+    try:
+        number = float(value)
+    except OverflowError as exc:
+        raise ConfigError(f"{location} must be finite") from exc
+    if not math.isfinite(number) or abs(number) > 9e12:
+        raise ConfigError(f"{location} must be finite and within timestamp range")
+    return number
 
 
 def _parse_pipeline_topic_precheck(

@@ -59,6 +59,16 @@ class SessionInputCache:
                     best_abs = delta
             return best
 
+    def snapshot(self) -> Dict[str, List[FrameLike]]:
+        """Return bounded message references for one consistent group lookup."""
+        with self._lock:
+            return {key: [item.frame for item in items] for key, items in self._buffers.items()}
+
+    def clear(self) -> None:
+        with self._condition:
+            self._buffers.clear()
+            self._condition.notify_all()
+
     def query_latest_before(self, topic_key: str, timestamp_ns: int, max_age_sec: float) -> Optional[FrameLike]:
         with self._lock:
             timestamp_ns = int(timestamp_ns)

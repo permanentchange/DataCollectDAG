@@ -203,6 +203,21 @@ def test_disk_free_boundary_and_nearest_existing_parent(tmp_path, monkeypatch):
     assert paths == [tmp_path, tmp_path]
 
 
+def test_tracker_preserves_sizes_when_publishing_staged_directory(tmp_path):
+    tracker = StorageTracker(tmp_path, 1, lambda: None)
+    source, target = tmp_path / "pending", tmp_path / "frames"
+    source.mkdir()
+    (source / "cloud.npz").write_bytes(b"cloud")
+    tracker.refresh(source / "cloud.npz")
+    tracker.rename_tree(source, target)
+    assert tracker.size_bytes == 5
+    tracker.reconcile()
+    assert tracker.size_bytes == 5
+    (target / "cloud.npz").write_bytes(b"updated")
+    tracker.refresh(target / "cloud.npz")
+    assert tracker.size_bytes == 7
+
+
 def test_disk_free_query_failure(tmp_path, monkeypatch):
     def fail(path):
         raise OSError("unavailable")

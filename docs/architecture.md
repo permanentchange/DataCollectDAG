@@ -148,6 +148,7 @@ pipelines:
 - 可选 `topics` 必须与正整数 `time_delay_ms` **同时提供**。每次启动 session 时，系统在该时间窗口内等待所有列出的 topic 各收到至少一条新消息；超时则本次启动失败。省略这对字段时不做 topic 前置检查。
 - `stop_conditions.max_duration_sec` 和 `max_saved_samples` 都可省略；达到条件后结束当前 session，状态为 `COMPLETED`。持续时间不累计暂停时间。
 - 缓存必须为每个 topic 提供 `max_frames` 与 `max_age_sec`，由 `defaults_by_role` 与 `topic_overrides` 合并；同名 override 覆盖对应默认字段。
+- 可选 `raw_recording` 启用完整组采集路径，`nodes` 只保留 start/end 占位，不执行逐样本 DAG。`cameras`、`lidars` 必须非空、无重复且具有对应 role；`main_source` 可为其中的相机或雷达。`pose_source` 接受 localization/odometry，`speed_source` 要求 vehicle_status。必填 `sync.reference_key` 必须与 `main_source` 相同，`sync.rules` 显式覆盖所有其他媒体 key。所选媒体使用 `sensor_name` 命名，省略时使用 topic key；名称必须是非空单层目录名，同类不能重复。旧 `raw_recording.channels` 字段被忽略。完整参数、窗口方向和输出格式见 [连续原始采集](#连续原始采集)。
 
 ### Demo pipeline
 
@@ -249,6 +250,70 @@ JPEG 质量为 95。ASCII PCD 字段为 `x y z intensity has_intensity`：有效
 多个保存节点共用一个 `save_result`，后成功写入的节点覆盖之前的元数据，因此 `compare_motion` 的单条 `xtreme1_paths` 只对应其中一套数据集；并行执行时不能依赖它固定指向哪一套。`session_summary.json` 的 `save_outputs` 汇总各成功保存节点记录的相机 JSON 和 PCD 路径，不包含 JPEG 路径。需要读取两套数据时，应分别遍历两套数据集目录。
 
 `session_summary.json` 记录 session id、pipeline、开始/结束时间、`STOPPED` / `COMPLETED` / `FAILED` 状态、原因、计数、输出路径和错误。setup 失败与正常停止的文件差异见 [控制与会话](#控制与会话)。指标和 ROS 状态字段见 [外部接口](ros_external_system_architecture.md)。
+
+### 连续原始采集
+
+`demo/custom_nuscenes.yaml` 预检查五相机、五雷达、定位和车速，共 12 个 topic；不加载推理依赖。静态 `inspect` 校验同步参考图和参数，不加载标定；应用启动加载并校验标定。session setup 创建 `raw_recordings/manifest.json`（`format_version: 2`）、`calibration.json` 和后台线程。manifest 保存同步规则及每路媒体的 ROS `topic` / `sensor_name` 快照；只有完整组准备保存时才创建 recording 目录。
+
+主参考由 `main_source` 和相同的 `raw_recording.sync.reference_key` 显式指定，既可为相机也可为雷达。其他媒体各有一条规则；`reference_key` 指向本组另一条实际观测，全部规则必须无环并连接到主参考。key 均为 `ros.topics` 内部 key，存储名称及列表顺序不决定参考关系。示例同步链是主相机 → 顶部雷达 → 四角雷达，同时其他相机直接参考主相机；完整规则见 demo。
+
+```yaml
+raw_recording:
+  min_abs_speed_mps: 0.0
+  speed_max_age_ms: 500
+  max_fps: null
+  queue_size: 32
+  overflow_policy: pause_until_empty
+  sync:
+    reference_key: front_ext_camera
+    wait_timeout_ms: 400
+    max_main_gap_ms: 150
+    rules:
+      front_camera:
+        reference_key: front_ext_camera
+        min_offset_ms: -30
+        max_offset_ms: 10
+      # 其他相机和雷达也必须逐路显式配置，参见 demo/custom_nuscenes.yaml。
+```
+
+偏移定义为 `(消息源时间 - 参考消息源时间) / 1e6`，单位 ms；合法范围为闭区间 `[min_offset_ms, max_offset_ms]`。负值表示更早，正值表示更晚，例如 `[-30, 10]` 允许早 30ms 或晚 10ms；`[-50, 0]` 只允许参考时刻及以前，`[0, 30]` 只允许参考时刻及以后，`[0, 0]` 要求精确相同。两端必须为有限数，最小值不能大于最大值。多级参考的偏移可以累加：顶雷达相对主参考 ±50ms、角雷达相对顶雷达 ±20ms，可使角雷达相对主参考达到 ±70ms。
+
+组帧线程按参考拓扑检查一致的缓存快照，每路选择当前合法候选中绝对偏移最小者；等距选较早源时间，再以接收时间决定同源时间的候选。消息到达后重算未完成组；齐全即冻结，不额外等待可能更近的未来消息，也不做组合回溯。全组共享从主参考进入候选队列开始的单调时钟等待期限（含候选排队时间），默认 `wait_timeout_ms: 400`，不是每路各等待 400ms。停止时只匹配现有缓存，不再等待新数据。
+
+`max_fps` 默认 `null`，跟随输入频率；正有限值限制选中的媒体组频率，限频只依据主参考源时间和上一已接纳组的时间间隔。`min_abs_speed_mps` 默认 0.01，要求非负有限且可用 float32 表示；相等时通过。示例选择 0，停车也可采集。车速选择主参考源时间之前最近的消息，所选状态与主参考的源时间差须在 `speed_max_age_ms`（默认 500，正有限数）内，同时主参考到达前后该时限内须收到车速流消息；所选历史状态的接收时间不单独限制，以支持延迟相机和慢速回放；缺失状态允许等到组帧期限，低速/非有限速度直接跳过。媒体与车速须使用同一源时钟。
+
+主参考时间缺口超过 `max_main_gap_ms`（默认 150，正有限数，适用于本例 10Hz）时切段；这是限频前的间隔，主动降采样不触发切段。重复主时间跳过；主参考、车速或定位源时间回退会清空旧周期缓存并切段。同步超时、车速无效、手动 pause、停止也形成边界。新完整组才开启新段，不产生正常关闭的空 recording。元数据记录 `end_reason`、`end_timestamp_ns`，日志包含缺失 key、源时间和同步规则。定位轨迹的空间跳变未做自动识别。
+
+ROS 回调只维护有界缓存和主参考候选，不做编码或阻塞等待。`runtime.main_frame_queue_size` 限制候选数量（示例 32），媒体缓存仍受配置的 `max_frames/max_age_sec` 约束。`raw_recording.queue_size` 默认 **32 个完整组，含正在写入的组**，必须为正整数；不再以单条消息/媒体任务计数。写盘协调线程按组提交，`runtime.node_workers` 个媒体线程处理一组内的图像和雷达（示例 4），不跨组堆积线程池任务。
+
+定位使用独立线程和有界队列（容量取定位缓存 `max_frames`，示例 400），按实际频率写 CSV，每 200 条刷新。首组接纳时尽量补入主参考前 200ms 起的缓存定位；片段内定位不随媒体降采样。在线不检查定位覆盖或扫描雷达逐点时间，因此媒体齐全仍可能在导出时因定位不足被排除。
+
+`overflow_policy` 默认 `stop`，任一队列满报告 FAILED；示例使用 `pause_until_empty`。后一策略暂停新组/消息接收，保留已接纳组和定位，等待全部媒体、组索引、定位写入与片段关闭完成，再允许新的有效车速和完整组开启新段。单纯队列为空不会提前恢复。暂停不改 session 的 RUNNING/PAUSED 状态，不替用户执行 resume；手动 pause/stop/shutdown 优先。未接收消息通过 `cache_dropped_messages`、`drop_reasons.raw_backpressure_paused` 统计，触发组队列满的候选通过 `skip_reasons.raw_queue_full` 统计。暂停期间有真实采集缺口。
+
+```text
+raw_recordings/
+├── manifest.json
+├── calibration.json
+└── <recording_token>/
+    ├── recording_meta.json
+    ├── index.jsonl
+    ├── odom.csv
+    ├── .pending/<frame_token>/          # 尚未发布的临时组
+    └── frames/<frame_token>/
+        ├── frame.json
+        ├── images/<sensor_name>.jpg
+        └── lidars/<sensor_name>.npz
+```
+
+每个正式帧目录包含全部相机、雷达。媒体和 `frame.json` 全部成功后，临时组目录重命名为正式目录，再追加组索引并增加一次 `samples_saved`。`index.jsonl` 每行保存组 token、`frame_index`、`reference_timestamp_ns` 和 `frame.json` 的相对路径；`frame.json` 包含主参考 key/时间及 `observations` 映射，每路含独立 token、topic key、源/接收时间、frame_id、相对当前帧目录的文件路径、图像尺寸，以及非主参考的实际参考 key/偏移。组编号在片段内从 0 开始，真实缺口以片段边界和时间戳保留。
+
+JPEG 质量为 95，保留源尺寸、方向和畸变。NPZ 的 `data` 为原始 PointCloud2 字节，`metadata` 保存 fields、width/height、point_step/row_step、is_bigendian、is_dense；读取使用 `allow_pickle=False`。未保存组外媒体，降低媒体组频率也同步降低原始雷达频率。`sensor_name` 不参与同步或坐标推断。
+
+定位 CSV 列为 `timestamp_ns,x,y,z,qw,qx,qy,qz,pose_segment`，以片段首个有效位姿建立固定局部系；`map_from_odom` 保存到地图的变换。要求片段内定位源时间严格递增、位姿有限、四元数非零；`pose_segment` 默认 0，可离线编辑。输入假定为后轴中心 base_link 位姿。
+
+正常 stop 停止接收，处理可由已有缓存组成的组，排空并关闭片段；只在写盘和关闭成功后写 `closed: true`。写盘失败报告 FAILED，不虚增成功组计数；清理本组临时文件并尽可能释放资源。线程超过 `stop_timeout_sec` 未退出也报告失败，片段不标记成功关闭。异常退出可留下临时组、完整但尚未进入索引的组、未关闭片段；无逐文件 fsync、断电持久化保证或自动修复。
+
+v2 的 `samples_saved` 是完整媒体组数，不保证该组定位足够支持交付；v1 旧录制计数的是单路主相机观测。`saved_samples.json` 仍为 `{"items": []}`，summary 的 `save_outputs` 指向各片段组索引和定位 CSV。现有 export 同时支持 v1/v2，v2 不重新匹配媒体。离线命令见 [工具指南](../tools/README.md#nuscenes-export)。
 
 ## 5. 资源与打包
 

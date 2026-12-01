@@ -202,6 +202,7 @@ class PipelineDefinition:
     topics: List[str] = field(default_factory=list)
     time_delay_ms: Optional[int] = None
     description: str = ""
+    raw_recording: Optional[Dict[str, Any]] = None
 
 
 @dataclass

@@ -4,6 +4,7 @@ from importlib import import_module
 import sys
 
 COMMANDS = {
+    "nuscenes": {"export": ("nuscenes", "main")},
     "cloud": {"view": ("viewer", "main"), "bev": ("bev", "main"), "project": ("projection", "main")},
     "dataset": {name: ("dataset", name) for name in ("check", "select", "merge", "split", "archive")},
     "yolo": {"filter": ("yolo", "main"), "frames": ("frames", "main")},

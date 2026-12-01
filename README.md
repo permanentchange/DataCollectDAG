@@ -285,6 +285,118 @@ The demo selects `demo/calibration/sa4/cali.json`. `fps_with_yolo` requires the 
 
 Relative `output.root_dir`, `calibration.path` and YOLO `model_path` values use the process working directory. The convenience command `bash run.sh /absolute/path/config.yaml [pipeline_name]` changes to the repository root and uses `.venv/bin/python3` when `.venv` exists, otherwise `python3` on `PATH`.
 
+## Continuous capture and Custom nuScenes export
+
+For full-rate collection followed by Custom nuScenes delivery, use the separate
+template [demo/custom_nuscenes.yaml](demo/custom_nuscenes.yaml), also exported by
+`init`. It synchronizes complete camera/lidar groups online, records original
+JPEG images and raw lidar fields, and keeps continuous local poses. Motion
+compensation and fusion run during offline export. The example sets `raw_recording.min_abs_speed_mps: 0.0`, allowing stationary
+capture while still requiring valid vehicle status. Raising the threshold enables
+driving-only collection. Its `overflow_policy: pause_until_empty` drains queued
+writes and starts a new recording after overload, without ending the session.
+Incoming observations during draining are not recorded. Queue size and speed
+settings are described in the [runtime reference](docs/architecture.md#连续原始采集).
+
+Set each camera/lidar's ROS `topic` and storage `sensor_name` under `ros.topics`.
+For example, these entries use topics from the SA4 demo:
+
+```yaml
+ros:
+  topics:
+    front_ext_camera:
+      topic: /miivii_gmsl_camera_node/miivii_gmsl/image2
+      msg_type: sensor_msgs/Image
+      role: image
+      sensor_name: CAM_FRONT_WIDE
+    front_left_lidar:
+      topic: /livox/lidar_lf
+      msg_type: sensor_msgs/PointCloud2
+      role: pointcloud
+      sensor_name: LIDAR_FRONT_LEFT
+```
+
+Capture writes one directory per complete group:
+`raw_recordings/<recording_token>/frames/<frame_token>/`, containing `frame.json`,
+`images/<sensor_name>.jpg` and `lidars/<sensor_name>.npz`. Each formal group has
+all configured cameras and lidars; continuous poses are in the recording's `odom.csv`.
+Files are staged before the whole group is published. Missing media ends the
+recording; the next complete group opens a new one.
+Omitted `sensor_name` values default to the topic key. Names must be non-empty
+single directory components and unique within cameras or lidars. Verify the
+configured names against the actual mounting directions and wiring.
+
+Synchronization uses explicit internal topic keys. `raw_recording.sync.reference_key`
+must equal the pipeline's `main_source`; either may select a camera or lidar. Each
+other media key has a rule naming its reference and signed source-time bounds:
+
+```yaml
+# One rule within raw_recording.sync.rules; see the demo for all required rules.
+front_camera:
+  reference_key: front_ext_camera
+  min_offset_ms: -30
+  max_offset_ms: 10
+```
+
+Here the source image may be 30 ms earlier or 10 ms later than the selected
+`front_ext_camera` image. Bounds are inclusive and use source timestamps, while
+`sync.wait_timeout_ms: 400` is one shared monotonic-clock wait budget from reference admission, including
+time spent waiting in the candidate queue.
+References can form a rooted chain, such as camera → top lidar → corner lidars;
+`inspect` displays each rule. `sync.max_main_gap_ms: 150` splits gaps in the
+unsampled 10Hz reference stream. Changing input frequency may require changing it.
+
+`raw_recording.max_fps: null` follows input frequency; set `1`, `2` or `5` to reduce
+both camera and raw-lidar storage. Poses keep their actual input frequency. The
+example's `queue_size: 32` counts complete groups, including the active write;
+this replaces the previous message/task units. The example allows 60 seconds
+for shutdown draining; adjust `runtime.stop_timeout_sec` for the selected queue size. Online completeness covers media;
+pose coverage is checked during export, which can still exclude a saved group.
+
+Start collection, send `run stop` from another terminal, then export from the
+repository checkout after the session has finished successfully. The stop command
+submits an asynchronous request; pending writes finish in the collection process.
+
+```bash
+data_collect_dag run launch --config demo/custom_nuscenes.yaml --pipeline custom_nuscenes_raw
+# In another terminal:
+data_collect_dag run stop
+# After the session has finished successfully:
+/usr/bin/python3 tools/toolkit.py nuscenes export RAW_SESSION \
+  --config demo/custom_nuscenes.yaml -o DELIVERY_DIR
+```
+
+`RAW_SESSION` is the session directory under `output.root_dir`, or its
+`raw_recordings` directory. Export defaults to preserving captured camera names
+under `samples/<sensor_name>/`; the fused pointcloud uses `samples/LIDAR/`.
+To rename selected cameras and the fused lidar during export:
+
+```bash
+/usr/bin/python3 tools/toolkit.py nuscenes export RAW_SESSION \
+  --config demo/custom_nuscenes.yaml -o DELIVERY_DIR \
+  --camera-map CAM_FRONT_WIDE=FRONT_CAMERA \
+  --lidar-name LIDAR_FUSED
+```
+
+Repeat `--camera-map OLD=NEW` for additional cameras; unspecified names stay the
+same. Both the directory and `sensor.json`'s `channel` use the chosen name.
+`--lidar-name` defaults to `LIDAR`; final camera and fused lidar names must be unique.
+
+New recordings snapshot names and ROS topics, so later configuration edits do not
+change their default export names. Old recordings without the snapshot keep their
+original topic-key names; use those names as `OLD` in `--camera-map`. For example,
+`--camera-map rear_camera=CAM_FRONT_LEFT_WIDE` renames that camera in an old SA4
+recording. Its ROS topic must still match the supplied config. The legacy
+`raw_recording.channels` mapping is no longer required and is ignored.
+
+The supplied five-camera configuration is a transition profile; full seven-camera
+delivery requires the additional inputs and calibrations. Output contains seven
+JSON tables and referenced media under `samples/`. Images are hard linked, so
+`DELIVERY_DIR` must share the raw data's filesystem. Use a new output path for each
+export; `--dry-run` performs conversion checks without writing output. See the
+[delivery export reference](tools/README.md#nuscenes-export) for matching, motion
+compensation and output details.
+
 ## Storage and cleanup
 
 `output.disk_storage_limit_GB` limits ordinary file sizes under `output.root_dir`; `output.disk_storage_need_GB` sets the minimum free space required on each session start. Both use decimal GB (1,000,000,000 bytes), accept finite non-negative numbers, and are disabled by omission, `null` or `0`. The demo sets both to `100`.

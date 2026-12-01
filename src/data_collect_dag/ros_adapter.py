@@ -133,7 +133,10 @@ class RosAdapter:
         self._subscribers = []
         for topic_key, topic_config in self._topics.items():
             msg_class = resolved_message_classes[topic_key]
-            subscriber = rospy.Subscriber(topic_config.topic, msg_class, self._make_topic_callback(topic_key, topic_config), queue_size=50)
+            # Full camera frames exceed rospy's 64 KiB default receive buffer.
+            # A larger read buffer avoids thousands of small reads per second.
+            subscriber = rospy.Subscriber(topic_config.topic, msg_class, self._make_topic_callback(topic_key, topic_config),
+                                          queue_size=50, buff_size=16 * 1024 * 1024)
             self._subscribers.append(subscriber)
         StringMsg = import_std_msgs_string()
         if self._control.control_topic:
@@ -288,11 +291,14 @@ class RosAdapter:
             try:
                 frame = frame_from_ros_message(topic_key, topic_config.topic, topic_config.role, topic_config.sensor_name, msg)
                 self.ingest_frame(topic_key, frame)
-            except Exception:
+            except Exception as exc:
                 self._logger.exception("failed to ingest ROS message topic_key=%s ros_topic=%s", topic_key, topic_config.topic)
                 session = self._session
                 if session is not None:
-                    session.metrics.error()
+                    if getattr(session, "_raw_recorder", None) is not None:
+                        session._raw_recording_failed(exc)
+                    else:
+                        session.metrics.error()
                     session.status_manager.update_metrics(session.metrics.metrics)
 
         return callback

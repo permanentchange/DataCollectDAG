@@ -84,6 +84,12 @@ rostopic pub -1 /data_collect/control std_msgs/String "data: '{\"command\":\"sta
 
 `pause`、`resume` 和 `stop` 在没有活动 session 时不启动采集。暂停阻止接收新帧及启动新样本；在途节点继续执行。`stop` 结束 session，保留程序及 ROS 控制接口。完成条件触发或 Pipeline 启动失败也保留程序，允许查询状态或重新 `start`。
 
+`raw_recording` pipeline 使用同一控制协议。v2 按显式主参考和有符号时间窗在线组帧，全部相机、雷达齐全才接纳；同步超时、主参考时间缺口/回退或车速过滤结束内部 recording，session 仍为 RUNNING。阈值为 0 允许停车采集，仍需要有效车速。只有新的完整组才创建下一片段。
+
+`overflow_policy: pause_until_empty` 在组队列（含正在写入的组）、主参考候选队列或定位队列满时暂停接收；已有完整组、媒体任务、索引和定位全部写完并关闭片段后才恢复。自动排空不覆盖手动 pause/stop/shutdown，不改变 RUNNING/PAUSED 状态。未接收消息通过 `drop_reasons.raw_backpressure_paused` 和 `cache_dropped_messages` 统计，组队列满的候选记入 `skip_reasons.raw_queue_full`。
+
+外部 pause/resume 切分片段，stop 排空已接纳组并完成可由缓存匹配的候选。`overflow_policy: stop` 下队列满报告 FAILED；写入失败或排空超时在两种策略下都报告 FAILED。v2 的 `samples_saved` 是成功提交的完整相机/雷达组数；在线不检查定位覆盖，因此仍可能在离线导出排除。v1 旧录制的同名计数是主相机观测数。控制消息字段不变，`saved_samples.json` 仍为空索引，通过 summary 的 `save_outputs` 获取片段组索引和定位 CSV。输出结构及配置见 [连续原始采集](architecture.md#连续原始采集)。
+
 `shutdown` 停止活动 session、保存摘要并退出整个程序。SIGINT/SIGTERM 通过同一控制队列收尾。正常收尾的摘要为 `STOPPED`，`end_reason` 分别为 `external_shutdown` 或 `signal_<信号编号>`；无活动 session 时直接退出。停止过程的节点线程池等待已提交任务，`runtime.stop_timeout_sec` 用于部分线程等待，并非整个退出流程的总时限。收尾失败记录 `FAILED` 和具体错误。退出后停止发布 status。
 
 外部 ROS 关闭请求（包括 `rosnode kill` 或其他主机向同一 Master 注册同名节点）也通过控制队列收尾退出，活动 session 正常收尾时记为 `STOPPED`，`end_reason` 为 `ros_shutdown`。程序退出后释放本机实例锁，允许重新启动。ROS 在启动阶段已关闭时不启动初始 pipeline。该行为不包含 Master 失联检测或自动重连。

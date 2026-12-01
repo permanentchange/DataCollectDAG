@@ -272,7 +272,14 @@ def frame_from_ros_message(topic_key: str, ros_topic: str, role: str, sensor_nam
 def _parse_ros_image_message(msg: Any) -> np.ndarray:
     cv2 = load_cv2()
 
-    raw = np.frombuffer(msg.data, dtype=np.uint8)
+    channels = {"bgr8": 3, "rgb8": 3, "bgra8": 4, "rgba8": 4, "mono8": 1, "bayer_rggb8": 1}
+    if msg.encoding not in channels:
+        raise ValueError(f"unsupported image encoding: {msg.encoding}")
+    count = channels[msg.encoding]
+    rows = np.ndarray((int(msg.height), int(msg.width) * count), dtype=np.uint8,
+                      buffer=memoryview(msg.data),
+                      strides=(int(getattr(msg, "step", msg.width * count)), 1))
+    raw = np.ascontiguousarray(rows)
     if msg.encoding == "bgr8":
         return raw.reshape(msg.height, msg.width, 3).copy()
     if msg.encoding == "rgb8":
@@ -290,8 +297,11 @@ def _parse_ros_image_message(msg: Any) -> np.ndarray:
 
 def _parse_pointcloud_message(msg: Any) -> Tuple[np.ndarray, Optional[np.ndarray], Optional[np.ndarray], Optional[np.ndarray]]:
     dtype = _build_structured_dtype(msg.fields, int(msg.point_step))
-    count = int(msg.width) * int(msg.height)
-    cloud = np.ndarray(shape=(count,), dtype=dtype, buffer=memoryview(msg.data))
+    dtype = dtype.newbyteorder(">" if getattr(msg, "is_bigendian", False) else "<")
+    cloud = np.ndarray(shape=(int(msg.height), int(msg.width)), dtype=dtype,
+                       buffer=memoryview(msg.data),
+                       strides=(int(getattr(msg, "row_step", msg.width * msg.point_step)),
+                                int(msg.point_step))).reshape(-1)
     points_xyz = np.stack(
         [
             np.asarray(cloud["x"], dtype=np.float64),
@@ -308,7 +318,9 @@ def _parse_pointcloud_message(msg: Any) -> Tuple[np.ndarray, Optional[np.ndarray
             converted = np.zeros(raw_ts.shape[0], dtype=np.int64)
             finite = np.isfinite(raw_ts)
             if 1e15 <= median <= 1e20:
-                converted[finite] = np.rint(raw_ts[finite]).astype(np.int64)
+                original = np.asarray(cloud["timestamp"]).reshape(-1)
+                converted[finite] = (original[finite].astype(np.int64) if original.dtype.kind in "iu"
+                                     else np.rint(raw_ts[finite]).astype(np.int64))
                 timestamp_ns = converted
             elif 1e8 <= median <= 1e11:
                 converted[finite] = np.rint(raw_ts[finite] * 1_000_000_000.0).astype(np.int64)

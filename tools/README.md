@@ -33,7 +33,7 @@ Arguments belong after the leaf command. Operational errors caught by the groupe
 
 ## Tool index
 
-The unified entry point exposes 16 leaf commands. The batch calibration script calls `calibration convert` for multiple vehicles. Every entry point below accepts `--help`. Examples assume the checkout is the working directory; replace `DATASET_ROOT`, `TIMESTAMP`, `VEHICLE_DIR` and other example paths with your own inputs. `TIMESTAMP` is the filename stem without an extension.
+The unified entry point exposes 17 leaf commands. The batch calibration script calls `calibration convert` for multiple vehicles. Every entry point below accepts `--help`. Examples assume the checkout is the working directory; replace `DATASET_ROOT`, `TIMESTAMP`, `VEHICLE_DIR` and other example paths with your own inputs. `TIMESTAMP` is the filename stem without an extension.
 
 | Command | Script path relative to `tools/` | Purpose |
 | --- | --- | --- |
@@ -45,6 +45,7 @@ The unified entry point exposes 16 leaf commands. The batch calibration script c
 | `dataset merge` | `xtreme1/merge.py` | Merge complete datasets |
 | `dataset split` | `xtreme1/split.py` | Split complete frames into parts |
 | `dataset archive` | `create_data_for_labeling.sh` | Create labeling ZIP files |
+| `nuscenes export` | Use `toolkit.py` | Produce Custom nuScenes delivery from raw recordings |
 | `yolo filter` | `yolo_filter.py` | Detect objects and apply box-size thresholds |
 | `yolo frames` | `xtreme1/yolo_filter2frame_list.py` | Aggregate passing-object counts by frame |
 | `calibration convert` | `cali_parser.py` | Convert one vehicle's calibration |
@@ -58,6 +59,107 @@ The unified entry point exposes 16 leaf commands. The batch calibration script c
 `tools/lib/`, `tools/__init__.py` and `tools/lib/viewer.html` contain shared implementation and templates, not standalone commands. Python script examples below accept the same arguments as their grouped equivalents. Shell wrappers use `python3` from `PATH`; the batch calibration wrapper also accepts `--python`.
 
 ## Command reference
+
+### `nuscenes export`
+
+Collect with [demo/custom_nuscenes.yaml](../demo/custom_nuscenes.yaml), stop the session,
+then export its closed recordings:
+
+```bash
+/usr/bin/python3 tools/toolkit.py nuscenes export RAW_SESSION \
+  --config demo/custom_nuscenes.yaml -o DELIVERY_DIR
+```
+
+The positional source accepts a session or its `raw_recordings` directory.
+`--config` and `-o/--output` are required. `--dry-run` reads inputs, matches frames
+and performs compensation without creating output. Existing output, its
+`.partial` directory or its `.report.json` sidecar is refused. JPEGs are hard
+linked, so output must share the raw images' filesystem; there is no copy fallback.
+
+Configure each source ROS `topic` and its storage `sensor_name` together under
+`ros.topics`. For example:
+
+```yaml
+front_left_lidar:
+  topic: /livox/lidar_lf
+  msg_type: sensor_msgs/PointCloud2
+  role: pointcloud
+  sensor_name: FRONT_LEFT_LIDAR
+```
+
+v2 capture writes one directory per committed group:
+`<recording>/frames/<frame_token>/images/<sensor_name>.jpg` and
+`<recording>/frames/<frame_token>/lidars/<sensor_name>.npz`, with observation
+metadata in `frame.json` and group entries in the recording's `index.jsonl`.
+Omitted names default to the topic key. Naming does not infer mounting direction;
+verify the configured labels against the vehicle. The group contains all configured
+media; continuous poses remain in the recording's `odom.csv`.
+
+Export preserves the captured camera names by default and writes the fused
+pointcloud under `samples/LIDAR/`. Optionally rename cameras with repeated
+`--camera-map OLD=NEW` arguments and choose the fused lidar name with
+`--lidar-name` (default `LIDAR`):
+
+```bash
+/usr/bin/python3 tools/toolkit.py nuscenes export RAW_SESSION \
+  --config demo/custom_nuscenes.yaml -o DELIVERY_DIR \
+  --camera-map CAM_LEFT_FISHEYE=LEFT_CAMERA \
+  --camera-map CAM_RIGHT_FISHEYE=RIGHT_CAMERA \
+  --lidar-name LIDAR_FUSED
+```
+
+`OLD` is the captured camera's storage name. Unspecified cameras keep their names.
+Both `samples/<name>/` and the corresponding `sensor.json` row's `channel` change
+together. Names must be non-empty single directory components; final camera and
+fused lidar names must be unique. There is no fixed name whitelist. Export still
+requires five lidars and either five cameras (transition profile) or seven cameras.
+
+New recordings snapshot names and ROS topics in `manifest.json`, so later config
+edits do not rename captured data or change its calibration lookup. Old recordings
+without that snapshot default to their original topic-key names; use those names
+as `OLD` to rename them. Their ROS topics must still be supplied by `--config`.
+The config must contain the recorded pipeline. The legacy `raw_recording.channels`
+field is ignored and is no longer required.
+
+Both raw format versions are supported. v1 matches camera observations within
+20 ms of its main camera; the first recorded lidar matches that camera within
+50 ms, and other lidars match that lidar within 20 ms. These legacy rules do not
+change when the supplied YAML's sync configuration changes.
+
+v2 uses the media already selected in each recorded group; it does not rematch
+or borrow observations from other groups. The captured root can be a camera or
+lidar, and its source timestamp is the fusion reference. Matching directions,
+signed windows and actual offsets are preserved in the capture snapshot and frame
+metadata; current config edits do not change them.
+
+For either version, five clouds are compensated into `base_link` at the reference
+time using position interpolation and quaternion SLERP. Point timestamps use the
+existing `timestamp` field's seconds/nanoseconds interpretation. Missing media,
+point times, pose coverage or crossing a pose-segment boundary excludes the
+candidate, retaining its original index. Online v2 media completeness does not
+establish pose coverage. Only conversion prerequisites are checked, not a general
+dataset validation pass.
+
+Non-finite XYZ and invalid point times are removed from the derived fusion only;
+raw NPZ retains every source point and field. A lidar with no valid points excludes
+the candidate.
+
+Output contains the seven JSON-array tables `recording`, `scene`, `sensor`,
+`calibrated_sensor`, `sample`, `sample_data`, `ego_pose` and referenced files under
+`samples/`. Each recording has one scene. Images keep their own source times;
+fused binary PCD has XYZ in `base_link` at the recorded reference time. Poses match each
+observation timestamp; quaternions use wxyz. Camera calibration is taken from the
+capture snapshot, inverted to sensor-to-base and scaled for the saved resolution;
+aspect-ratio changes are rejected. Existing `equidistant` maps to
+`opencv_fisheye`. Only delivery sensors/calibrations are included; raw lidar and
+continuous CSV stay in the acquisition directory.
+
+Tokens are stable for repeated export of the same recording, including renames. Files
+are first written under `DELIVERY_DIR.partial`, then renamed after conversion;
+errors may leave that directory for inspection. `DELIVERY_DIR.report.json` is
+outside the package and records profile, candidate/saved counts and excluded
+frame indices/reasons. An unclosed recording is refused; no recovery command is
+provided.
 
 ### `pcd_viewer.py` / `cloud view`
 

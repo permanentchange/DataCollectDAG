@@ -148,6 +148,24 @@ class StorageTracker:
             self._sizes[path] = size
         self.on_change()
 
+    def rename_tree(self, source: Path, target: Path) -> None:
+        """Publish a staged directory without double-counting its tracked files."""
+        with self._lock:
+            source.rename(target)
+            self._revision += 1
+            for path in list(self._sizes):
+                try:
+                    relative = path.relative_to(source)
+                except ValueError:
+                    continue
+                destination = target / relative
+                size = self._sizes[path]
+                self._size -= self._sizes.get(destination, 0)
+                self._sizes[path] = 0
+                self._sizes[destination] = size
+                self._versions[path] = self._versions[destination] = self._revision
+        self.on_change()
+
     @contextmanager
     def writing(self, path: Path) -> Iterator[None]:
         with self._lock:
