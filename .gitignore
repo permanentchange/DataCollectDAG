@@ -20,3 +20,8 @@ htmlcov/
 .ruff_cache/
 .venv/
 venv/
+
+# Local delivery exports and generated inspection pages.
+/tmp/
+/tmp.report.json
+/tmp_viewer*/

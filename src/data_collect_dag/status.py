@@ -65,6 +65,11 @@ class StatusManager:
         with self._lock:
             self._snapshot.last_error = message
 
+    def clear_last_error_if(self, message: str) -> None:
+        with self._lock:
+            if self._snapshot.last_error == message:
+                self._snapshot.last_error = None
+
     def update_storage(self, size_bytes: Optional[int], limit_gb: Optional[float], need_gb: Optional[float]) -> None:
         with self._lock:
             self._snapshot.output_size_gb = round(size_bytes / 1_000_000_000, 2) if size_bytes is not None else None

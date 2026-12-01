@@ -5,11 +5,13 @@ import logging
 import threading
 import time
 from types import SimpleNamespace
+from unittest.mock import Mock
 
 import pytest
 
 from data_collect_dag.models import ControlConfig, StatusSnapshot, ToolState, TopicConfig
 from data_collect_dag.ros_adapter import RosAdapter
+from tests.helpers import wait_until
 
 
 class _FakeRospy:
@@ -198,6 +200,7 @@ def test_control_topic_dispatches_json_commands(monkeypatch):
         '["pause"]',
         "{}",
         '{"command":"unknown"}',
+        '{"command":"recover_inputs"}',
         '{"command":"Start","pipeline":"xtreme1_collect"}',
         '{"command":"Shutdown"}',
         '{"command":"start"}',
@@ -399,3 +402,174 @@ def test_runtime_summary_uses_main_source_count_and_logs_once_per_second(monkeyp
         "runtime state=RUNNING pipeline=xtreme1_collect received=42 saved=3 skipped=7 failed=1",
         "runtime state=RUNNING pipeline=xtreme1_collect received=42 saved=3 skipped=7 failed=1",
     ]
+
+
+@pytest.mark.parametrize("change", ["generation", "session", "stop"])
+def test_callback_drops_conversion_that_outlives_its_subscription_or_session(monkeypatch, change):
+    adapter = _message_tracking_adapter()
+    session = SimpleNamespace(accept_frame=Mock())
+    replacement = SimpleNamespace(accept_frame=Mock())
+    adapter.bind_session(session)
+    entered, release = threading.Event(), threading.Event()
+    errors = []
+
+    def convert(*args):
+        entered.set()
+        if not release.wait(2):
+            raise RuntimeError("test conversion release timed out")
+        return object()
+
+    def receive():
+        try:
+            adapter._make_topic_callback("front_camera", adapter._topics["front_camera"])(object())
+        except Exception as exc:
+            errors.append(exc)
+
+    monkeypatch.setattr("data_collect_dag.ros_adapter.frame_from_ros_message", convert)
+    thread = threading.Thread(target=receive)
+    thread.start()
+    try:
+        assert entered.wait(1)
+        if change == "generation":
+            with adapter._subscription_lock:
+                adapter._callback_generations["front_camera"] = 1
+        elif change == "session":
+            adapter.bind_session(replacement)
+        else:
+            adapter.stop()
+    finally:
+        release.set()
+        thread.join(3)
+    assert not thread.is_alive() and not errors
+    session.accept_frame.assert_not_called()
+    replacement.accept_frame.assert_not_called()
+
+
+def recovery_adapter(monkeypatch):
+    topics = {key: TopicConfig(key, "/shared", "sensor_msgs/Image", "image", key,
+                              subscriber_queue_size=1, subscriber_buff_size_bytes=64*1024*1024)
+              for key in ("camera", "alias")}
+    adapter = RosAdapter(topics, "data_collect_dag", ControlConfig())
+    fake = _FakeRospy()
+    handles = []
+
+    def subscribe(*args, **kwargs):
+        fake.subscribers.append((args, kwargs))
+        handle = SimpleNamespace(unregister=Mock())
+        handles.append(handle)
+        return handle
+
+    fake.Subscriber = subscribe
+    monkeypatch.setattr("data_collect_dag.ros_adapter.import_rospy", lambda: fake)
+    monkeypatch.setattr("data_collect_dag.ros_adapter.import_std_msgs_string", lambda: _StringMsg)
+    monkeypatch.setattr("data_collect_dag.ros_adapter.resolve_message_class", lambda _: object())
+    _skip_ros_master_wait(monkeypatch, adapter)
+    adapter.start()
+    recorder = SimpleNamespace(input_recovery_ready=Mock(return_value=True),
+                               inputs_reconnecting=Mock(), inputs_recovered=Mock())
+    session = SimpleNamespace(_raw_recorder=recorder, _paused=False, _completion_requested=False)
+    adapter.bind_session(session)
+    return adapter, fake, handles, session
+
+
+def test_async_recovery_rebuilds_all_aliases_and_invalidates_old_callbacks(monkeypatch):
+    adapter, fake, handles, session = recovery_adapter(monkeypatch)
+    old_callbacks = [args[2] for args, _ in fake.subscribers]
+    try:
+        assert all(kwargs == {"queue_size": 1, "buff_size": 64*1024*1024}
+                   for _, kwargs in fake.subscribers)
+        assert adapter.request_input_recovery(session, "request", ["camera"])
+        wait_until(lambda: session._raw_recorder.inputs_recovered.call_count == 1)
+        session._raw_recorder.inputs_reconnecting.assert_called_once_with("request", ["camera", "alias"])
+        session._raw_recorder.inputs_recovered.assert_called_once_with("request", None)
+        assert len(handles) == 4
+        assert all(handle.unregister.call_count == 1 for handle in handles[:2])
+        for callback in old_callbacks:
+            callback(object())
+        assert adapter._topic_message_counts == {"camera": 0, "alias": 0}
+        assert all(adapter._callback_generations[key] == 1 for key in adapter._topics)
+    finally:
+        adapter.stop()
+    assert not adapter._reconnect_thread.is_alive()
+
+
+def test_unregister_failure_remains_retryable_without_leaking_handles(monkeypatch):
+    adapter, _, handles, session = recovery_adapter(monkeypatch)
+    handles[0].unregister.side_effect = [RuntimeError("transport error"), None]
+    try:
+        assert adapter.request_input_recovery(session, "first", ["camera"])
+        wait_until(lambda: session._raw_recorder.inputs_recovered.call_count == 1)
+        assert session._raw_recorder.inputs_recovered.call_args.args == ("first", "transport error")
+        assert adapter._media_subscribers["camera"] is handles[0]
+        assert adapter.request_input_recovery(session, "retry", ["camera"])
+        wait_until(lambda: session._raw_recorder.inputs_recovered.call_count == 2)
+        assert session._raw_recorder.inputs_recovered.call_args.args == ("retry", None)
+        assert handles[0].unregister.call_count == 2
+        assert len(adapter._subscribers) == 2
+    finally:
+        # Exhausted mock side effects must not obscure cleanup.
+        handles[0].unregister.side_effect = None
+        adapter.stop()
+
+
+def test_subscription_factory_failure_is_reported_and_can_retry(monkeypatch):
+    adapter, fake, handles, session = recovery_adapter(monkeypatch)
+    original = fake.Subscriber
+    fake.Subscriber = Mock(side_effect=RuntimeError("registration failed"))
+    try:
+        assert adapter.request_input_recovery(session, "first", ["camera"])
+        wait_until(lambda: session._raw_recorder.inputs_recovered.call_count == 1)
+        assert session._raw_recorder.inputs_recovered.call_args.args == ("first", "registration failed")
+        fake.Subscriber = original
+        assert adapter.request_input_recovery(session, "retry", ["camera"])
+        wait_until(lambda: session._raw_recorder.inputs_recovered.call_count == 2)
+        assert len(handles) == 4 and len(adapter._subscribers) == 2
+    finally:
+        adapter.stop()
+
+
+def test_recovery_is_bounded_and_adapter_stop_discards_late_subscriptions(monkeypatch):
+    adapter, fake, handles, session = recovery_adapter(monkeypatch)
+    entered, release = threading.Event(), threading.Event()
+    original = fake.Subscriber
+
+    def subscribe(*args, **kwargs):
+        entered.set()
+        if not release.wait(3):
+            raise RuntimeError("test subscription release timed out")
+        return original(*args, **kwargs)
+
+    fake.Subscriber = subscribe
+    try:
+        assert adapter.request_input_recovery(session, "request", ["camera"])
+        assert entered.wait(1)
+        assert adapter.request_input_recovery(session, "duplicate", ["camera"]) is False
+        adapter.stop()
+    finally:
+        release.set()
+        adapter._reconnect_thread.join(2)
+    assert not adapter._reconnect_thread.is_alive()
+    assert adapter._subscribers == [] and adapter._media_subscribers == {}
+    assert all(handle.unregister.call_count == 1 for handle in handles)
+
+
+@pytest.mark.parametrize('invalid', ['paused', 'session', 'request'])
+def test_manager_ignores_recovery_invalidated_before_execution(monkeypatch, invalid):
+    adapter, _, handles, session = recovery_adapter(monkeypatch)
+    if invalid == 'paused':
+        session._paused = True
+    elif invalid == 'session':
+        adapter.unbind_session(session)
+    else:
+        session._raw_recorder.input_recovery_ready.return_value = False
+    try:
+        if invalid == 'session':
+            assert adapter.request_input_recovery(session, 'request', ['camera']) is False
+        else:
+            assert adapter.request_input_recovery(session, 'request', ['camera'])
+            wait_until(lambda: session._raw_recorder.inputs_recovered.call_count == 1)
+        assert len(handles) == 2
+        assert all(handle.unregister.call_count == 0 for handle in handles)
+        session._raw_recorder.inputs_reconnecting.assert_not_called()
+    finally:
+        adapter.stop()

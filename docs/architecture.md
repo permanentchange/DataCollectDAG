@@ -78,6 +78,8 @@
 | `ros.node_name` | ROS 节点名，默认 `data_collect_dag`；相对名使用 `ROS_NAMESPACE`，绝对名指定完整命名空间；本机按完整名互斥 |
 | `ros.control` | 可选 `control_topic`、`status_topic`、`start_service`、`stop_service`、`status_service`；省略的接口不注册 |
 | `ros.topics.<key>` | 非空 topic 集合；每项定义 `topic`、`msg_type`、`role`；`sensor_name` 默认使用 key |
+| `ros.topics.<key>.subscriber_queue_size` | 正整数，默认 50；ROS 接收消息队列容量，与媒体组写盘队列独立 |
+| `ros.topics.<key>.subscriber_buff_size_bytes` | 正整数，默认 16777216（16 MiB）；ROS 接收读缓冲字节数 |
 | `cache.defaults_by_role` / `cache.topic_overrides` | 按 role 定义每个 topic 的 `max_frames`、`max_age_sec`，再按 topic 覆盖 |
 | `runtime` | 线程、队列、延时、超时配置 |
 | `pipelines.<name>` | `main_source`、`nodes`、`edges`，以及可选 `description`、前置检查和结束条件 |
@@ -264,6 +266,10 @@ raw_recording:
   max_fps: null
   queue_size: 32
   overflow_policy: pause_until_empty
+  input_recovery:
+    enabled: true
+    confirm_ms: 500
+    retry_interval_ms: 2000
   sync:
     reference_key: front_ext_camera
     wait_timeout_ms: 400
@@ -282,9 +288,17 @@ raw_recording:
 
 `max_fps` 默认 `null`，跟随输入频率；正有限值限制选中的媒体组频率，限频只依据主参考源时间和上一已接纳组的时间间隔。`min_abs_speed_mps` 默认 0.01，要求非负有限且可用 float32 表示；相等时通过。示例选择 0，停车也可采集。车速选择主参考源时间之前最近的消息，所选状态与主参考的源时间差须在 `speed_max_age_ms`（默认 500，正有限数）内，同时主参考到达前后该时限内须收到车速流消息；所选历史状态的接收时间不单独限制，以支持延迟相机和慢速回放；缺失状态允许等到组帧期限，低速/非有限速度直接跳过。媒体与车速须使用同一源时钟。
 
-主参考时间缺口超过 `max_main_gap_ms`（默认 150，正有限数，适用于本例 10Hz）时切段；这是限频前的间隔，主动降采样不触发切段。重复主时间跳过；主参考、车速或定位源时间回退会清空旧周期缓存并切段。同步超时、车速无效、手动 pause、停止也形成边界。新完整组才开启新段，不产生正常关闭的空 recording。元数据记录 `end_reason`、`end_timestamp_ns`，日志包含缺失 key、源时间和同步规则。定位轨迹的空间跳变未做自动识别。
+主参考时间缺口超过 `max_main_gap_ms`（默认 150，正有限数，适用于本例 10Hz）时切段；这是限频前的间隔，主动降采样不触发切段。同周期重复主时间跳过。每路输入分别记录源时钟周期：最先回退的一路推进全局周期、清空缓存并切段，其他路随后回退时加入该周期，不再次清空已收到的新周期车速/定位。旧周期消息不参与组帧或定位写入，计入 `drop_reasons.raw_old_epoch`；重建订阅的路从当前周期开始重新跟踪。循环回放的相同源时间仍生成新的 UUID，可继续增加数据。同步超时、车速无效、手动 pause、停止也形成边界。新完整组才开启新段，不产生正常关闭的空 recording。元数据记录 `end_reason`、`end_timestamp_ns`，日志包含缺失 key、源时间和同步规则。输入假定单路源时间单调，定位轨迹的空间跳变未做自动识别。
 
 ROS 回调只维护有界缓存和主参考候选，不做编码或阻塞等待。`runtime.main_frame_queue_size` 限制候选数量（示例 32），媒体缓存仍受配置的 `max_frames/max_age_sec` 约束。`raw_recording.queue_size` 默认 **32 个完整组，含正在写入的组**，必须为正整数；不再以单条消息/媒体任务计数。写盘协调线程按组提交，`runtime.node_workers` 个媒体线程处理一组内的图像和雷达（示例 4），不跨组堆积线程池任务。
+
+ROS 接收参数在每路 `ros.topics.<key>` 配置，适用于所有 pipeline；省略时保留 50 条消息、16 MiB 读缓冲的默认值。custom 示例的全部相机/雷达选择 `subscriber_queue_size: 1`、`subscriber_buff_size_bytes: 67108864`（64 MiB）；定位/车速保留默认值。读缓冲应容纳单条大消息。消息队列只能裁减已读入的完整消息，不能单独消除 TCP 已积压的数据。
+
+`input_recovery.enabled` 默认 true（布尔值），`confirm_ms` 默认 500、`retry_interval_ms` 默认 2000，后两者为正有限毫秒数。开启后，若新鲜输入缓存的最早源时间已超过候选允许的最晚时间，或车速历史已整体越过主参考，立即跳过这个不可能匹配的候选，计入 `skip_reasons.raw_input_expired` 并以 `input_expired` 切段。判定使用保留历史而不是仅比较最新帧，正常乱序到达仍可等待共享组帧期限。
+
+独立监测线程检查最新输入头和各级参考的累计窗口，只有输入仍在新鲜接收、源时间证明存在滞后，而且持续达到 `confirm_ms` 且同期无新完整组接纳时，才以 `input_lag` 结束片段并停止接纳。低速过滤、主动限频产生的正常间隔、写队列排空不触发恢复。全部已接纳组及定位写完后，内部命令通过原有应用命令队列提交；独立 ROS 管理线程仅重建受影响的输入订阅。同一实际 ROS topic 的所有内部 key 一起重建，清理这些 key 的缓存，保留其他路的新周期缓存。回调代次检查拒绝旧连接迟到的数据，订阅管理不阻塞控制线程或持有录制锁执行 ROS 操作。
+
+恢复任务最多一个在途；失败或再次证实积压时，按 `retry_interval_ms` 的最小间隔持续重试，不因次数耗尽而结束 session。状态保持 RUNNING，日志记录受影响 key、源时间、接收年龄和周期；`last_error` 以 `input_recovery:` 报警，warnings 计数累加，摘要仅保留最新一条恢复报警。接纳下一完整组时只清除自身报警，保留其他错误。手动 pause 取消待恢复请求；stop、session 替换和 shutdown 使旧请求失效，进行中的订阅操作不会恢复已暂停/停止的采集。永久时钟偏移或上游持续过慢可能保持 RUNNING 并反复报警，需检查计数和日志；该机制不保证无缺帧。`enabled: false` 关闭提前过期跳过和自动重建，保留正常同步等待及周期隔离。
 
 定位使用独立线程和有界队列（容量取定位缓存 `max_frames`，示例 400），按实际频率写 CSV，每 200 条刷新。首组接纳时尽量补入主参考前 200ms 起的缓存定位；片段内定位不随媒体降采样。在线不检查定位覆盖或扫描雷达逐点时间，因此媒体齐全仍可能在导出时因定位不足被排除。
 
@@ -313,7 +327,7 @@ JPEG 质量为 95，保留源尺寸、方向和畸变。NPZ 的 `data` 为原始
 
 正常 stop 停止接收，处理可由已有缓存组成的组，排空并关闭片段；只在写盘和关闭成功后写 `closed: true`。写盘失败报告 FAILED，不虚增成功组计数；清理本组临时文件并尽可能释放资源。线程超过 `stop_timeout_sec` 未退出也报告失败，片段不标记成功关闭。异常退出可留下临时组、完整但尚未进入索引的组、未关闭片段；无逐文件 fsync、断电持久化保证或自动修复。
 
-v2 的 `samples_saved` 是完整媒体组数，不保证该组定位足够支持交付；v1 旧录制计数的是单路主相机观测。`saved_samples.json` 仍为 `{"items": []}`，summary 的 `save_outputs` 指向各片段组索引和定位 CSV。现有 export 同时支持 v1/v2，v2 不重新匹配媒体。离线命令见 [工具指南](../tools/README.md#nuscenes-export)。
+v2 的 `samples_saved` 是完整媒体组数，不保证该组定位足够支持交付；v1 旧录制计数的是单路主相机观测。`saved_samples.json` 仍为 `{"items": []}`，summary 的 `save_outputs` 指向各片段组索引和定位 CSV。独立 `tools/nuscenes/export.py` 同时支持 v1/v2，v2 不重新匹配媒体。`tools/nuscenes/viewer.py` 只读取交付包，生成引用原图的静态多相机/BEV/投影预览；投影使用每路内外参、畸变和观测时刻位姿。命令参数见 [工具指南](../tools/README.md#custom-nuscenes-export)。
 
 ## 5. 资源与打包
 

@@ -1,4 +1,4 @@
-# Complete-group acquisition; use tools/toolkit.py nuscenes export after stopping.
+# Complete-group acquisition; use tools/nuscenes/export.py after stopping.
 # All sync keys reference ros.topics keys. offset = source time - reference source time.
 # queue_size counts complete groups including the active write. null max_fps follows input.
 output:
@@ -18,51 +18,71 @@ ros:
       msg_type: sensor_msgs/Image
       role: image
       sensor_name: CAM_FRONT_WIDE
+      subscriber_queue_size: 1
+      subscriber_buff_size_bytes: 67108864
     front_camera:
-      topic: /miivii_gmsl_camera_node/miivii_gmsl/image4
-      msg_type: sensor_msgs/Image
-      role: image
-      sensor_name: CAM_FRONT_FISHEYE
-    rear_camera:
-      topic: /miivii_gmsl_camera_node/miivii_gmsl/image5
-      msg_type: sensor_msgs/Image
-      role: image
-      sensor_name: CAM_REAR_FISHEYE
-    left_camera:
-      topic: /miivii_gmsl_camera_node/miivii_gmsl/image6
-      msg_type: sensor_msgs/Image
-      role: image
-      sensor_name: CAM_LEFT_FISHEYE
-    right_camera:
       topic: /miivii_gmsl_camera_node/miivii_gmsl/image7
       msg_type: sensor_msgs/Image
       role: image
+      sensor_name: CAM_FRONT_FISHEYE
+      subscriber_queue_size: 1
+      subscriber_buff_size_bytes: 67108864
+    rear_camera:
+      topic: /miivii_gmsl_camera_node/miivii_gmsl/image6
+      msg_type: sensor_msgs/Image
+      role: image
+      sensor_name: CAM_REAR_FISHEYE
+      subscriber_queue_size: 1
+      subscriber_buff_size_bytes: 67108864
+    left_camera:
+      topic: /miivii_gmsl_camera_node/miivii_gmsl/image5
+      msg_type: sensor_msgs/Image
+      role: image
+      sensor_name: CAM_LEFT_FISHEYE
+      subscriber_queue_size: 1
+      subscriber_buff_size_bytes: 67108864
+    right_camera:
+      topic: /miivii_gmsl_camera_node/miivii_gmsl/image4
+      msg_type: sensor_msgs/Image
+      role: image
       sensor_name: CAM_RIGHT_FISHEYE
+      subscriber_queue_size: 1
+      subscriber_buff_size_bytes: 67108864
     top_lidar:
       topic: /rslidar_points
       msg_type: sensor_msgs/PointCloud2
       role: pointcloud
       sensor_name: LIDAR_FRONT
+      subscriber_queue_size: 1
+      subscriber_buff_size_bytes: 67108864
     front_left_lidar:
       topic: /livox/lidar_lf
       msg_type: sensor_msgs/PointCloud2
       role: pointcloud
       sensor_name: LIDAR_FRONT_LEFT
+      subscriber_queue_size: 1
+      subscriber_buff_size_bytes: 67108864
     front_right_lidar:
       topic: /livox/lidar_rf
       msg_type: sensor_msgs/PointCloud2
       role: pointcloud
       sensor_name: LIDAR_FRONT_RIGHT
+      subscriber_queue_size: 1
+      subscriber_buff_size_bytes: 67108864
     rear_left_lidar:
       topic: /livox/lidar_lb
       msg_type: sensor_msgs/PointCloud2
       role: pointcloud
       sensor_name: LIDAR_REAR_LEFT
+      subscriber_queue_size: 1
+      subscriber_buff_size_bytes: 67108864
     rear_right_lidar:
       topic: /livox/lidar_rb
       msg_type: sensor_msgs/PointCloud2
       role: pointcloud
       sensor_name: LIDAR_REAR_RIGHT
+      subscriber_queue_size: 1
+      subscriber_buff_size_bytes: 67108864
     localization:
       topic: /localization
       msg_type: igv_msgs/location
@@ -174,6 +194,10 @@ pipelines:
             reference_key: top_lidar
             min_offset_ms: -20
             max_offset_ms: 20
+      input_recovery:
+        enabled: true
+        confirm_ms: 500
+        retry_interval_ms: 2000
     nodes:
     - node_id: start
       type: start

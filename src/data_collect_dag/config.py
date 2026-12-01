@@ -202,12 +202,19 @@ def _parse_topics(raw_topics: Dict[str, Any]) -> Dict[str, TopicConfig]:
         sensor_name = payload.get("sensor_name", topic_key)
         if not isinstance(sensor_name, str) or not sensor_name.strip():
             raise ConfigError(f"ros.topics.{topic_key}.sensor_name must be a non-empty string")
+        transport = {}
+        for field, default in (("subscriber_queue_size", 50), ("subscriber_buff_size_bytes", 16 * 1024 * 1024)):
+            value = payload.get(field, default)
+            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
+                raise ConfigError(f"ros.topics.{topic_key}.{field} must be a positive integer")
+            transport[field] = value
         topics[topic_key] = TopicConfig(
             topic_key=topic_key,
             topic=str(payload["topic"]),
             msg_type=str(payload["msg_type"]),
             role=str(payload["role"]),
             sensor_name=sensor_name,
+            **transport,
         )
     return topics
 
@@ -349,6 +356,15 @@ def _parse_raw_recording(name: str, raw: Any, topics: Dict[str, TopicConfig],
         if sync[field] <= 0:
             raise ConfigError(f"{location}.sync.{field} must be positive")
     raw["sync"] = sync
+    recovery = dict(_mapping(raw.get("input_recovery"), location + ".input_recovery"))
+    recovery.setdefault("enabled", True)
+    if not isinstance(recovery["enabled"], bool):
+        raise ConfigError(f"{location}.input_recovery.enabled must be a boolean")
+    for field, default in (("confirm_ms", 500), ("retry_interval_ms", 2000)):
+        recovery[field] = _raw_number(recovery.get(field, default), location + ".input_recovery." + field)
+        if recovery[field] <= 0:
+            raise ConfigError(f"{location}.input_recovery.{field} must be positive")
+    raw["input_recovery"] = recovery
     fps = raw.get("max_fps")
     if fps is not None:
         fps = _raw_number(fps, location + ".max_fps")

@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import queue
 import sys
 import threading
 import time
@@ -54,6 +55,14 @@ class RosAdapter:
         self._status_thread: Optional[threading.Thread] = None
         self._status_stop = threading.Event()
         self._subscribers = []
+        self._media_subscribers = {}
+        self._message_classes = {}
+        self._subscription_lock = threading.RLock()
+        self._subscription_stop = threading.Event()
+        self._callback_generations = {}
+        self._reconnect_queue = queue.Queue(maxsize=1)
+        self._reconnect_thread = None
+        self._reconnect_busy = False
         self._publishers = {}
         self._services = []
         self._rospy = None
@@ -112,6 +121,7 @@ class RosAdapter:
             rospy = import_rospy()
         self._rospy = rospy
         self._status_stop.clear()
+        self._subscription_stop.clear()
         if not self._shutdown_hook_registered:
             # Register before init_node: ROS can close while it is registering.
             rospy.on_shutdown(self._on_ros_shutdown)
@@ -130,13 +140,11 @@ class RosAdapter:
             return
         self._logger.info("starting ROS adapter node=%s subscribed_topics=%s", self._ros_node_name, sorted(self._topics))
         resolved_message_classes = self._resolve_topic_message_classes()
+        self._message_classes = resolved_message_classes
         self._subscribers = []
         for topic_key, topic_config in self._topics.items():
-            msg_class = resolved_message_classes[topic_key]
-            # Full camera frames exceed rospy's 64 KiB default receive buffer.
-            # A larger read buffer avoids thousands of small reads per second.
-            subscriber = rospy.Subscriber(topic_config.topic, msg_class, self._make_topic_callback(topic_key, topic_config),
-                                          queue_size=50, buff_size=16 * 1024 * 1024)
+            subscriber = self._subscribe_media(topic_key)
+            self._media_subscribers[topic_key] = subscriber
             self._subscribers.append(subscriber)
         StringMsg = import_std_msgs_string()
         if self._control.control_topic:
@@ -169,15 +177,29 @@ class RosAdapter:
     def stop(self) -> None:
         self._logger.info("stopping ROS adapter")
         self._status_stop.set()
+        self._subscription_stop.set()
+        with self._subscription_lock:
+            for key in self._topics:
+                self._callback_generations[key] = self._callback_generations.get(key, 0) + 1
+            subscribers, self._subscribers = self._subscribers, []
+            self._media_subscribers.clear()
         if self._status_thread is not None:
             self._status_thread.join(timeout=1.0)
             self._status_thread = None
-        for subscriber in self._subscribers:
+        for subscriber in subscribers:
             try:
                 subscriber.unregister()
             except Exception:
                 pass
-        self._subscribers = []
+        if self._reconnect_thread is not None:
+            self._reconnect_thread.join(timeout=1.0)
+            if self._reconnect_thread.is_alive():
+                self._logger.warning("ROS subscription manager still exiting; late subscriptions will be discarded")
+        while True:
+            try:
+                self._reconnect_queue.get_nowait()
+            except queue.Empty:
+                break
         for service in self._services:
             try:
                 service.shutdown()
@@ -283,18 +305,107 @@ class RosAdapter:
             return
         session.accept_frame(topic_key, frame)
 
-    def _make_topic_callback(self, topic_key: str, topic_config: TopicConfig):
+    def _subscribe_media(self, key: str) -> Any:
+        topic = self._topics[key]
+        generation = self._callback_generations.get(key, 0)
+        return self._rospy.Subscriber(topic.topic, self._message_classes[key],
+            self._make_topic_callback(key, topic, generation),
+            queue_size=topic.subscriber_queue_size, buff_size=topic.subscriber_buff_size_bytes)
+
+    def request_input_recovery(self, session: Any, request_id: str, topic_keys: Sequence[str]) -> bool:
+        """Queue one bounded asynchronous operation; never wait for ROS from control/ingress."""
+        with self._subscription_lock:
+            if self._subscription_stop.is_set() or self._reconnect_busy or self._session is not session:
+                return False
+            topics = {self._topics[key].topic for key in topic_keys}
+            keys = [key for key, config in self._topics.items() if config.topic in topics]
+            self._reconnect_busy = True
+            try:
+                if self._reconnect_thread is None or not self._reconnect_thread.is_alive():
+                    self._reconnect_thread = threading.Thread(target=self._manage_subscriptions,
+                        name="ros-subscription-manager", daemon=True)
+                    self._reconnect_thread.start()
+                self._reconnect_queue.put_nowait((session, request_id, keys))
+            except Exception:
+                self._reconnect_busy = False
+                raise
+        return True
+
+    def _manage_subscriptions(self) -> None:
+        while not self._subscription_stop.is_set():
+            try:
+                session, request_id, keys = self._reconnect_queue.get(timeout=0.1)
+            except queue.Empty:
+                continue
+            error = None
+            try:
+                recorder = session._raw_recorder
+                if (self._session is session and not session._paused and not session._completion_requested
+                        and recorder.input_recovery_ready(request_id)):
+                    self._restart_inputs(session, request_id, keys)
+            except Exception as exc:
+                error = str(exc)
+                self._logger.warning("input subscription recovery failed: %s", exc)
+            finally:
+                with self._subscription_lock:
+                    self._reconnect_busy = False
+                session._raw_recorder.inputs_recovered(request_id, error)
+
+    def _restart_inputs(self, session: Any, request_id: str, keys: Sequence[str]) -> None:
+        with self._subscription_lock:
+            if self._subscription_stop.is_set():
+                return
+            old = []
+            for key in keys:
+                self._callback_generations[key] = self._callback_generations.get(key, 0) + 1
+                subscriber = self._media_subscribers.get(key)
+                if subscriber is not None:
+                    old.append((key, subscriber))
+        # rospy can wait for transports/registration; hold no recorder/session lock here.
+        for _, subscriber in old:
+            subscriber.unregister()
+        with self._subscription_lock:
+            for key, subscriber in old:
+                if self._media_subscribers.get(key) is subscriber:
+                    self._media_subscribers.pop(key)
+                    self._subscribers.remove(subscriber)
+        session._raw_recorder.inputs_reconnecting(request_id, list(keys))
+        for key in keys:
+            if self._subscription_stop.is_set():
+                return
+            subscriber = self._subscribe_media(key)
+            with self._subscription_lock:
+                keep = not self._subscription_stop.is_set()
+                if keep:
+                    self._media_subscribers[key] = subscriber
+                    self._subscribers.append(subscriber)
+            if not keep:
+                subscriber.unregister()
+
+    def _make_topic_callback(self, topic_key: str, topic_config: TopicConfig, generation: Optional[int] = None):
+        if generation is None:
+            generation = self._callback_generations.get(topic_key, 0)
+
         def callback(msg: Any) -> None:
+            if self._subscription_stop.is_set() or generation != self._callback_generations.get(topic_key, 0):
+                return
             with self._topic_message_condition:
                 self._topic_message_counts[topic_key] = self._topic_message_counts.get(topic_key, 0) + 1
                 self._topic_message_condition.notify_all()
+            session = self._session
+            if session is None:
+                return
             try:
                 frame = frame_from_ros_message(topic_key, topic_config.topic, topic_config.role, topic_config.sensor_name, msg)
-                self.ingest_frame(topic_key, frame)
+                # Serialize the final check/admission with generation changes.
+                # No ROS transport operation runs while holding this lock.
+                with self._subscription_lock:
+                    if (self._session is session and not self._subscription_stop.is_set()
+                            and generation == self._callback_generations.get(topic_key, 0)):
+                        session.accept_frame(topic_key, frame)
             except Exception as exc:
                 self._logger.exception("failed to ingest ROS message topic_key=%s ros_topic=%s", topic_key, topic_config.topic)
-                session = self._session
-                if session is not None:
+                if self._session is session and generation == self._callback_generations.get(topic_key, 0):
                     if getattr(session, "_raw_recorder", None) is not None:
                         session._raw_recording_failed(exc)
                     else:

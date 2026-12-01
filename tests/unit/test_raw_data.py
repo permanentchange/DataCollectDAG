@@ -57,7 +57,7 @@ def test_image_decode_preserves_pixels_with_row_padding():
 
 
 def test_deskew_rotates_points_to_camera_reference_time():
-    from tools.lib.nuscenes import _compensate
+    from tools.nuscenes.export import _compensate
     start = 1_782_380_245_000_000_000
     dtype = np.dtype([("x", "<f4"), ("y", "<f4"), ("z", "<f4"), ("timestamp", "<f8")])
     data = np.array([(10, 0, 0, start/1e9), (0, -10, 0, start/1e9+1),

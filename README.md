@@ -309,11 +309,15 @@ ros:
       msg_type: sensor_msgs/Image
       role: image
       sensor_name: CAM_FRONT_WIDE
+      subscriber_queue_size: 1
+      subscriber_buff_size_bytes: 67108864
     front_left_lidar:
       topic: /livox/lidar_lf
       msg_type: sensor_msgs/PointCloud2
       role: pointcloud
       sensor_name: LIDAR_FRONT_LEFT
+      subscriber_queue_size: 1
+      subscriber_buff_size_bytes: 67108864
 ```
 
 Capture writes one directory per complete group:
@@ -353,6 +357,25 @@ this replaces the previous message/task units. The example allows 60 seconds
 for shutdown draining; adjust `runtime.stop_timeout_sec` for the selected queue size. Online completeness covers media;
 pose coverage is checked during export, which can still exclude a saved group.
 
+The custom template uses a one-message ROS subscriber queue and a 64 MiB read
+buffer for every camera and lidar. These are transport settings, separate from
+the complete-group write queue. Other topics retain defaults of 50 messages and
+16 MiB. A small subscriber queue alone cannot remove an existing TCP backlog.
+
+`raw_recording.input_recovery` defaults to `enabled: true`, `confirm_ms: 500`
+and `retry_interval_ms: 2000`. Expired reference candidates are skipped promptly.
+When fresh input timestamps show sustained lag and complete groups stop being
+accepted, collection closes the recording, finishes admitted writes and rebuilds
+the affected subscriptions asynchronously. Retries continue while the session
+stays `RUNNING`; `last_error` reports `input_recovery:` until a new complete group
+is accepted. Manual pause, stop and shutdown take priority. Set `enabled: false`
+to disable this recovery. All sensors must still share a valid source clock.
+
+Looping bag playback starts a new capture epoch on source-time rollback. Other
+topics join that epoch as their timestamps roll back; old-epoch observations are
+excluded. Repeated source timestamps use new UUIDs, so later loops add data.
+Recovery can leave gaps and does not guarantee lossless 10 Hz capture.
+
 Start collection, send `run stop` from another terminal, then export from the
 repository checkout after the session has finished successfully. The stop command
 submits an asynchronous request; pending writes finish in the collection process.
@@ -362,7 +385,7 @@ data_collect_dag run launch --config demo/custom_nuscenes.yaml --pipeline custom
 # In another terminal:
 data_collect_dag run stop
 # After the session has finished successfully:
-/usr/bin/python3 tools/toolkit.py nuscenes export RAW_SESSION \
+/usr/bin/python3 tools/nuscenes/export.py RAW_SESSION \
   --config demo/custom_nuscenes.yaml -o DELIVERY_DIR
 ```
 
@@ -372,7 +395,7 @@ under `samples/<sensor_name>/`; the fused pointcloud uses `samples/LIDAR/`.
 To rename selected cameras and the fused lidar during export:
 
 ```bash
-/usr/bin/python3 tools/toolkit.py nuscenes export RAW_SESSION \
+/usr/bin/python3 tools/nuscenes/export.py RAW_SESSION \
   --config demo/custom_nuscenes.yaml -o DELIVERY_DIR \
   --camera-map CAM_FRONT_WIDE=FRONT_CAMERA \
   --lidar-name LIDAR_FUSED
@@ -389,12 +412,31 @@ original topic-key names; use those names as `OLD` in `--camera-map`. For exampl
 recording. Its ROS topic must still match the supplied config. The legacy
 `raw_recording.channels` mapping is no longer required and is ignored.
 
+Inspect the delivered dataset with the standalone offline viewer:
+
+```bash
+/usr/bin/python3 tools/nuscenes/viewer.py DELIVERY_DIR -o DELIVERY_DIR_viewer --open
+```
+
+The page places a large BEV beside the selected camera, with raw-image thumbnails
+below. It generates `index.html`, a BEV for each frame and interactive point-cloud
+overlays for every camera. Open the HTML directly to browse recordings, switch
+frames, toggle projections and zoom images. Projection uses each camera's
+intrinsics, distortion, extrinsics and observation-time pose. Projections
+start with X/Y −50…50 m and Z −3…5 m. Adjust XYZ bounds and screen-pixel
+point size directly in HTML; the BEV remains independent. CLI `--pcd-range` and
+`--point-size` set initial values. The original stays fully visible beneath the
+Canvas layer, with a separate projection opacity control.
+Images are referenced by relative paths; keep the delivery and preview directories in
+the same relative positions when moving them. Both tools run from the checkout;
+their options are documented in the [tool guide](tools/README.md#custom-nuscenes-offline-viewer).
+
 The supplied five-camera configuration is a transition profile; full seven-camera
 delivery requires the additional inputs and calibrations. Output contains seven
 JSON tables and referenced media under `samples/`. Images are hard linked, so
 `DELIVERY_DIR` must share the raw data's filesystem. Use a new output path for each
 export; `--dry-run` performs conversion checks without writing output. See the
-[delivery export reference](tools/README.md#nuscenes-export) for matching, motion
+[delivery export reference](tools/README.md#custom-nuscenes-export) for matching, motion
 compensation and output details.
 
 ## Storage and cleanup

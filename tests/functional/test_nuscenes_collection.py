@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import threading
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -20,14 +21,15 @@ from data_collect_dag.raw_data import load_raw_cloud
 from data_collect_dag.raw_writer import RecordingFiles
 from tests.helpers import wait_until
 from tools.lib.cloud_io import load_point_cloud
-from tools.lib.nuscenes import _pose_at, export_dataset
+from tools.nuscenes.export import _pose_at, export_dataset
 
 
 EPOCH = 1_782_380_245_000_000_000
 
 
 def make_app(root, seven=False, queue_size=32, min_speed=0.01,
-             speed_max_age_ms=500, overflow_policy="stop", storage_names=True, reference_key="front_ext_camera", max_fps=None):
+             speed_max_age_ms=500, overflow_policy="stop", storage_names=True, reference_key="front_ext_camera", max_fps=None,
+             input_recovery=None):
     payload = yaml.safe_load(Path("demo/custom_nuscenes.yaml").read_text())
     payload["output"] = {"root_dir": str(root / "sessions")}
     payload["runtime"]["debug"] = False
@@ -35,6 +37,8 @@ def make_app(root, seven=False, queue_size=32, min_speed=0.01,
     pipeline.pop("topics")
     pipeline.pop("time_delay_ms")
     raw = pipeline["raw_recording"]
+    if input_recovery is not None:
+        raw["input_recovery"] = input_recovery
     if seven:
         for key in ("camera_six", "camera_seven"):
             payload["ros"]["topics"][key] = {"topic": "/"+key, "msg_type": "sensor_msgs/Image", "role": "image"}
@@ -433,7 +437,7 @@ def test_export_cli_partial_renames_keep_tokens_and_geometry(named_recording,tmp
     cameras=s.pipeline.raw_recording['cameras']
     names=[s.app_config.topics[key].sensor_name for key in cameras]
     mapping={names[0]:'FRONT',names[1]:'SIDE','LIDAR':'FUSED'}
-    command=[sys.executable,'tools/toolkit.py','nuscenes','export',str(s.session_root),'--config',str(config),
+    command=[sys.executable,'tools/nuscenes/export.py',str(s.session_root),'--config',str(config),
         '-o',str(renamed),'--camera-map',names[0]+'=FRONT','--camera-map',names[1]+'=SIDE','--lidar-name','FUSED']
     dry=subprocess.run(command+['--dry-run'],capture_output=True,text=True,timeout=20)
     assert dry.returncode==0,dry.stderr
@@ -620,24 +624,191 @@ def test_candidate_queue_delay_consumes_shared_sync_budget(tmp_path,monkeypatch)
         release.set()
         wait_until(lambda:s.metrics.metrics.samples_saved==1)
         assert time.monotonic()-started<0.3
-        assert s.metrics.metrics.skip_reasons['raw_sync_timeout']==1
+        assert s.metrics.metrics.skip_reasons['raw_input_expired']==1
     finally:
         release.set(); app.session_manager.stop()
     assert len(groups(s))==1
 
 
-def test_assembler_start_failure_releases_started_writer(tmp_path,monkeypatch):
+@pytest.mark.parametrize('failed_thread', ['raw-assembler', 'raw-input-monitor'])
+def test_thread_start_failure_releases_started_threads(tmp_path, monkeypatch, failed_thread):
     app,_=make_app(tmp_path,min_speed=0)
     original=threading.Thread.start
-    writers=[]
+    started=[]
     def start(thread):
-        if thread.name=='raw-writer': writers.append(thread)
-        if thread.name=='raw-assembler': raise RuntimeError('assembler start failed')
+        if thread.name==failed_thread: raise RuntimeError('raw thread start failed')
+        if thread.name in ('raw-writer', 'raw-assembler'): started.append(thread)
         return original(thread)
     monkeypatch.setattr(threading.Thread,'start',start)
-    with pytest.raises(RuntimeError,match='assembler start failed'):
+    with pytest.raises(RuntimeError,match='raw thread start failed'):
         app.session_manager.start('custom_nuscenes_raw')
-    assert writers and all(not writer.is_alive() for writer in writers)
+    assert started and all(not thread.is_alive() for thread in started)
     summary_path,=(tmp_path/'sessions').glob('*/session_summary.json')
     summary=json.loads(summary_path.read_text())
     assert summary['end_status']=='FAILED' and summary['end_reason']=='setup_failed'
+
+
+RECOVERY = {"enabled": True, "confirm_ms": 20, "retry_interval_ms": 50}
+
+
+def lagging_reference(session):
+    speed(session, EPOCH+4_000_000_000, 0)
+    poses(session, 4_000_000_000)
+    keys = session.pipeline.raw_recording['cameras'] + session.pipeline.raw_recording['lidars']
+    observations(session, EPOCH+100_000_000,
+                 offsets={key: 4_000_000_000 for key in keys if key != session.pipeline.main_source})
+
+
+def rebuild_inputs(session, request_id, keys):
+    session._raw_recorder.inputs_reconnecting(request_id, keys)
+    session._raw_recorder.inputs_recovered(request_id)
+    return True
+
+
+@pytest.mark.parametrize('unrelated_error', [False, True])
+def test_confirmed_lag_recovers_complete_groups_and_clears_only_its_alarm(tmp_path, monkeypatch, unrelated_error):
+    app, _ = make_app(tmp_path, min_speed=0, input_recovery=RECOVERY)
+    monkeypatch.setattr(app.ros_adapter, 'request_input_recovery', rebuild_inputs)
+    s = app.session_manager.start('custom_nuscenes_raw')
+    try:
+        lagging_reference(s)
+        command = app.command_queue.get(timeout=2)
+        assert command.kind == 'recover_inputs'
+        assert command.params['topic_keys'] == ['front_ext_camera']
+        assert app.status_manager.snapshot().last_error.startswith('input_recovery:')
+        assert not groups(s) and s._raw_recorder._inflight == 0
+        app._dispatch_command(command)
+        if unrelated_error:
+            app.status_manager.set_last_error('unrelated control error')
+        speed(s, EPOCH+4_200_000_000, 0)
+        observations(s, EPOCH+4_200_000_000)
+        wait_until(lambda: s.metrics.metrics.samples_saved == 1)
+        assert app.status_manager.snapshot().last_error == ('unrelated control error' if unrelated_error else None)
+        assert not s._warnings and s._raw_recorder.error is None
+    finally:
+        app.session_manager.stop()
+    assert len(groups(s)) == 1
+
+
+def test_failed_recovery_retries_continuously_with_bounded_diagnostics(tmp_path, monkeypatch):
+    app, _ = make_app(tmp_path, min_speed=0, input_recovery=RECOVERY)
+    monkeypatch.setattr(app.ros_adapter, 'request_input_recovery', lambda *args: False)
+    s = app.session_manager.start('custom_nuscenes_raw')
+    attempts = []
+    try:
+        lagging_reference(s)
+        for _ in range(3):
+            command = app.command_queue.get(timeout=2)
+            attempts.append(time.monotonic())
+            assert command.kind == 'recover_inputs'
+            app._dispatch_command(command)
+        assert all(b-a >= .045 for a, b in zip(attempts, attempts[1:]))
+        assert s.metrics.metrics.warnings == 3 and len(s._warnings) == 1
+        assert app.status_manager.snapshot().warnings == 3
+        assert 'attempt=3' in app.status_manager.snapshot().last_error
+        assert app.status_manager.snapshot().tool_state.value == 'RUNNING'
+        assert not s._completion_requested and s._raw_recorder.error is None
+    finally:
+        app.session_manager.stop()
+
+
+@pytest.mark.parametrize('control', ['pause', 'replacement', 'shutdown'])
+def test_queued_recovery_cannot_override_manual_control(tmp_path, monkeypatch, control):
+    app, _ = make_app(tmp_path, min_speed=0, input_recovery=RECOVERY)
+    calls = []
+    monkeypatch.setattr(app.ros_adapter, 'request_input_recovery', lambda *args: calls.append(args))
+    s = app.session_manager.start('custom_nuscenes_raw')
+    try:
+        lagging_reference(s)
+        command = app.command_queue.get(timeout=2)
+        if control == 'pause':
+            app.session_manager.pause()
+        elif control == 'replacement':
+            app.session_manager.stop()
+            app.session_manager.start('custom_nuscenes_raw')
+        else:
+            app._shutdown_requested = True
+        app._dispatch_command(command)
+        assert calls == []
+        if control == 'pause':
+            assert app.status_manager.snapshot().tool_state.value == 'PAUSED'
+            assert s._raw_recorder._input_recovery is None
+    finally:
+        app._shutdown_requested = False
+        app.session_manager.stop()
+
+
+@pytest.mark.parametrize('enabled,minimum_speed', [(False, 0), (True, 1)])
+def test_disabled_recovery_and_stationary_filter_do_not_reconnect(tmp_path, enabled, minimum_speed):
+    app, _ = make_app(tmp_path, min_speed=minimum_speed, input_recovery=dict(RECOVERY, enabled=enabled))
+    s = app.session_manager.start('custom_nuscenes_raw')
+    try:
+        lagging_reference(s)
+        time.sleep(.15)
+        assert app.command_queue.empty() and s.metrics.metrics.warnings == 0
+    finally:
+        app.session_manager.stop()
+
+
+def test_recovery_waits_for_already_admitted_group_and_pose_writes(tmp_path, monkeypatch):
+    app, _ = make_app(tmp_path, min_speed=0, input_recovery=RECOVERY)
+    entered, release = threading.Event(), threading.Event()
+    original = RecordingFiles.write_group
+
+    def blocked(self, group):
+        entered.set()
+        if not release.wait(3):
+            raise RuntimeError('test writer release timed out')
+        original(self, group)
+
+    monkeypatch.setattr(RecordingFiles, 'write_group', blocked)
+    monkeypatch.setattr(app.ros_adapter, 'request_input_recovery', rebuild_inputs)
+    s = app.session_manager.start('custom_nuscenes_raw')
+    try:
+        speed(s, EPOCH, 0); poses(s); observations(s, EPOCH+100_000_000)
+        assert entered.wait(1)
+        # Only the reference remains behind as the other live inputs advance.
+        speed(s, EPOCH+4_000_000_000, 0)
+        poses(s, 4_000_000_000)
+        keys = s.pipeline.raw_recording['cameras'] + s.pipeline.raw_recording['lidars']
+        observations(s, EPOCH+200_000_000,
+                     offsets={key: 4_000_000_000 for key in keys if key != s.pipeline.main_source})
+        wait_until(lambda: s._raw_recorder._input_recovery is not None)
+        assert app.command_queue.empty() and s._raw_recorder._inflight == 1
+        release.set()
+        command = app.command_queue.get(timeout=2)
+        assert s.metrics.metrics.samples_saved == 1
+        assert s._raw_recorder._records_pending == 0
+        app._dispatch_command(command)
+        speed(s, EPOCH+4_200_000_000, 0); observations(s, EPOCH+4_200_000_000)
+        wait_until(lambda: s.metrics.metrics.samples_saved == 2)
+    finally:
+        release.set()
+        app.session_manager.stop()
+    assert len(groups(s)) == 2
+    assert all(len(list(p.parent.glob('images/*.jpg'))) == 5 and
+               len(list(p.parent.glob('lidars/*.npz'))) == 5 for p in groups(s))
+
+
+def test_asynchronous_topic_rollbacks_preserve_new_epoch_speed_and_poses(tmp_path):
+    app, _ = make_app(tmp_path, min_speed=0)
+    s = app.session_manager.start('custom_nuscenes_raw')
+    try:
+        speed(s, EPOCH, 0); poses(s); observations(s, EPOCH+100_000_000)
+        wait_until(lambda: s.metrics.metrics.samples_saved == 1)
+        recorder = s._raw_recorder
+        generation = recorder._generation
+        speed(s, EPOCH-1_000_000_000, 0)
+        assert recorder._generation == generation+1
+        key = 'front_camera'
+        s.accept_frame(key, ImageFrame(meta(key, 'image', EPOCH+200_000_000),
+                                      np.zeros((2, 4, 3), dtype=np.uint8), 'rgb8', 4, 2))
+        assert s.metrics.metrics.drop_reasons['raw_old_epoch'] == 1
+        poses(s, -1_000_000_000)
+        observations(s, EPOCH-900_000_000)
+        wait_until(lambda: s.metrics.metrics.samples_saved == 2)
+        assert recorder._generation == generation+1 and recorder._clocks.epoch == 1
+        assert recorder._speeds[-1][0].meta.source_timestamp_ns == EPOCH-1_000_000_000
+    finally:
+        app.session_manager.stop()
+    assert len(groups(s)) == 2

@@ -1,0 +1,229 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Custom nuScenes 数据预览</title>
+<style>
+:root{color-scheme:dark;--bg:#0d141d;--panel:#151f2b;--line:#2a3847;--muted:#99acbe;--text:#e8eff5;--accent:#8de0c1;--overlay-opacity:.5}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,sans-serif}
+header,main,footer{max-width:1680px;margin:auto;padding:22px 28px}header{padding-bottom:12px}
+.eyebrow{font-size:11px;font-weight:700;letter-spacing:.14em;color:var(--accent)}h1{font-size:25px;line-height:1.25;margin:6px 0}
+.subtle{color:var(--muted)}.topline,.controls,.navigation,.card-heading,.legend{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+.topline{justify-content:space-between}.badge{border:1px solid var(--line);border-radius:20px;padding:4px 12px;color:var(--accent)}
+.toolbar{position:sticky;top:0;z-index:2;border-top:1px solid var(--line);border-bottom:1px solid var(--line);background:#101924f5;backdrop-filter:blur(10px)}
+.toolbar-inner{max-width:1680px;margin:auto;padding:13px 28px}.navigation{margin-top:12px}.controls label{display:flex;align-items:center;gap:8px}
+button,select,input{font:inherit;accent-color:var(--accent)}button,select{border:1px solid var(--line);color:var(--text);background:#1b2938;border-radius:7px;padding:7px 11px}
+button{cursor:pointer}button:hover{border-color:var(--accent)}button:disabled{opacity:.35;cursor:default}select{max-width:min(520px,90vw)}
+input[type=range]{cursor:pointer}#frame-slider{flex:1;min-width:120px}#position{min-width:100px;font-variant-numeric:tabular-nums}.frame-info{margin:0 0 16px}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}.card{border:1px solid var(--line);background:var(--panel);border-radius:10px;overflow:hidden}
+.card-heading{padding:11px 13px;justify-content:space-between;gap:6px}.card-heading h2{margin:0;font-size:14px;overflow-wrap:anywhere}.card-heading button{font-size:12px;padding:3px 9px}
+.viewport{width:100%;aspect-ratio:16/10;position:relative;overflow:hidden;background:#070d14;touch-action:none;cursor:grab}
+.viewport:active{cursor:grabbing}.stage{position:absolute;inset:0;transform-origin:center}.stage img{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;user-select:none;pointer-events:none}
+.stage img.overlay{opacity:var(--overlay-opacity)}body.hide-overlay img.overlay{display:none}.placeholder{position:absolute;inset:0;display:grid;place-items:center;color:var(--muted);padding:22px;text-align:center}
+.card-meta{font-size:12px;color:var(--muted);padding:9px 13px;border-top:1px solid var(--line);overflow-wrap:anywhere;min-height:56px}
+.warning{color:#ffc78c}.legend{margin-top:18px;font-size:12px;color:var(--muted)}.gradient{height:10px;width:100px;background:linear-gradient(90deg,#0000ff,#800080,#ff0000);border-radius:4px}
+footer{font-size:12px;color:var(--muted);padding-top:0}#timestamp{font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+dialog{padding:0;max-width:96vw;max-height:96vh;width:1320px;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:10px}
+dialog::backdrop{background:#000c}dialog .viewport{height:77vh;aspect-ratio:auto}dialog .card-meta{min-height:0}.error-notice{margin-top:10px}
+@media(max-width:1100px){.grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:650px){.grid{grid-template-columns:1fr}header,main,footer{padding-left:14px;padding-right:14px}.toolbar-inner{padding:12px 14px}.controls{gap:10px}h1{font-size:21px}}
+
+/* Desktop review workspace: cloud + active camera, with a raw-image filmstrip. */
+body{height:100vh;height:100dvh;display:grid;grid-template-rows:auto auto minmax(0,1fr) auto;overflow:hidden}
+header{width:100%;padding:8px 18px}.eyebrow,header>.subtle{display:none}h1{font-size:19px;margin:0}.topline{gap:8px}
+.toolbar{position:static}.toolbar-inner{padding:7px 18px}.navigation{margin-top:6px}.controls{gap:16px}
+main{width:100%;min-height:0;margin:0 auto;padding:8px 18px;display:grid;grid-template-rows:auto minmax(0,1fr) 104px auto;gap:8px}
+.frame-info{margin:0;display:flex;gap:16px;align-items:center;font-size:12px}.frame-info details{color:var(--muted);position:relative}.frame-info details[open]{z-index:3;background:var(--panel);padding:8px;border:1px solid var(--line)}
+.grid{grid-template-columns:minmax(0,45fr) minmax(0,55fr);min-height:0;gap:12px}.card{min-height:0;display:flex;flex-direction:column}.card-heading{padding:6px 12px}.card-heading h2{font-size:13px}
+.viewport{aspect-ratio:auto;flex:1;min-height:0}.card-meta{padding:5px 12px;min-height:28px;font-size:11px}.legend{margin:0;font-size:11px;gap:10px}.gradient{width:110px;background:linear-gradient(90deg,#143cff,#00d2e6,#3cd250,#ffd200,#f03228)}
+.filmstrip{display:flex;gap:8px;overflow-x:auto;min-height:0;padding-bottom:3px}.thumbnail{flex:0 0 150px;padding:0;position:relative;overflow:hidden;border:2px solid var(--line);background:#070d14}.thumbnail.active{border-color:var(--accent)}.thumbnail img{width:100%;height:100%;object-fit:contain}.thumbnail span{position:absolute;bottom:0;left:0;right:0;background:#0d141de8;padding:2px;font-size:10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+footer{padding:2px 18px 6px;font-size:10px;width:100%}dialog .viewport{height:77vh;min-height:77vh}
+@media(max-width:800px){body{height:auto;overflow:auto;display:block}.grid{grid-template-columns:1fr}.grid>.card{height:55vh}main{display:flex;flex-direction:column}.filmstrip{height:110px;flex-shrink:0}.frame-info{flex-wrap:wrap}.controls{gap:8px}}
+canvas.projection{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:1}.projection-status{position:absolute;bottom:4px;left:6px;background:#0d141dcc;padding:2px 6px;font-size:11px;pointer-events:none;z-index:2}.projection-settings{font-size:12px}.projection-settings input{width:78px}.projection-settings label{margin-right:10px}#range-fields{display:inline-flex;flex-wrap:wrap;gap:6px}.stage img{opacity:1}
+</style>
+</head>
+<body>
+<header>
+ <div class="eyebrow">CUSTOM NUSCENES · SENSOR REVIEW</div>
+ <div class="topline"><h1 id="dataset-title">数据预览</h1><span class="badge" id="total"></span></div>
+ <div class="subtle">同步多视角 · 融合点云 BEV · 相机投影</div>
+</header>
+<div class="toolbar"><div class="toolbar-inner">
+ <div class="controls">
+  <label>序列 <select id="recording" aria-label="选择采集序列"></select></label>
+  <label><input type="checkbox" id="show-overlay" checked>显示点云投影</label>
+  <label>投影不透明度 <input id="opacity" type="range" min="0" max="1" step=".05" value=".5" aria-label="投影透明度"></label>
+  <label>点径 <input id="point-size" type="range" min=".5" max="8" step=".5" value="1" aria-label="投影点径"></label>
+ </div>
+ <details class="projection-settings"><summary>投影范围 (XYZ)</summary><div id="range-fields"></div><button id="reset-projection">重置参数</button><span id="range-error" class="warning"></span></details>
+ <div class="navigation"><button id="previous" aria-label="上一帧">← 上一帧</button><span id="position"></span><input id="frame-slider" type="range" min="0" value="0" aria-label="选择数据帧"><button id="next" aria-label="下一帧">下一帧 →</button></div>
+</div></div>
+<main>
+ <div class="frame-info"><strong id="frame-label"></strong><details><summary>数据详情</summary><div id="timestamp"></div><div id="sample-token"></div><div id="calibration-info"></div></details></div>
+ <div id="views" class="grid"></div><div id="thumbnails" class="filmstrip" aria-label="相机视角"></div>
+ <div class="legend"><strong id="projection-label"></strong><span id="color-low"></span><span class="gradient"></span><span id="color-high"></span><span id="bev-settings"></span></div>
+</main>
+<footer>滚轮缩放 · 拖动平移 · 双击复位 · ← / → 翻帧。BEV 灰度表示高度，图像投影按预设范围着色。预览引用原图，移动时保持相对目录。</footer>
+<dialog id="lightbox"><div class="card-heading"><h2 id="lightbox-title"></h2><button id="close-lightbox">关闭 ✕</button></div><div id="lightbox-content"></div></dialog>
+<script id="preview-data" type="application/json">__PREVIEW_DATA__</script>
+<script>
+"use strict";
+const data = JSON.parse(document.getElementById("preview-data").textContent);
+const byId = id => document.getElementById(id);
+let selection = data.frames.map((_, index) => index);
+let position = 0;
+let selectedChannel = null, lastDimensions = null;
+const zoomStates = new Map();
+const dialog = byId("lightbox");
+__PROJECTION_JS__
+
+function node(tag, className, text) {
+    const element = document.createElement(tag);
+    if (className) element.className = className;
+    if (text !== undefined) element.textContent = text;
+    return element;
+}
+
+function viewport(imageUrl, overlayUrl, name) {
+    const view = node("div", "viewport");
+    if (!imageUrl) { view.append(node("div", "placeholder", "无可显示图像")); return view; }
+    const stage = node("div", "stage");
+    let original;
+    for (const [url, overlay] of [[imageUrl, false]]) {
+        if (!url) continue;
+        const image = node("img", overlay ? "overlay" : "");
+        image.alt = overlay ? "点云投影" : name;
+        image.draggable = false;
+        original = image;
+        image.addEventListener("error", () => {
+            image.remove();
+            view.append(node("div", "placeholder warning", overlay ? "投影图无法读取" : "原图无法读取，请检查交付目录的位置"));
+        }, {once:true});
+        image.src = url;
+        stage.append(image);
+    }
+    view.append(stage);
+    let {scale=1,x=0,y=0} = zoomStates.get(name) || {};
+    let pointer = null;
+    const update = () => { stage.style.transform = `translate(${x}px,${y}px) scale(${scale})`; zoomStates.set(name,{scale,x,y}); paintProjections(); };
+    update();
+    view.addEventListener("wheel", event => {
+        event.preventDefault();
+        const box = view.getBoundingClientRect();
+        const mx = event.clientX-box.left-box.width/2, my = event.clientY-box.top-box.height/2;
+        const next = Math.max(1, Math.min(12, scale*Math.exp(-event.deltaY*.002)));
+        const ratio = next/scale;
+        x = mx-(mx-x)*ratio; y = my-(my-y)*ratio; scale = next;
+        if (scale === 1) x = y = 0;
+        update();
+    }, {passive:false});
+    view.addEventListener("pointerdown", event => {
+        pointer = {id:event.pointerId, x:event.clientX, y:event.clientY};
+        view.setPointerCapture(event.pointerId);
+    });
+    view.addEventListener("pointermove", event => {
+        if (!pointer || pointer.id !== event.pointerId) return;
+        x += event.clientX-pointer.x; y += event.clientY-pointer.y;
+        pointer.x = event.clientX; pointer.y = event.clientY; update();
+    });
+    view.addEventListener("pointerup", () => { pointer = null; });
+    view.addEventListener("pointercancel", () => { pointer = null; });
+    view.addEventListener("dblclick", () => { scale = 1; x = y = 0; update(); });
+    if (overlayUrl) attachProjection(view, original, overlayUrl, () => ({scale,x,y}));
+    return view;
+}
+
+function card(title, image, overlay, metadata, error) {
+    const result = node("section", "card");
+    const heading = node("div", "card-heading");
+    heading.append(node("h2", "", title));
+    if (image) {
+        const expand = node("button", "", "放大");
+        expand.addEventListener("click", () => {
+            byId("lightbox-title").textContent = title;
+            const details = node("div", "card-meta", metadata);
+            if (error) details.append(node("div", "warning error-notice", error));
+            byId("lightbox-content").replaceChildren(viewport(image, overlay, title), details);
+            dialog.showModal();
+        });
+        heading.append(expand);
+    }
+    const info = node("div", "card-meta", metadata);
+    if (error) info.append(node("div", "warning error-notice", error));
+    result.append(heading, viewport(image, overlay, title), info);
+    return result;
+}
+
+function render() {
+    if (dialog.open) dialog.close();
+    const frame = data.frames[selection[position]];
+    byId("position").textContent = `${position+1} / ${selection.length}`;
+    byId("frame-slider").value = String(position);
+    byId("previous").disabled = position === 0;
+    byId("next").disabled = position === selection.length-1;
+    byId("frame-label").textContent = `帧序号 ${frame.frame_index} · 序列 ${frame.recording_token}`;
+    byId("timestamp").textContent = `点云时间戳：${frame.timestamp_ns ?? "缺失"} ns`;
+    byId("sample-token").textContent = `Sample ${frame.token}`;
+    const views = byId("views");
+    views.replaceChildren(card("融合点云 · BEV", frame.bev, null,
+        `点云 ${frame.input_points.toLocaleString()} 点 · BEV 范围内 ${frame.bev_points.toLocaleString()} 点 · 前方 ↑ / 左方 ←`, frame.error));
+    let camera = frame.cameras.find(c => c.channel === selectedChannel) || frame.cameras[0];
+    if (camera) {
+        const dimensions = `${camera.channel}:${camera.width}:${camera.height}`;
+        if (dimensions !== lastDimensions) zoomStates.delete(camera.channel);
+        lastDimensions = dimensions;
+        selectedChannel = camera.channel;
+        const delta = camera.offset_ms === null ? "—" : `${camera.offset_ms >= 0 ? "+" : ""}${camera.offset_ms.toFixed(3)} ms`;
+        const count = camera.points_in_image === null ? "不可用" : `${camera.points_in_image.toLocaleString()} 点`;
+        views.append(card(camera.channel, camera.image, camera.overlay ? {frame,camera} : null,
+            `相对点云 ${delta} · 全部可投影 ${count}`, camera.error));
+        byId("calibration-info").textContent = `${camera.channel} · ${camera.model || "未知模型"} · ${camera.timestamp_ns || "—"} ns`;
+    }
+    byId("frame-label").textContent = `帧 ${frame.frame_index} · ${frame.input_points.toLocaleString()} 点`;
+    const strip = byId("thumbnails");
+    strip.replaceChildren();
+    for (const view of frame.cameras) {
+        const button = node("button", "thumbnail"+(view.channel === selectedChannel ? " active" : ""));
+        button.setAttribute("aria-label",view.channel);
+        if (view.image) { const img=node("img"); img.src=view.image; img.alt=view.channel; button.append(img); }
+        button.append(node("span", "", view.channel));
+        button.addEventListener("click",()=>{ if(selectedChannel!==view.channel) {zoomStates.delete(view.channel); lastDimensions=null;} selectedChannel=view.channel; render(); });
+        strip.append(button);
+    }
+}
+
+function move(amount) {
+    position = Math.max(0, Math.min(selection.length-1, position+amount));
+    render();
+}
+byId("dataset-title").textContent = data.dataset;
+byId("total").textContent = `${data.frames.length} 组 · ${data.recordings.length} 个序列`;
+byId("color-low").textContent = data.projection.color_range[0];
+byId("color-high").textContent = data.projection.color_range[1];
+byId("projection-label").textContent = `投影颜色 ${ {d:"距离 (m)",x:"X (m)",y:"Y (m)",z:"Z (m)"}[data.projection.color_by] }`;
+byId("bev-settings").textContent = `BEV X [${data.bounds[0]}, ${data.bounds[1]}] / Y [${data.bounds[2]}, ${data.bounds[3]}] / Z [${data.z_range[0]}, ${data.z_range[1]}] m · 投影高度 [${data.projection.pcd_range[4]}, ${data.projection.pcd_range[5]}] m`;
+const all = node("option", "", `全部序列（${data.frames.length} 组）`);
+all.value = ""; byId("recording").append(all);
+data.recordings.forEach((recording, index) => {
+    const option = node("option", "", `序列 ${index+1} · ${recording.token.slice(0,12)} · ${recording.count} 组`);
+    option.value = recording.token; byId("recording").append(option);
+});
+byId("recording").addEventListener("change", event => {
+    selection = data.frames.map((frame, index) => !event.target.value || frame.recording_token === event.target.value ? index : -1).filter(index => index >= 0);
+    position = 0; byId("frame-slider").max = String(selection.length-1); render();
+});
+byId("frame-slider").max = String(selection.length-1);
+byId("frame-slider").addEventListener("input", event => { position = Number(event.target.value); render(); });
+byId("previous").addEventListener("click", () => move(-1));
+byId("next").addEventListener("click", () => move(1));
+byId("show-overlay").addEventListener("change", event => {document.body.classList.toggle("hide-overlay", !event.target.checked); paintProjections();});
+byId("opacity").addEventListener("input", paintProjections);
+byId("close-lightbox").addEventListener("click", () => {dialog.close(); render();});
+document.addEventListener("keydown", event => {
+    if (["INPUT", "SELECT", "TEXTAREA"].includes(event.target.tagName) || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (event.key === "ArrowLeft" || event.key === "ArrowRight") { event.preventDefault(); move(event.key === "ArrowLeft" ? -1 : 1); }
+});
+render();
+</script>
+</body>
+</html>

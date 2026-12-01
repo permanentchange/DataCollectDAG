@@ -4,7 +4,7 @@ import threading
 import time
 from collections import defaultdict, deque
 from dataclasses import dataclass
-from typing import Any, Deque, Dict, List, Optional
+from typing import Any, Deque, Dict, List, Optional, Sequence
 
 from data_collect_dag.models import CachePolicy, FrameLike
 
@@ -67,6 +67,12 @@ class SessionInputCache:
     def clear(self) -> None:
         with self._condition:
             self._buffers.clear()
+            self._condition.notify_all()
+
+    def clear_keys(self, keys: Sequence[str]) -> None:
+        with self._condition:
+            for key in keys:
+                self._buffers.pop(key, None)
             self._condition.notify_all()
 
     def query_latest_before(self, topic_key: str, timestamp_ns: int, max_age_sec: float) -> Optional[FrameLike]:

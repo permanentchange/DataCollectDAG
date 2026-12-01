@@ -39,7 +39,7 @@ def test_raw_recording_rejects_ignored_dag_processing(tmp_path):
 def test_omitted_raw_options_use_group_defaults(tmp_path):
     payload = yaml.safe_load(Path("demo/custom_nuscenes.yaml").read_text())
     raw = payload["pipelines"]["custom_nuscenes_raw"]["raw_recording"]
-    for key in ("min_abs_speed_mps", "speed_max_age_ms", "queue_size", "overflow_policy"):
+    for key in ("min_abs_speed_mps", "speed_max_age_ms", "queue_size", "overflow_policy", "input_recovery"):
         raw.pop(key)
     path = tmp_path / "old.yaml"
     path.write_text(yaml.safe_dump(payload))
@@ -49,6 +49,37 @@ def test_omitted_raw_options_use_group_defaults(tmp_path):
     assert config["queue_size"] == 32
     assert config["max_fps"] is None
     assert config["overflow_policy"] == "stop"
+    assert config["input_recovery"] == {"enabled": True, "confirm_ms": 500, "retry_interval_ms": 2000}
+
+
+@pytest.mark.parametrize("field,value", [("enabled", 1), ("confirm_ms", 0), ("confirm_ms", True),
+    ("retry_interval_ms", -1), ("retry_interval_ms", float("inf"))])
+def test_input_recovery_configuration_errors(tmp_path, field, value):
+    payload = yaml.safe_load(Path("demo/custom_nuscenes.yaml").read_text())
+    payload["pipelines"]["custom_nuscenes_raw"]["raw_recording"]["input_recovery"][field] = value
+    path = tmp_path / "bad.yaml"
+    path.write_text(yaml.safe_dump(payload))
+    with pytest.raises(ConfigError, match="input_recovery"):
+        load_app_config(path)
+
+
+@pytest.mark.parametrize("field", ["subscriber_queue_size", "subscriber_buff_size_bytes"])
+@pytest.mark.parametrize("value", [0, -1, True, 1.5, "50"])
+def test_subscriber_sizes_require_positive_integers(tmp_path, field, value):
+    payload = yaml.safe_load(Path("demo/custom_nuscenes.yaml").read_text())
+    payload["ros"]["topics"]["front_camera"][field] = value
+    path = tmp_path / "bad.yaml"
+    path.write_text(yaml.safe_dump(payload))
+    with pytest.raises(ConfigError, match=field):
+        load_app_config(path)
+
+
+def test_subscriber_defaults_and_custom_media_settings():
+    config = load_app_config(Path("demo/custom_nuscenes.yaml"))
+    assert config.topics["front_camera"].subscriber_queue_size == 1
+    assert config.topics["front_camera"].subscriber_buff_size_bytes == 64*1024*1024
+    assert config.topics["localization"].subscriber_queue_size == 50
+    assert config.topics["localization"].subscriber_buff_size_bytes == 16*1024*1024
 
 
 @pytest.mark.parametrize("value", ["", " ", ".", "..", "../camera", "/camera", "a/b", "a\\b", None, 2])

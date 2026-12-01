@@ -10,6 +10,10 @@ python tools/toolkit.py dataset split --help
 
 The entry point adds this checkout's `src` to its Python path. No installed command is added, and the tools are not bundled configuration templates or part of `data_collect_dag init`. Use Python 3.8 and the project's base dependencies; see the [installation guide](../README.md#install). Optional dependencies load only when used: Plotly 6.9.0 generates offline HTML, Open3D 0.19.0 reads compressed PCD, and the existing YOLO installation provides Ultralytics. Models must already exist locally. ROS commands require the sourced ROS1 Noetic environment; Jetson monitoring requires `tegrastats`.
 
+Custom nuScenes export and inspection are standalone scripts under `tools/nuscenes/`.
+The viewer uses NumPy, Pillow and lazy-loaded OpenCV, with browser-native HTML/JS.
+It generates a static page that opens directly from disk and requires no server.
+
 For the optional visualization dependencies, install only those you use into the selected interpreter:
 
 ```bash
@@ -33,7 +37,7 @@ Arguments belong after the leaf command. Operational errors caught by the groupe
 
 ## Tool index
 
-The unified entry point exposes 17 leaf commands. The batch calibration script calls `calibration convert` for multiple vehicles. Every entry point below accepts `--help`. Examples assume the checkout is the working directory; replace `DATASET_ROOT`, `TIMESTAMP`, `VEHICLE_DIR` and other example paths with your own inputs. `TIMESTAMP` is the filename stem without an extension.
+The unified entry point exposes 16 leaf commands. The two Custom nuScenes scripts run independently. The batch calibration script calls `calibration convert` for multiple vehicles. Every entry point below accepts `--help`. Examples assume the checkout is the working directory; replace `DATASET_ROOT`, `TIMESTAMP`, `VEHICLE_DIR` and other example paths with your own inputs. `TIMESTAMP` is the filename stem without an extension.
 
 | Command | Script path relative to `tools/` | Purpose |
 | --- | --- | --- |
@@ -45,7 +49,8 @@ The unified entry point exposes 17 leaf commands. The batch calibration script c
 | `dataset merge` | `xtreme1/merge.py` | Merge complete datasets |
 | `dataset split` | `xtreme1/split.py` | Split complete frames into parts |
 | `dataset archive` | `create_data_for_labeling.sh` | Create labeling ZIP files |
-| `nuscenes export` | Use `toolkit.py` | Produce Custom nuScenes delivery from raw recordings |
+| Standalone export | `nuscenes/export.py` | Produce Custom nuScenes delivery from raw recordings |
+| Standalone preview | `nuscenes/viewer.py` | Offline multi-camera, BEV and projection viewer |
 | `yolo filter` | `yolo_filter.py` | Detect objects and apply box-size thresholds |
 | `yolo frames` | `xtreme1/yolo_filter2frame_list.py` | Aggregate passing-object counts by frame |
 | `calibration convert` | `cali_parser.py` | Convert one vehicle's calibration |
@@ -60,13 +65,15 @@ The unified entry point exposes 17 leaf commands. The batch calibration script c
 
 ## Command reference
 
-### `nuscenes export`
+### Custom nuScenes export
+
+The entry point is [nuscenes/export.py](nuscenes/export.py); run it directly.
 
 Collect with [demo/custom_nuscenes.yaml](../demo/custom_nuscenes.yaml), stop the session,
 then export its closed recordings:
 
 ```bash
-/usr/bin/python3 tools/toolkit.py nuscenes export RAW_SESSION \
+/usr/bin/python3 tools/nuscenes/export.py RAW_SESSION \
   --config demo/custom_nuscenes.yaml -o DELIVERY_DIR
 ```
 
@@ -101,7 +108,7 @@ pointcloud under `samples/LIDAR/`. Optionally rename cameras with repeated
 `--lidar-name` (default `LIDAR`):
 
 ```bash
-/usr/bin/python3 tools/toolkit.py nuscenes export RAW_SESSION \
+/usr/bin/python3 tools/nuscenes/export.py RAW_SESSION \
   --config demo/custom_nuscenes.yaml -o DELIVERY_DIR \
   --camera-map CAM_LEFT_FISHEYE=LEFT_CAMERA \
   --camera-map CAM_RIGHT_FISHEYE=RIGHT_CAMERA \
@@ -160,6 +167,85 @@ errors may leave that directory for inspection. `DELIVERY_DIR.report.json` is
 outside the package and records profile, candidate/saved counts and excluded
 frame indices/reasons. An unclosed recording is refused; no recovery command is
 provided.
+
+### Custom nuScenes offline viewer
+
+Generate a static preview from an exported delivery:
+
+```bash
+/usr/bin/python3 tools/nuscenes/viewer.py DELIVERY_DIR -o DELIVERY_DIR_viewer --open
+```
+
+Only the delivered seven JSON tables and referenced media are required. No
+collection YAML, raw recording or ROS environment is needed. Open
+`DELIVERY_DIR_viewer/index.html` directly in a browser; internet access and a web
+server are unnecessary. All frames are prepared once, one point cloud at a time.
+
+| Argument | Meaning / default |
+| --- | --- |
+| `dataset` | Exported delivery directory |
+| `-o`, `--output PATH` | New preview directory; defaults to `<dataset>_viewer` beside the delivery |
+| `--bev-range XMIN XMAX YMIN YMAX` | Inclusive base-frame X/Y bounds, meters; `-20 30 -20 20` |
+| `--z-range ZMIN ZMAX` | BEV height filter only, meters; `-2 3` |
+| `--resolution METERS` | BEV cell size; `0.1` m. Maximum 16 million cells |
+| `--pcd-range XMIN XMAX YMIN YMAX ZMIN ZMAX` | Initial HTML projection range, adjustable later; `-50 50 -50 50 -3 5` |
+| `--color-by x\|y\|z\|d` | Projection color coordinate or 3D distance; `d` |
+| `--color-range MIN MAX` | Projection color limits; `0 70` |
+| `--point-size PIXELS` | Initial screen-pixel point diameter, float 0.5–8; `1` |
+| `--open` | Open the completed HTML in the default browser |
+
+Existing output is refused. Generation writes static BEV PNGs and compressed
+per-frame projection data in local JS resources under `assets/<sample-token>/`,
+then writes the HTML entry last. Existing PNG-based previews must be regenerated
+into a new directory to use interactive controls. Failures can leave assets
+without an HTML entry. JPEGs remain relative references: preserve the delivery
+and preview directories' relative positions when moving them.
+
+The desktop page places a large BEV beside the selected camera, with raw-image
+thumbnails below. Recording selection, keyboard/buttons/slider navigation,
+zoom/pan/reset and enlarged views are available. Actual frame indices and full
+nanosecond timestamps are retained. Camera selection and zoom persist across
+frames; changing cameras or image dimensions resets image zoom.
+
+The HTML projection range panel adjusts X/Y/Z minimum and maximum values without
+regeneration. CLI `--pcd-range` specifies initial settings, not a generation-time
+cutoff: all valid projected points are retained, with no random sampling. Empty
+or invalid range inputs keep the last valid view and show a message. A valid
+range with no points shows the original image and a zero count. BEV remains an
+independent maximum-height grayscale reference with +x up and +y left.
+
+The point-size slider supports 0.5–8 CSS pixels, independent of image zoom and
+DPI. The original always remains fully opaque; projection opacity starts at 50%
+and affects only the transparent Canvas point layer. Unchecking the projection
+switch reveals the same original at the same zoom. Missing originals suppress
+points and show an error rather than a standalone cloud. Reset restores initial
+range, point size and opacity without changing camera selection or zoom.
+
+Each frame's XYZ, colors and per-camera pixel/index arrays are gzip-compressed.
+Only the current frame's data are loaded via local script resources; the decoded
+cache holds at most two frames and late results cannot paint another frame.
+Use modern Chrome/Edge with Canvas and native DecompressionStream support; no
+HTTP server, internet, ROS, or extra rendering library is needed. Browser controls
+change only previews. Projection colors remain the generation-time CLI preset,
+with out-of-range values clamped across a blue/cyan/green/yellow/red scale.
+
+Images are grouped by `sample_token`. Each view uses its own
+`calibrated_sensor_token`, intrinsics, distortion and sensor-to-base extrinsic.
+For cloud time L and camera time C, points follow
+`base_L -> odom -> base_C -> camera`, using the two referenced `ego_pose` records.
+Delivery quaternions are wxyz. Supported models are `opencv_fisheye` (4 distortion
+coefficients), `opencv_pinhole` (4/5) and `opencv_rational` (8). Points behind the
+camera, non-finite projections and pixels outside the original image are excluded.
+Scanning motion compensation is already reflected in the delivered cloud;
+observation-time alignment corrects ego motion, while moving objects can still
+misalign.
+
+Invalid observations, missing files/calibration/poses, unsupported models,
+timestamp mismatches, cross-recording poses or different `pose_segment` values
+are shown as per-view messages. Available original images and other views remain
+usable. Missing/malformed top-level tables and output I/O failures stop generation
+with a nonzero result. This performs the checks needed to render, not a general
+dataset validation pass.
 
 ### `pcd_viewer.py` / `cloud view`
 
@@ -527,6 +613,7 @@ Run the existing regression suites with the selected interpreter and the optiona
 
 ```bash
 PYTHONPATH=src /usr/bin/python3 -m pytest tests/unit/test_toolkit.py tests/unit/test_projection_diagnostics.py tests/unit/test_cali_parser.py tests/unit/test_sync_check.py -q
+PYTHONPATH=src /usr/bin/python3 -m pytest tests/unit/test_nuscenes_viewer.py tests/unit/test_raw_data.py tests/functional/test_nuscenes_collection.py -q
 PYTHONPATH=src /usr/bin/python3 -m pytest tests/unit tests/functional -q
 ```
 

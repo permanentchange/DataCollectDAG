@@ -2,7 +2,7 @@
 
 ## Source of truth
 
-Use the implementation in `src/data_collect_dag/` and `tools/lib/`, the committed demo YAML files and `setup.cfg` / `pyproject.toml` as the authority for documented behavior. Document implemented interfaces and executable examples. Keep design proposals, local datasets and historical migration discussions out of maintained documentation.
+Use the implementation in `src/data_collect_dag/`, `tools/lib/` and `tools/nuscenes/`, the committed demo YAML files and `setup.cfg` / `pyproject.toml` as the authority for documented behavior. Document implemented interfaces and executable examples. Keep design proposals, local datasets and historical migration discussions out of maintained documentation.
 
 Keep the [runtime/config reference](docs/architecture.md) and [ROS control contract](docs/ros_external_system_architecture.md) aligned with implementation changes. Distinguish static validation, application startup and session setup; document when outputs are written and what failures can leave behind. Use the actual demo graph for pipeline behavior rather than inferring it from names. Keep installation details in [README](README.md) and repository tool parameters in the [tool guide](tools/README.md).
 
@@ -23,6 +23,7 @@ Keep the [runtime/config reference](docs/architecture.md) and [ROS control contr
 - `tests/unit/`, `tests/functional/`: pytest coverage.
 - `README.md`: installation and CLI usage. `docs/architecture.md`: runtime/config reference. `docs/ros_external_system_architecture.md`: ROS control contract.
 - `tools/toolkit.py`, `tools/lib/`: repository-only toolkit dispatch and shared implementations; `tools/lib/viewer.html`: offline viewer template. Existing scripts delegate to these implementations. `tools/README.md`: tool contracts and workflows.
+- `tools/nuscenes/export.py`, `tools/nuscenes/viewer.py`: standalone Custom nuScenes export and static preview entry points. The preview references delivered JPEGs and aligns fusion-to-image projection using both observation poses. These commands are independent of the grouped toolkit.
 - `tools/batch_cali_parser.sh`: batch wrapper around `calibration convert`; source directories are external inputs. Its default conversion list is distinct from the calibrations actually bundled for `init`.
 - `tests/helpers.py`: shared minimal configurations and bounded process helpers. Configuration error cases are data in `tests/unit/config_cases.py`; `tests/unit/test_toolkit.py` exercises offline tool workflows.
 
@@ -66,7 +67,7 @@ Application startup requires `calibration.path` and validates every camera entry
 
 Saved counts are per sample, even with multiple save nodes. A sample's shared `save_result` holds the last successful save node's metadata; `saved_samples.json` therefore does not enumerate every dataset written by `compare_motion`. Summary `save_outputs` collects successful nodes' camera JSON and PCD paths. Control publish success means asynchronous submission, and `IDLE` alone does not guarantee successful output writes.
 
-The toolkit remains repository-only; do not add installed entry points or inference dependencies to the base package for it. Root/group help must stay lightweight, and command help must not load optional ROS, Plotly, Open3D or Ultralytics packages. Dataset exports use hard links only, never silent copies; dry runs perform indexing/preflight without output creation. Preserve the two existing YOLO resolution presets. Offline HTML embeds local Plotly. Calibration output, existing script arguments and the collection status protocol remain compatible; complete tool behavior is documented in `tools/README.md`.
+The toolkit remains repository-only; do not add installed entry points or inference dependencies to the base package for it. Root/group help must stay lightweight, and command help must not load optional ROS, Plotly, Open3D or Ultralytics packages. Dataset exports use hard links only, never silent copies; dry runs perform indexing/preflight without output creation. Preserve the two existing YOLO resolution presets. Point-cloud HTML embeds local Plotly; Custom nuScenes previews use native HTML/JS and relative image references. Calibration output, existing script arguments and the collection status protocol remain compatible; complete tool behavior is documented in `tools/README.md`.
 
 ## Code and review conventions
 

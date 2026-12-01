@@ -1,3 +1,4 @@
+#!/usr/bin/env python3
 """Export closed raw recordings to the Custom nuScenes delivery format."""
 from __future__ import annotations
 
@@ -6,9 +7,14 @@ from bisect import bisect_left
 import csv
 import json
 import os
+import sys
 from pathlib import Path
 import uuid
 from typing import Any, Dict, Optional
+
+if __package__ in (None, ""):
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "src"))
 
 import numpy as np
 
@@ -367,7 +373,15 @@ def main() -> int:
         if old in camera_map:
             parser.error("duplicate --camera-map source: " + old)
         camera_map[old] = new
-    report = export_dataset(args.source, args.config, args.output, args.dry_run,
-                            camera_map=camera_map, lidar_name=args.lidar_name)
+    try:
+        report = export_dataset(args.source, args.config, args.output, args.dry_run,
+                                camera_map=camera_map, lidar_name=args.lidar_name)
+    except (ValueError, OSError, ImportError, RuntimeError) as exc:
+        print("error: " + str(exc), file=sys.stderr)
+        return 1
     print(json.dumps({key: value if key != "skipped" else len(value) for key, value in report.items()}))
     return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

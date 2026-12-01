@@ -172,6 +172,8 @@ class TopicConfig:
     msg_type: str
     role: str
     sensor_name: str
+    subscriber_queue_size: int = 50
+    subscriber_buff_size_bytes: int = 16 * 1024 * 1024
 
 
 @dataclass

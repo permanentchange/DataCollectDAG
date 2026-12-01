@@ -88,6 +88,10 @@ rostopic pub -1 /data_collect/control std_msgs/String "data: '{\"command\":\"sta
 
 `overflow_policy: pause_until_empty` 在组队列（含正在写入的组）、主参考候选队列或定位队列满时暂停接收；已有完整组、媒体任务、索引和定位全部写完并关闭片段后才恢复。自动排空不覆盖手动 pause/stop/shutdown，不改变 RUNNING/PAUSED 状态。未接收消息通过 `drop_reasons.raw_backpressure_paused` 和 `cache_dropped_messages` 统计，组队列满的候选记入 `skip_reasons.raw_queue_full`。
 
+原始采集默认开启 `input_recovery`：证实接收积压持续 500ms 且同期没有完整组接纳后，先结束片段并写完已有组，再异步重建受影响的输入订阅。最小重试间隔默认 2000ms，失败时持续重试并保持 RUNNING；`last_error` 的 `input_recovery:` 前缀表示正在恢复或等待恢复后的完整组。下一完整组被接纳时仅清除这条恢复报警，不覆盖其他错误。摘要 warnings 保留最新恢复报警，计数累计。该内部操作不增加外部命令、topic 或状态字段；pause/stop/shutdown 和 session 替换使待处理旧请求失效，恢复不会自动执行手动 resume。进行中的订阅操作可以完成，但暂停/停止状态仍阻止采集。关闭自动恢复及接收队列参数见 [连续原始采集](architecture.md#连续原始采集)。
+
+源时间回退按各路时钟周期隔离；后续输入加入新周期不会反复清空新周期缓存。循环回放相同源时间会保存新 UUID 文件。候选已落在保留历史之前时计入 `skip_reasons.raw_input_expired`；旧周期消息计入 `drop_reasons.raw_old_epoch`。RUNNING 不代表正在增长，持续报警时应检查 `samples_saved` 及源时钟、上游输入，恢复过程允许实际采集缺口。
+
 外部 pause/resume 切分片段，stop 排空已接纳组并完成可由缓存匹配的候选。`overflow_policy: stop` 下队列满报告 FAILED；写入失败或排空超时在两种策略下都报告 FAILED。v2 的 `samples_saved` 是成功提交的完整相机/雷达组数；在线不检查定位覆盖，因此仍可能在离线导出排除。v1 旧录制的同名计数是主相机观测数。控制消息字段不变，`saved_samples.json` 仍为空索引，通过 summary 的 `save_outputs` 获取片段组索引和定位 CSV。输出结构及配置见 [连续原始采集](architecture.md#连续原始采集)。
 
 `shutdown` 停止活动 session、保存摘要并退出整个程序。SIGINT/SIGTERM 通过同一控制队列收尾。正常收尾的摘要为 `STOPPED`，`end_reason` 分别为 `external_shutdown` 或 `signal_<信号编号>`；无活动 session 时直接退出。停止过程的节点线程池等待已提交任务，`runtime.stop_timeout_sec` 用于部分线程等待，并非整个退出流程的总时限。收尾失败记录 `FAILED` 和具体错误。退出后停止发布 status。

@@ -167,6 +167,23 @@ class AppRuntime:
         if command.kind == "resume":
             self.session_manager.resume()
             return
+        if command.kind == "recover_inputs":
+            session = self.session_manager.active_session
+            if (self._shutdown_requested or session is None or session.session_id != command.session_id
+                    or session._paused or session._completion_requested):
+                return
+            recorder = session._raw_recorder
+            request_id = command.params["request_id"]
+            if recorder is None or not recorder.input_recovery_ready(request_id):
+                return
+            try:
+                accepted = self.ros_adapter.request_input_recovery(session, request_id, command.params["topic_keys"])
+            except Exception as exc:
+                recorder.inputs_recovered(request_id, str(exc))
+            else:
+                if not accepted:
+                    recorder.inputs_recovered(request_id, "ROS subscription manager is busy")
+            return
         if command.kind == "complete":
             active_session = self.session_manager.active_session
             if active_session is None or active_session.session_id != command.session_id:
