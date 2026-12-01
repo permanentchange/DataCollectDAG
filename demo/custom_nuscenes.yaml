@@ -22,7 +22,7 @@ ros:
       topic: /miivii_gmsl_camera_node/miivii_gmsl/image4
       msg_type: sensor_msgs/Image
       role: image
-      sensor_name: CAM_FRONT_RIGHT_FISHEYE
+      sensor_name: CAM_FRONT_FISHEYE
     rear_camera:
       topic: /miivii_gmsl_camera_node/miivii_gmsl/image5
       msg_type: sensor_msgs/Image
