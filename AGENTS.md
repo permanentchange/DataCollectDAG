@@ -1,84 +1,94 @@
-# Repository Guidelines
+# 仓库开发约定
 
-## Source of truth
+## 事实来源与文档分工
 
-Use the implementation in `src/data_collect_dag/`, `tools/lib/` and `tools/nuscenes/`, the committed demo YAML files and `setup.cfg` / `pyproject.toml` as the authority for documented behavior. Document implemented interfaces and executable examples. Keep design proposals, local datasets and historical migration discussions out of maintained documentation.
+以 `src/data_collect_dag/`、`tools/lib/`、`tools/nuscenes/`、已提交 demo YAML 和 `setup.cfg`／`pyproject.toml` 为行为依据。维护文档统一中文，只描述已实现接口和可执行示例，不包含设计提案、本地数据集或迁移历史。
 
-Keep the [runtime/config reference](docs/architecture.md) and [ROS control contract](docs/ros_external_system_architecture.md) aligned with implementation changes. Distinguish static validation, application startup and session setup; document when outputs are written and what failures can leave behind. Use the actual demo graph for pipeline behavior rather than inferring it from names. Keep installation details in [README](README.md) and repository tool parameters in the [tool guide](tools/README.md).
+- [README](README.md)：安装、初始化、CLI 和使用入口。安装以 GitHub 直装、发布 whl 安装、clone 后本地安装为主，Gitee 为可选镜像，依赖使用清华源。
+- [运行参考](docs/architecture.md)：配置、节点、执行、存储和输出契约。
+- [ROS 控制接口](docs/ros_external_system_architecture.md)：命令、状态、生命周期和外部结果确认。
+- [工具指南](tools/README.md)：仓库工具参数及工作流。
 
-## Layout
+行为变更须同步相关参考，区分静态验证、应用启动和会话 setup，说明何时写入文件及失败残留。依据实际 demo 图描述行为，不从 pipeline 名称推断；每项规则尽量在一个文档完整说明，其他位置链接引用。
 
-- `src/data_collect_dag/cli.py`: argument parsing, command dispatch, foreground/background launch and offline utilities. `app.py::build_parser` re-exports the CLI parser.
-- `src/data_collect_dag/instance_guard.py`: Linux instance lock keyed by the fully resolved ROS node name, including `ROS_NAMESPACE` for relative names.
-- `src/data_collect_dag/ros_control_client.py`: anonymous ROS CLI client for control commands and one-shot status queries.
-- `src/data_collect_dag/app.py`, `session.py`, `dag.py`: application, session lifecycle and DAG execution.
-- `src/data_collect_dag/config.py`, `models.py`, `status.py`: configuration validation, shared types and status snapshots.
-- `src/data_collect_dag/config_summary.py`: offline summaries of validated configuration; `node_registry.py`: shared node names and lazy loading information.
-- `src/data_collect_dag/ros_adapter.py`, `ros_messages.py`, `ros_env.py`: ROS1 interfaces, message resolution and Python path setup.
-- `src/data_collect_dag/camera_calibration.py`: shared validation of explicit camera distortion parameters; `opencv_compat.py`: lazy OpenCV loading and installation hints.
-- `src/data_collect_dag/storage.py`: session cleanup, admission checks and cached storage accounting; `summary.py`: session summary serialization.
-- `src/data_collect_dag/nodes/`: built-in nodes; register new types in `node_registry.py::NODE_TYPES`.
-- `demo/custom_nuscenes_test.yaml`: replay configuration with five cameras, five lidars and localization; explicit null raw `speed_source` disables vehicle-speed gating.
-- `demo/cfg.yaml`: demo pipelines. Vehicle calibrations are under `demo/calibration/<car-id>/cali.json`.
-- `src/data_collect_dag/config_templates.py`, `setup.py`, `MANIFEST.in`: template export and bundled resources.
-- `tests/unit/`, `tests/functional/`: pytest coverage.
-- `README.md`: installation and CLI usage. `docs/architecture.md`: runtime/config reference. `docs/ros_external_system_architecture.md`: ROS control contract.
-- `tools/toolkit.py`, `tools/lib/`: repository-only toolkit dispatch and shared implementations; `tools/lib/viewer.html`: offline viewer template. Existing scripts delegate to these implementations. `tools/README.md`: tool contracts and workflows.
-- `tools/nuscenes/export.py`, `tools/nuscenes/viewer.py`: standalone Custom nuScenes export and offline interactive preview entry points. `preview.py` produces BEV PNGs and compressed point-array scripts; `viewer.html` embeds `projection_layer.js` for Canvas overlays, XYZ filtering and CSS-pixel point sizing. The preview references delivered JPEGs and aligns projection using both observation poses. These commands are independent of the grouped toolkit.
-- `tools/batch_cali_parser.sh`: batch wrapper around `calibration convert`; source directories are external inputs. Its default conversion list is distinct from the calibrations actually bundled for `init`.
-- `tests/helpers.py`: shared minimal configurations and bounded process helpers. Configuration error cases are data in `tests/unit/config_cases.py`; `tests/unit/test_toolkit.py` exercises offline tool workflows.
+## 代码位置
 
-## Development and tests
+| 子系统 | 入口／职责 |
+| --- | --- |
+| CLI | `cli.py` 解析、分发、前后台启动及离线操作；`app.py::build_parser` 导出同一解析器 |
+| 进程互斥 | `instance_guard.py`，按包含 ROS_NAMESPACE 的完整 ROS 节点名加锁 |
+| 控制客户端 | `ros_control_client.py`，匿名 ROS 节点发送命令、查询一次状态 |
+| 运行生命周期 | `app.py`、`session.py`、`dag.py` |
+| 配置与类型 | `config.py`、`models.py`、`status.py`；`config_summary.py` 生成离线摘要 |
+| 节点 | `nodes/`；新增类型注册到轻量 `node_registry.py::NODE_TYPES` |
+| ROS | `ros_adapter.py`、`ros_messages.py`、`ros_env.py` |
+| 图像依赖 | `camera_calibration.py` 共享畸变校验，`opencv_compat.py` 延迟加载 OpenCV |
+| 原始采集 | `raw_recording.py`、`raw_sync.py`、`raw_writer.py`、`raw_data.py`、`input_recovery.py` |
+| 输出 | `storage.py` 容量及清理，`summary.py` 摘要 |
+| 模板打包 | `config_templates.py`、`setup.py`、`MANIFEST.in` |
+| 通用工具 | `tools/toolkit.py` 分发，`tools/lib/` 实现，`tools/lib/viewer.html` 模板 |
+| Custom nuScenes | 独立 `tools/nuscenes/export.py`、`viewer.py`；`preview.py` 生成 BEV 及点数组脚本，`projection_layer.js` 负责 Canvas 投影 |
+| 测试 | `tests/unit/`、`tests/functional/`；`tests/helpers.py` 共享配置及有界进程辅助，`tests/unit/config_cases.py` 存配置错误用例 |
 
-Target Linux, Python 3.8 (`>=3.8,<3.9`) and ROS1 Noetic. Use system `/usr/bin/python3` for local tests. Install into the same interpreter; the Python package relies on the ROS installation and generated custom message packages. Builds support `setuptools>=45.2.0` and `wheel>=0.34.2`; installation must reuse existing build tools with `--no-build-isolation`.
+上述 Python 文件未标目录时均位于 `src/data_collect_dag/`。demo/cfg.yaml 提供 DAG 示例，车辆标定在 demo/calibration/<car-id>/cali.json；custom_nuscenes.yaml 为连续采集，custom_nuscenes_test.yaml 为五相机、五雷达及定位的回放配置，显式 null speed_source 禁用速度门控。批量标定脚本的默认转换车辆列表不等于已打包标定列表。
+
+## 开发与验证
+
+目标 Linux、Python `>=3.8,<3.9` 和 ROS1 Noetic。安装与运行使用同一解释器，本地优先 `/usr/bin/python3`。构建复用 setuptools>=45.2.0、wheel>=0.34.2，使用 --no-build-isolation，不要求升级构建工具。
 
 ```bash
 /usr/bin/python3 -m pip install --no-build-isolation -e '.[dev]'
 PYTHONPATH=src /usr/bin/python3 -m pytest tests/unit -q
 PYTHONPATH=src /usr/bin/python3 -m pytest tests/functional -q
-```
-
-Real ROS integration tests use isolated local masters and standard messages:
-
-```bash
 source /opt/ros/noetic/setup.bash
 PYTHONPATH=src DCD_TEST_REAL_ROS=1 /usr/bin/python3 -m pytest tests/functional/test_ros_cli_integration.py -q
 ```
 
-Python 3.8 environments such as `dcd` may run the same suites when dependencies are available; real TCPROS tests also need system ROS Python dependencies such as `netifaces`. Keep thread-test assertions in the test thread, propagate background exceptions, and use bounded shutdown/join cleanup. Prefer focused unit cases plus representative real ROS scenarios over a full Cartesian product of subprocess tests.
+真实 ROS 测试使用隔离 Master 和标准消息，TCPROS 需 netifaces 等系统依赖。具备依赖的 Python 3.8 环境（如 dcd）可运行同一套测试。线程断言放在测试线程，传播后台异常，关闭与 join 必须有界；优先聚焦单元用例及代表性真实 ROS 场景，不扩展为完整子进程参数笛卡尔积。
 
-For documentation changes, run the existing consistency checks and inspect the affected demo pipelines offline:
+文档变更运行一致性检查并离线 inspect 受影响的 demo pipeline：
 
 ```bash
 PYTHONPATH=src /usr/bin/python3 -m pytest tests/unit/test_documentation_links.py -q
 PYTHONPATH=src /usr/bin/python3 -m data_collect_dag inspect --config demo/cfg.yaml --pipeline fps_undist_nomotion
 ```
 
-These checks cover local links, code fences, documented node/status fields and executable examples; they do not establish runtime semantics. Verify descriptions against the owning implementation, especially failure paths and multi-output behavior.
+一致性检查不能证明运行语义，失败路径和多输出行为须查看拥有该行为的实现。Custom nuScenes 文档还须查看两个独立入口 --help，运行 test_nuscenes_viewer.py；工具工作流由 test_toolkit.py 等验证。
 
-For Custom nuScenes tool documentation, also inspect both standalone scripts'
-`--help` and run `tests/unit/test_nuscenes_viewer.py`. Document CLI projection
-range and point size as initial HTML settings; color and BEV settings are
-generation-time presets. The original JPEG remains the opaque base layer.
-Native Canvas and `DecompressionStream` handle browser rendering; do not describe
-this viewer as a Plotly page or a portable package containing copied images.
+## 必须保持的契约
 
-The base installation must not install or import torch, torchvision, Ultralytics or ONNX. `demo/cfg.yaml` supplies non-inference `init`, `fps`, `fps_undist`, `fps_undist_nomotion` and `compare_motion` pipelines; `fps_with_yolo` requires the YOLO extra and `demo/models/yolo26m.pt`. `fps_undist_nomotion` saves original images and statically transformed lidar clouds; its precheck covers the five cameras, five lidars and `/iccp_status` (`vcu_msgs/ICCPStatus`). All five collection pipelines use `speed_gate` before FPS control to skip frames below an absolute speed of 0.01 m/s or without valid status within 500 ms; `init` prechecks the status topic and still synchronizes at zero speed. The demo selects SA4 calibration. Installer modes are `base`, `yolo`, `yolo-arm`, `dev` and `yolo-dev`; `dev` adds only pytest. Base pip dependencies are NumPy, PyYAML, Pillow and rospkg. Reuse system OpenCV 4.2 or newer through `cv2`; pip OpenCV is optional through the pip-only `opencv` extra (`opencv-python>=4.2,<4.12`). YOLO extras retain that OpenCV constraint. Keep OpenCV imports lazy and report a useful installation hint when it is missing. README remote installation examples use Gitee (`origin`) and GitHub (`github`) HTTPS URLs and the Tsinghua PyPI index. Use `--no-build-isolation` with existing setuptools>=45.2.0 and wheel>=0.34.2 without upgrading those tools; compatible existing dependencies should be reused. Jetson YOLO installations use `bash setup.bash yolo-arm` with compatible wheels in `~/wheels` and Python 3.8 on `PATH` as `python`. Resolve both wheels before uninstalling packages, install them with `--no-deps`, and constrain subsequent dependency resolution to those local files. Do not download remote torch or torchvision wheels as a fallback. The `yolo-arm` extra pins `psutil==6.1.1`; pass `--no-binary=psutil` in the final pip install to compile it alongside the YOLO dependencies. Source builds require a C compiler and Python development headers. Remote pip installs must explicitly supply both local wheel paths and `--no-binary=psutil`; extras do not scan the wheel directory or enforce source builds.
+### 安装与资源
 
-`run launch`, `inspect` and `clean` require `--config`; `clean` also requires `--keep-days N`. `run launch` creates a process and defaults to pipeline `init`; `run start NAME` controls an existing process and fails when none is available. Bare `run` prints group help and returns 0. The other pipeline controls are `run pause`, `run resume` and `run stop`; `status` and `shutdown` stay at the root. Control commands require no collection config. The four pipeline controls and `shutdown` accept `--control-topic` and `--timeout`; `status` accepts `--status-topic` and `--timeout`, with existing topics and a five-second timeout by default. One fully resolved ROS node name permits one local instance, including while `IDLE`; each instance permits one active pipeline. Acquire the lock before runtime construction, retain it through foreground/background execution and pass its descriptor to a background child using `python -m data_collect_dag run launch`. Close descriptors without explicitly unlocking the shared file description or deleting the lock file. Validate the requested pipeline name before stopping the active session. Keep control commands on the existing ROS topics and status protocol.
+- 基础依赖仅 NumPy、PyYAML、Pillow、rospkg，不安装或导入 torch、torchvision、Ultralytics、ONNX。OpenCV 延迟导入，缺失时给出安装提示；复用系统 cv2，pip-only opencv extra 为 opencv-python>=4.2,<4.12，YOLO 保留该约束。
+- setup.bash 模式为 base、yolo、yolo-arm、dev、yolo-dev；dev 仅增加 pytest。脚本使用 PATH 上的 Python 3.8 `python`。
+- Jetson yolo-arm 先解析两份本地 wheel，再卸载包，--no-deps 安装 torch/torchvision，后续依赖解析约束到精确本地文件。禁止远端 wheel 回退。psutil==6.1.1 用 --no-binary=psutil 源码编译，需要 C 编译器及 Python 开发头文件；远端 pip 安装须同时显式提供两份 wheel 及该参数，extra 不扫描目录或强制源码编译。
+- init 的车辆 ID 不区分大小写，省略则导出全部标定、选择 SA4；标定及 demo 模型引用为绝对路径。force 保留无关文件、其他标定和权重。打包仅收录模板，不包含权重、bag、采集输出或仓库工具。同步修改 __version__ 和 setup.cfg 才能变更版本。
 
-`init DIR [--car-id CAR_ID] [--force]` exports templates offline. Car IDs are case-insensitive; omission exports all calibrations with SA4 selected. Calibration and demo model references are absolute. Preserve unrelated files, other calibrations and weights during export, and keep packaging checks consistent with templates. Place arguments after the leaf command. `--background` and the mutually exclusive hidden `--instance-lock-fd` apply only to `run launch`; `--pipeline` applies only to `run launch` and `inspect`. `inspect` reuses full static validation without importing runtime/node implementations or checking external resources.
+### CLI、控制与会话
 
-ROS lifecycle shutdown notifications enter the same standard-library command queue as control commands. Startup must not start a pipeline after ROS shutdown. Session setup failure and normal stopping share resource release, while preserving their different summary/error semantics. Keep `recent_session_status` as the most recently ended session's result across later starts; `RUNNING` with a prior `STOPPED` is valid.
+- run launch、inspect、clean 必须提供 --config；clean 另需 --keep-days。launch 创建进程并默认 init；run start NAME 控制已有进程，无实例时失败；裸 run 显示帮助返回 0。pause/resume/stop 位于 run，status/shutdown 位于根级。
+- 参数置于叶子命令后。--background 和隐藏 --instance-lock-fd 仅用于 launch 且互斥；--pipeline 仅用于 launch/inspect。四个 pipeline 控制及 shutdown 接受 --control-topic/--timeout，status 接受 --status-topic/--timeout，超时默认 5 秒。保持已有 topic 和 JSON 协议。
+- 完整 ROS 节点名对应一个本机实例，包括 IDLE；构造运行时前加锁。后台以 python -m data_collect_dag run launch 继承锁描述符，仅关闭描述符，不显式解锁共享文件描述或删除锁文件。
+- start 必须先验证名称再停止活动会话。ROS 关闭通知进入标准库命令队列，启动阶段关闭后不得再启动 pipeline。
+- setup 失败与正常停止共用资源释放，但保持摘要语义不同。容量准入失败不创建会话目录；目录创建后 setup 失败尝试写 setup_failed 摘要，不写样本索引；正常停止尝试写两者，失败通过日志／状态报告。
+- recent_session_status 保留最近结束结果，启动不清空；RUNNING 与先前 STOPPED 可并存。发布命令成功仅表示异步提交，IDLE 不保证输出写入成功。
+- inspect 完整静态验证，不导入运行时／节点、不读取外部资源。应用启动必须加载 calibration.path，逐项验证所有相机：仅 equidistant、四个有限系数。topic 预检查只计新消息且发生在转换前，不验证同步、时间戳或速度。
 
-Application startup requires `calibration.path` and validates every camera entry with the shared distortion validator, which currently accepts only `equidistant` with four finite coefficients. Offline `inspect` does not load calibration. Topic prechecks count newly received messages before conversion; they do not validate synchronization, timestamps or speed. Capacity admission failure creates no session directory; setup failure after directory creation attempts a `setup_failed` summary without a sample index. Normal stopping writes the sample index and summary, with write errors reported through logs/status.
+### Demo 与输出
 
-Saved counts are per sample, even with multiple save nodes. A sample's shared `save_result` holds the last successful save node's metadata; `saved_samples.json` therefore does not enumerate every dataset written by `compare_motion`. Summary `save_outputs` collects successful nodes' camera JSON and PCD paths. Control publish success means asynchronous submission, and `IDLE` alone does not guarantee successful output writes.
+- demo 使用 SA4；init、fps、fps_undist、fps_undist_nomotion、compare_motion 不依赖推理。fps_with_yolo 需要 YOLO extra 及 demo/models/yolo26m.pt。
+- 五个保存 pipeline 先 speed_gate 再 FPS：绝对速度低于 0.01 m/s，或 500 ms 内无有效状态时跳过。init 预检查状态但停车仍同步。fps_undist_nomotion 保存原图及静态转换点云，预检查五相机、五雷达、/iccp_status（vcu_msgs/ICCPStatus）。
+- saved 计数按样本，不按保存节点。共享 save_result 保留最后成功节点的元数据，compare_motion 的 saved_samples.json 不枚举全部数据集；summary.save_outputs 汇总成功保存节点的相机 JSON、PCD 路径。
 
-The toolkit remains repository-only; do not add installed entry points or inference dependencies to the base package for it. Root/group help must stay lightweight, and command help must not load optional ROS, Plotly, Open3D or Ultralytics packages. Dataset exports use hard links only, never silent copies; dry runs perform indexing/preflight without output creation. Preserve the two existing YOLO resolution presets. Point-cloud HTML embeds local Plotly; Custom nuScenes previews use native HTML/JS and relative image references. Calibration output, existing script arguments and the collection status protocol remain compatible; complete tool behavior is documented in `tools/README.md`.
+### 工具
 
-## Code and review conventions
+- 工具只在仓库运行，不增加安装入口或基础推理依赖。根／组帮助保持轻量，叶子帮助也不加载可选 ROS、Plotly、Open3D、Ultralytics。
+- 数据集导出仅硬链接，不静默复制；dry-run 完成索引／预检而不创建输出。保持两个 YOLO 分辨率预设、标定输出及脚本参数兼容。
+- 点云 HTML 嵌入本地 Plotly；Custom nuScenes 使用原生 Canvas/JS/DecompressionStream，相对引用交付 JPEG，原图为不透明底层，不能描述为 Plotly 页面或包含复制图片的独立包。
+- Custom nuScenes 投影按双方观测位姿对齐；CLI 范围／点径为 HTML 初始设置，可在页内调整，颜色和 BEV 为生成时预设。
 
-Use 4-space indentation, type hints at module boundaries, `snake_case` names, `PascalCase` classes and `pathlib.Path` for paths. Follow nearby code conventions. Keep ROS callbacks lightweight; processing belongs in DAG nodes.
+## 编码与评审
 
-Add focused unit coverage for configuration and node changes, functional coverage for session/control changes, and process coverage for locking/background changes. Verify that base FPS construction works without inference packages. Synchronize package `__version__` and `setup.cfg` when changing the release version. PR descriptions should state the affected behavior, config/installation impact and verification. Use specific conventional commit subjects such as `fix:`, `feat:`, `docs:`, `test:` or `build:`.
+使用四空格缩进、模块边界类型提示、snake_case、PascalCase 和 pathlib.Path，遵循邻近代码风格。ROS 回调保持轻量，处理放在节点或对应后台执行路径。
+
+配置／节点变更增加聚焦单元覆盖，会话／控制变更增加功能覆盖，锁／后台变更增加进程覆盖；验证无推理包时基础 FPS 可构造。PR 说明受影响行为、配置／安装影响及验证结果。提交主题使用具体的 fix:、feat:、docs:、test: 或 build:。

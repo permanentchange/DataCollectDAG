@@ -2,7 +2,7 @@
 
 本文对应当前 `src/data_collect_dag/` 实现。安装和 CLI 示例见 [README](../README.md)；ROS 控制消息格式见 [外部接口](ros_external_system_architecture.md)。
 
-仓库通用工具由 `python tools/toolkit.py` 调用，实现位于 `tools/lib/`；Custom nuScenes 导出和查看器使用 `tools/nuscenes/` 下的独立脚本入口。它们离线读写文件，不通过采集程序的控制队列执行。命令参数和输出约定见 [工具指南](../tools/README.md)。
+仓库通用工具由 `python3 tools/toolkit.py` 调用，实现位于 `tools/lib/`；Custom nuScenes 导出和查看器使用 `tools/nuscenes/` 下的独立脚本入口。它们离线读写文件，不通过采集程序的控制队列执行。命令参数和输出约定见 [工具指南](../tools/README.md)。
 
 ## 1. 运行路径
 
@@ -24,8 +24,6 @@
 ```
 
 ### 实例与进程
-
-`cli.py::build_parser` 使用嵌套 argparse 子解析器，分别保存根命令 `command` 和 `run` 组动作 `run_command`，每个叶子命令绑定处理函数；`app.py::build_parser` 继续导出同一解析器。
 
 `run launch` 创建采集系统进程，要求 `--config`，省略 `--pipeline` 时使用 `init`；`run start NAME` 仅控制已有进程中的 pipeline，无目标实例时返回失败。单独执行 `run` 显示该命令组帮助，返回 0。`run pause`、`run resume` 和 `run stop` 控制当前 pipeline，`status` 和 `shutdown` 保留在根级。参数须放在叶子命令之后；`--config`、`--pipeline`、`--background` 属于 `run launch`。
 
@@ -152,7 +150,7 @@ pipelines:
 - 可选 `topics` 必须与正整数 `time_delay_ms` **同时提供**。每次启动 session 时，系统在该时间窗口内等待所有列出的 topic 各收到至少一条新消息；超时则本次启动失败。省略这对字段时不做 topic 前置检查。
 - `stop_conditions.max_duration_sec` 和 `max_saved_samples` 都可省略；达到条件后结束当前 session，状态为 `COMPLETED`。持续时间不累计暂停时间。
 - 缓存必须为每个 topic 提供 `max_frames` 与 `max_age_sec`，由 `defaults_by_role` 与 `topic_overrides` 合并；同名 override 覆盖对应默认字段。
-- 可选 `raw_recording` 启用完整组采集路径，`nodes` 只保留 start/end 占位，不执行逐样本 DAG。`cameras`、`lidars` 必须非空、无重复且具有对应 role；`main_source` 可为其中的相机或雷达。`pose_source` 接受 localization/odometry，`speed_source` 指定 topic 时要求 vehicle_status，显式 `null` 关闭车速门控；该字段仍须提供。必填 `sync.reference_key` 必须与 `main_source` 相同，`sync.rules` 显式覆盖所有其他媒体 key。所选媒体使用 `sensor_name` 命名，省略时使用 topic key；名称必须是非空单层目录名，同类不能重复。旧 `raw_recording.channels` 字段被忽略。完整参数、窗口方向和输出格式见 [连续原始采集](#连续原始采集)。
+- 可选 `raw_recording` 启用完整组采集路径，`nodes` 只保留 start/end 占位，不执行逐样本 DAG。`cameras`、`lidars` 必须非空、无重复且具有对应 role；`main_source` 可为其中的相机或雷达。`pose_source` 接受 localization/odometry，`speed_source` 指定 topic 时要求 vehicle_status，显式 `null` 关闭车速门控；该字段仍须提供。必填 `sync.reference_key` 必须与 `main_source` 相同，`sync.rules` 显式覆盖所有其他媒体 key。所选媒体使用 `sensor_name` 命名，省略时使用 topic key；名称必须是非空单层目录名，同类不能重复。完整参数、窗口方向和输出格式见 [连续原始采集](#连续原始采集)。
 
 ### Demo pipeline
 
@@ -169,7 +167,7 @@ pipelines:
 
 `fps_with_yolo` 对同步后的 `front_camera` 执行推理，需要 YOLO extra 和本地模型 `demo/models/yolo26m.pt`；其余 pipeline 不使用推理包。会话完成后程序保持可控制状态，不自动退出。
 
-`fps_undist_nomotion` 保存五路原始图像，以五个 `pointcloud_transform` 节点将雷达点云按静态外参转换到 `base` 后合并，写入 `collect_demo`；不执行图像去畸变或自车运动补偿。它保留 `fps_undist` 的同步、相机顺序和保存参数，预检查包含五路相机、五路雷达与 `/iccp_status`，共 11 路，窗口为 600000 ms（10 分钟）。定位、IMU、里程计及 NMEA 无需发布消息，但全局 `ros.topics` 引用的消息类型仍需可解析，包括 `vcu_msgs/ICCPStatus`。`demo/cfg.yaml` 中所有 pipeline 均预检查车速 topic；`init` 不按速度过滤，因此停车时仍执行同步。运行中的程序不热加载配置；修改后须重新启动程序，使用导出配置时须单独更新或重新导出该 YAML。
+`fps_undist_nomotion` 只需五路相机、五路雷达和 `/iccp_status` 的新消息，不要求定位、IMU、里程计或 NMEA 在线；全局 `ros.topics` 的消息类型仍须可解析。所有 demo pipeline 都预检查车速，`init` 不按速度筛选。配置不热加载，修改后须重新启动。
 
 ## 3. 内置节点
 
@@ -222,11 +220,11 @@ pipelines:
 
 标定 JSON 通过 `app.py::load_calibration` 读取，使用顶层 `images` 和 `pointclouds`；点云变换只选取包含 `sensor2base` 的条目。
 
-采集运行时目前只接受相机标定 `dist_model: equidistant`，要求 `dist_coeffs` 含四个有限数值，顺序为 OpenCV fisheye 的 `[k1, k2, k3, k4]`。加载标定时会校验 `images` 中的每一项，即使选中的 pipeline 不去畸变也要通过此校验。`image_undistort` 使用 OpenCV fisheye 映射；输入与标定宽高比一致时缩放内参，宽高比不一致时跳过该样本。`write_debug_artifacts: true` 将诊断图像和参数写入会话的 `diagnostics/undistort/` 目录，默认值为 `false`。图像处理经 `opencv_compat.py` 按需导入 `cv2`，可复用系统 OpenCV；安装方式见 [README](../README.md#requirements)。
+采集运行时目前只接受相机标定 `dist_model: equidistant`，要求 `dist_coeffs` 含四个有限数值，顺序为 OpenCV fisheye 的 `[k1, k2, k3, k4]`。加载标定时会校验 `images` 中的每一项，即使选中的 pipeline 不去畸变也要通过此校验。`image_undistort` 使用 OpenCV fisheye 映射；输入与标定宽高比一致时缩放内参，宽高比不一致时跳过该样本。`write_debug_artifacts: true` 将诊断图像和参数写入会话的 `diagnostics/undistort/` 目录，默认值为 `false`。图像处理经 `opencv_compat.py` 按需导入 `cv2`，可复用系统 OpenCV；安装方式见 [README](../README.md#环境要求)。
 
-车型标定位于 `demo/calibration/<car-id>/cali.json`，仓库 YAML 默认指向 SA4。`python tools/toolkit.py calibration convert VEHICLE_DIR -o OUTPUT` 读取外部车型目录并生成标定 JSON，自动创建输出父目录；省略 `-o` 时写入输入车型目录内的 `cali.json`。原有 `tools/cali_parser.py` 入口仍可使用，二者委托相同实现。
+车型标定位于 `demo/calibration/<car-id>/cali.json`，仓库 YAML 默认指向 SA4。`python3 tools/toolkit.py calibration convert VEHICLE_DIR -o OUTPUT` 读取外部车型目录并生成标定 JSON，自动创建输出父目录；省略 `-o` 时写入输入车型目录内的 `cali.json`。`tools/cali_parser.py` 委托同一实现。
 
-`bash tools/batch_cali_parser.sh [OPTIONS] [CAR_ID ...]` 批量调用同一转换入口，将结果写入 `<output-root>/<小写 car-id>/cali.json`。其默认车辆列表是待转换目标，不代表这些车辆全部已有随包标定；`init` 可导出的车型以实际模板资源为准。输入来源、覆盖行为和预演参数见 [批量标定转换](../tools/README.md#batch-calibration-conversion)。
+`bash tools/batch_cali_parser.sh [OPTIONS] [CAR_ID ...]` 批量调用同一转换入口，将结果写入 `<output-root>/<小写 car-id>/cali.json`。其默认车辆列表是待转换目标，不代表这些车辆全部已有随包标定；`init` 可导出的车型以实际模板资源为准。输入来源、覆盖行为和预演参数见 [批量标定转换](../tools/README.md#批量标定转换)。
 
 一次 session 的根目录是：
 
@@ -288,7 +286,7 @@ raw_recording:
 
 组帧线程按参考拓扑检查一致的缓存快照，每路选择当前合法候选中绝对偏移最小者；等距选较早源时间，再以接收时间决定同源时间的候选。消息到达后重算未完成组；齐全即冻结，不额外等待可能更近的未来消息，也不做组合回溯。全组共享从主参考进入候选队列开始的单调时钟等待期限（含候选排队时间），默认 `wait_timeout_ms: 400`，不是每路各等待 400ms。停止时只匹配现有缓存，不再等待新数据。
 
-`speed_source: null` 显式关闭车速门控，不等待车速消息，不检查速度门槛或车速新鲜度；`min_abs_speed_mps` 此时不生效。指定 vehicle_status 来源时保留原行为，包括阈值为 0 仍需有效状态。关闭门控后媒体同步、源时钟周期跟踪、写入队列和定位记录继续工作；输入恢复不再使用车速流参与周期和双控制流判定，`speed_max_age_ms` 仍作为输入新鲜度判断的时间参数。manifest 保留这个 null 设置，交付格式不变。
+`speed_source: null` 显式关闭车速门控，不等待车速消息，不检查速度门槛或车速新鲜度；`min_abs_speed_mps` 此时不生效。指定 vehicle_status 来源时，阈值为 0 仍需有效状态。关闭门控后媒体同步、源时钟周期跟踪、写入队列和定位记录继续工作；输入恢复不使用车速流参与周期和双控制流判定，`speed_max_age_ms` 仍作为输入新鲜度判断的时间参数。manifest 保存该 null 设置。
 
 [回放测试配置](../demo/custom_nuscenes_test.yaml) 只声明五相机、五雷达和 `/localization`，关闭车速门控，预检查窗口为 5000 ms，输出到 `~/DATA_COLLECT_TEST`；其相机映射、同步窗口、标定及存储限制沿用正式 custom 配置。使用时需提供 ROS Noetic 和 `igv_msgs/location` 消息定义，不读取 bag 文件或修改 ROS 消息环境。
 
@@ -296,13 +294,13 @@ raw_recording:
 
 主参考时间缺口超过 `max_main_gap_ms`（默认 150，正有限数，适用于本例 10Hz）时切段；这是限频前的间隔，主动降采样不触发切段。同周期重复主时间跳过。每路输入分别记录源时钟周期：最先回退的一路推进全局周期、清空缓存并切段，其他路随后回退时加入该周期，不再次清空已收到的新周期车速/定位。旧周期消息不参与组帧或定位写入，计入 `drop_reasons.raw_old_epoch`；重建订阅的路从当前周期开始重新跟踪。循环回放的相同源时间仍生成新的 UUID，可继续增加数据。同步超时、车速无效、手动 pause、停止也形成边界。新完整组才开启新段，不产生正常关闭的空 recording。元数据记录 `end_reason`、`end_timestamp_ns`，日志包含缺失 key、源时间和同步规则。输入假定单路源时间单调，定位轨迹的空间跳变未做自动识别。
 
-ROS 回调只维护有界缓存和主参考候选，不做编码或阻塞等待。`runtime.main_frame_queue_size` 限制候选数量（示例 32），媒体缓存仍受配置的 `max_frames/max_age_sec` 约束。`raw_recording.queue_size` 默认 **32 个完整组，含正在写入的组**，必须为正整数；不再以单条消息/媒体任务计数。写盘协调线程按组提交，`runtime.node_workers` 个媒体线程处理一组内的图像和雷达（示例 4），不跨组堆积线程池任务。
+ROS 回调只维护有界缓存和主参考候选，不做编码或阻塞等待。`runtime.main_frame_queue_size` 限制候选数量（示例 32），媒体缓存仍受配置的 `max_frames/max_age_sec` 约束。`raw_recording.queue_size` 默认 **32 个完整组，含正在写入的组**，必须为正整数；写盘协调线程按组提交，`runtime.node_workers` 个媒体线程处理一组内的图像和雷达（示例 4），不跨组堆积线程池任务。
 
 ROS 接收参数在每路 `ros.topics.<key>` 配置，适用于所有 pipeline；省略时保留 50 条消息、16 MiB 读缓冲的默认值。custom 示例的全部相机/雷达选择 `subscriber_queue_size: 1`、`subscriber_buff_size_bytes: 67108864`（64 MiB）；定位/车速保留默认值。读缓冲应容纳单条大消息。消息队列只能裁减已读入的完整消息，不能单独消除 TCP 已积压的数据。
 
 `input_recovery.enabled` 默认 true（布尔值），`confirm_ms` 默认 500、`retry_interval_ms` 默认 2000，后两者为正有限毫秒数。开启后，若新鲜输入缓存的最早源时间已超过候选允许的最晚时间，或车速历史已整体越过主参考，立即跳过这个不可能匹配的候选，计入 `skip_reasons.raw_input_expired` 并以 `input_expired` 切段。判定使用保留历史而不是仅比较最新帧，正常乱序到达仍可等待共享组帧期限。
 
-独立监测线程检查最新输入头和各级参考的累计窗口，只有输入仍在新鲜接收、源时间证明存在滞后，而且持续达到 `confirm_ms` 且同期无新完整组接纳时，才以 `input_lag` 结束片段并停止接纳。低速过滤或写队列排空期间跳过积压监测；主动限频产生的正常间隔本身不构成源时间滞后的证据。全部已接纳组及定位写完后，内部命令通过原有应用命令队列提交；独立 ROS 管理线程仅重建受影响的输入订阅。同一实际 ROS topic 的所有内部 key 一起重建，清理这些 key 的缓存，保留其他路的新周期缓存。回调代次检查拒绝旧连接迟到的数据，订阅管理不阻塞控制线程或持有录制锁执行 ROS 操作。
+独立监测线程检查最新输入头和各级参考的累计窗口，只有输入仍在新鲜接收、源时间证明存在滞后，而且持续达到 `confirm_ms` 且同期无新完整组接纳时，才以 `input_lag` 结束片段并停止接纳。低速过滤或写队列排空期间跳过积压监测；主动限频产生的正常间隔本身不构成源时间滞后的证据。全部已接纳组及定位写完后，内部命令通过应用命令队列提交；独立 ROS 管理线程仅重建受影响的输入订阅。同一实际 ROS topic 的所有内部 key 一起重建，清理这些 key 的缓存，保留其他路的新周期缓存。回调代次检查拒绝旧连接迟到的数据，订阅管理不阻塞控制线程或持有录制锁执行 ROS 操作。
 
 恢复任务最多一个在途；失败或再次证实积压时，按 `retry_interval_ms` 的最小间隔持续重试，不因次数耗尽而结束 session。状态保持 RUNNING，日志记录受影响 key、源时间、接收年龄和周期；`last_error` 以 `input_recovery:` 报警，warnings 计数累加，session 的 warnings 列表仅保留最新一条尚未解除的恢复报警。接纳下一完整组时，从列表移除恢复报警，并仅在 last_error 仍为该报警时清空它；其他错误和累计 warning 计数保留。手动 pause 取消待恢复请求；stop、session 替换和 shutdown 使旧请求失效，进行中的订阅操作不会恢复已暂停/停止的采集。永久时钟偏移或上游持续过慢可能保持 RUNNING 并反复报警，需检查计数和日志；该机制不保证无缺帧。`enabled: false` 关闭提前过期跳过和自动重建，保留正常同步等待及周期隔离。
 
@@ -333,7 +331,7 @@ JPEG 质量为 95，保留源尺寸、方向和畸变。NPZ 的 `data` 为原始
 
 正常 stop 停止接收，处理可由已有缓存组成的组，排空并关闭片段；只在写盘和关闭成功后写 `closed: true`。写盘失败报告 FAILED，不虚增成功组计数；清理本组临时文件并尽可能释放资源。线程超过 `stop_timeout_sec` 未退出也报告失败，片段不标记成功关闭。异常退出可留下临时组、完整但尚未进入索引的组、未关闭片段；无逐文件 fsync、断电持久化保证或自动修复。
 
-v2 的 `samples_saved` 是完整媒体组数，不保证该组定位足够支持交付；v1 旧录制计数的是单路主相机观测。`saved_samples.json` 仍为 `{"items": []}`，summary 的 `save_outputs` 指向各片段组索引和定位 CSV。独立 `tools/nuscenes/export.py` 同时支持 v1/v2，v2 不重新匹配媒体。`tools/nuscenes/viewer.py` 只读取交付包，生成引用原图的静态多相机/BEV/投影预览；投影使用每路内外参、畸变和观测时刻位姿。命令参数见 [工具指南](../tools/README.md#custom-nuscenes-export)。
+`samples_saved` 为成功提交的完整媒体组数，不保证该组定位足以支持交付。`saved_samples.json` 为 `{"items": []}`，summary 的 `save_outputs` 指向各片段组索引和定位 CSV。导出读取完整组并生成交付，查看器读取交付并引用原始 JPEG；命令及输出约定见 [工具指南](../tools/README.md#custom-nuscenes-导出)。
 
 ## 5. 资源与打包
 
@@ -344,13 +342,3 @@ ROS 安装、Master、自定义消息包、传感器 topic、标定源文件和�
 `tools/` 需要源码 checkout，不属于安装包入口或配置模板。通用点云 `cloud view` 把本地 Plotly JavaScript 嵌入 HTML；Custom nuScenes 查看器使用浏览器原生 Canvas 和 gzip 解压，不依赖 Plotly。压缩 PCD 与 YOLO 分别按需加载 Open3D 和 Ultralytics，不增加基础安装的推理依赖。Xtreme1 投影工具支持 pinhole/equidistant；Custom nuScenes 查看器按交付参数支持 opencv_pinhole、opencv_rational、opencv_fisheye。
 
 模板读取和导出实现在 `config_templates.py`。Python 接口为 `export_config_templates(destination: Path, force: bool = False, car_id: Optional[str] = None) -> Path`，返回展开用户目录并解析后的目标路径。不指定车辆时导出全部标定并选择 SA4；指定车辆时只导出对应标定，配置和模型引用改为绝对路径。覆盖前检查目标路径，每个模板文件以原子替换方式更新；无关文件、未选择车辆的标定及模型权重保留。CLI 初始化成功后使用实际导出的配置显示路径、车辆和 pipeline 名称。
-
-### 离线交付与交互预览
-
-采集目录、交付目录和预览目录是三类独立输出。导出读取已关闭的 raw recording，将图像硬链接至交付目录，生成参考时刻的融合点云及七张 JSON 表；导出报告位于交付目录旁。源 session 或其 `raw_recordings` 根目录均可作为输入，单个内部 recording 目录不是导出入口。输入版本匹配、命名和同文件系统要求见 [导出说明](../tools/README.md#custom-nuscenes-export)。
-
-查看器只读取交付包，按 `sample_token` 关联媒体。Python 计算每路相机的有效投影像素和源点索引，使用相机各自的内参、畸变、传感器到 base 外参及观测时刻位姿：`base_L -> odom -> base_C -> camera`。点云坐标已经补偿至 L 时刻，不再重复扫描补偿；物体自身运动仍可能造成错位。跨 recording、位姿段不一致、缺失位姿或标定时不生成对应投影，保留可读原图和错误说明。
-
-预览逐帧生成静态 BEV 图与 gzip 压缩的点数组脚本，最后写入带帧索引和绘制代码的 `index.html`。图像仍以相对路径引用交付 JPEG，移动时需保持两个目录的相对位置。全量点数据会增加预览体积；浏览器按需载入并最多缓存两帧解码结果，迟到数据不会画到其他帧。文件输出失败可留下已写入资产，未保证生成完整入口；已有输出目录拒绝覆盖。
-
-HTML 以原图为完全不透明的底图，投影点使用独立透明 Canvas 层。XYZ 范围及屏幕像素点径在网页中调整，BEV 独立保持生成时的范围与高度过滤；缩放时投影位置跟随原图，点径保持所设 CSS 像素。参数调整不写回交付包或预览文件，刷新页面恢复初始值。直接打开页面需要支持 Canvas 和 `DecompressionStream` 的浏览器，无需 ROS、HTTP 服务或联网。默认值、控件操作和故障排查见 [查看器指南](../tools/README.md#custom-nuscenes-offline-viewer)。

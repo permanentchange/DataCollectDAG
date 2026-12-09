@@ -1,678 +1,274 @@
-# Repository toolkit
+# 仓库工具指南
 
-Run from the checkout, or use an absolute path from another directory:
-
-```bash
-python tools/toolkit.py --help
-python tools/toolkit.py cloud --help
-python tools/toolkit.py dataset split --help
-```
-
-The entry point adds this checkout's `src` to its Python path. No installed command is added, and the tools are not bundled configuration templates or part of `data_collect_dag init`. Use Python 3.8 and the project's base dependencies; see the [installation guide](../README.md#install). Optional dependencies load only when used: Plotly 6.9.0 generates offline HTML, Open3D 0.19.0 reads compressed PCD, and the existing YOLO installation provides Ultralytics. Models must already exist locally. ROS commands require the sourced ROS1 Noetic environment; Jetson monitoring requires `tegrastats`.
-
-Custom nuScenes export and inspection are standalone scripts under `tools/nuscenes/`.
-The viewer uses NumPy, Pillow and lazy-loaded OpenCV, with browser-native Canvas/JS
-and gzip decompression. Plotly is used by `cloud view`.
-It generates a static page that opens directly from disk and requires no server.
-
-For the optional visualization dependencies, install only those you use into the selected interpreter:
+工具从源码 checkout 运行，使用 Python 3.8 和项目基础依赖；安装步骤见 [README](../README.md#安装)。工具入口不随 whl 安装，也不由 `data_collect_dag init` 导出。
 
 ```bash
-python -m pip install 'plotly==6.9.0'
-# Only needed for compressed PCD input:
-python -m pip install 'open3d==0.19.0'
+python3 tools/toolkit.py --help
+python3 tools/toolkit.py cloud --help
+python3 tools/toolkit.py dataset split --help
 ```
 
-For inference use the project's YOLO installation mode, including its local-wheel procedure on Jetson. The toolkit does not install dependencies or download model files automatically. Root/group help uses the standard library; leaf help may import base numerical/image dependencies but does not load optional ROS or inference backends.
+通用入口为 `tools/toolkit.py`，共享实现位于 `tools/lib/`；Custom nuScenes 使用独立入口。参数放在叶子命令之后。帮助不加载 ROS、Plotly、Open3D 或 Ultralytics 后端；运行时按需加载：`cloud view` 需要 Plotly，压缩 PCD 需要 Open3D，YOLO 需要推理环境及本地模型，ROS 工具需要 source Noetic，Jetson 采样需要 `tegrastats`。基础安装不增加这些依赖。
 
-| Group | Commands |
-| --- | --- |
-| `cloud` | `view`, `bev`, `project` |
-| `dataset` | `check`, `select`, `merge`, `split`, `archive` |
-| `yolo` | `filter`, `frames` |
-| `calibration` | `convert` |
-| `ros` | `sync`, `record`, `camera-reset` |
-| `monitor` | `jetson`, `report` |
+可在选定解释器中用 `python3 -m pip install plotly` 安装点云 HTML 依赖，压缩 PCD 另装 `open3d`；使用适合 Python 3.8 和目标平台的发行包。Custom nuScenes 预览使用 NumPy、Pillow、OpenCV 及浏览器原生 Canvas，不需要 Plotly。
 
-Arguments belong after the leaf command. Operational errors caught by the grouped entry point return 1; argparse errors return 2. Successful commands return 0. `ros record` returns its recording child's exit result. Mutating commands write to the output locations described below; existing diagnostic outputs may be replaced on a rerun.
+## 命令索引
 
-## Tool index
-
-The unified entry point exposes 16 leaf commands. The two Custom nuScenes scripts run independently. The batch calibration script calls `calibration convert` for multiple vehicles. Every entry point below accepts `--help`. Examples assume the checkout is the working directory; replace `DATASET_ROOT`, `TIMESTAMP`, `VEHICLE_DIR` and other example paths with your own inputs. `TIMESTAMP` is the filename stem without an extension.
-
-| Command | Script path relative to `tools/` | Purpose |
+| 通用命令 | 等价脚本（相对 tools/） | 用途 |
 | --- | --- | --- |
-| `cloud view` | `pcd_viewer.py` | Interactive point-cloud HTML |
-| `cloud bev` | `pcd2bev.py` | Height-based bird's-eye image |
-| `cloud project` | `visualize_pointcloud_projection.py` | Point-cloud overlays on saved camera images |
-| `dataset check` | Use `toolkit.py` | Validate dataset frame sets |
-| `dataset select` | Use `toolkit.py` | Select complete frames by object counts |
-| `dataset merge` | `xtreme1/merge.py` | Merge complete datasets |
-| `dataset split` | `xtreme1/split.py` | Split complete frames into parts |
-| `dataset archive` | `create_data_for_labeling.sh` | Create labeling ZIP files |
-| Standalone export | `nuscenes/export.py` | Produce Custom nuScenes delivery from raw recordings |
-| Standalone preview | `nuscenes/viewer.py` | Offline multi-camera, BEV and projection viewer |
-| `yolo filter` | `yolo_filter.py` | Detect objects and apply box-size thresholds |
-| `yolo frames` | `xtreme1/yolo_filter2frame_list.py` | Aggregate passing-object counts by frame |
-| `calibration convert` | `cali_parser.py` | Convert one vehicle's calibration |
-| Batch `calibration convert` | `batch_cali_parser.sh` | Convert a vehicle list |
-| `ros sync` | `sync_check.py` | Compare sensor timestamps |
-| `ros record` | `rosrecord_topic_needed.sh` | Record topics with timed bag splitting |
-| `ros camera-reset` | `reset_camera.sh` | Stop camera nodes and restart their launch file |
-| `monitor jetson` | `orin_monitor.py` | Collect Jetson performance CSV |
-| `monitor report` | Use `toolkit.py` | Summarize an existing performance CSV |
+| `cloud view` | `pcd_viewer.py` | 点云交互 HTML |
+| `cloud bev` | `pcd2bev.py` | 最大高度 BEV |
+| `cloud project` | `visualize_pointcloud_projection.py` | Xtreme1 点云投影 |
+| `dataset check`、`dataset select` | `toolkit.py` | 校验、按目标数量筛选完整帧 |
+| `dataset merge`、`dataset split` | `xtreme1/merge.py`、`xtreme1/split.py` | 合并、拆分 |
+| `dataset archive` | `create_data_for_labeling.sh` | 标注 ZIP |
+| `yolo filter`、`yolo frames` | `yolo_filter.py`、`xtreme1/yolo_filter2frame_list.py` | 检测筛选、汇总帧计数 |
+| `calibration convert` | `cali_parser.py` | 单车标定转换 |
+| `ros sync`、`ros record` | `sync_check.py`、`rosrecord_topic_needed.sh` | 时间戳检查、录包 |
+| `ros camera-reset` | `reset_camera.sh` | 重启相机节点 |
+| `monitor jetson`、`monitor report` | `orin_monitor.py`、`toolkit.py` | 性能采样、离线汇总 |
 
-`tools/lib/`, `tools/__init__.py` and `tools/lib/viewer.html` contain shared implementation and templates, not standalone commands. Python script examples below accept the same arguments as their grouped equivalents. Shell wrappers use `python3` from `PATH`; the batch calibration wrapper also accepts `--python`.
+共 16 个通用叶子命令。另有 `batch_cali_parser.sh` 批量转换，以及下文两个 Custom nuScenes 入口。各入口支持 `--help`；Python 脚本与通用命令参数相同，shell 包装使用 PATH 上的 `python3`。
 
-## Command reference
+成功返回 0，参数错误通常返回 2，通用入口捕获的操作错误返回 1；`ros record` 透传录包子进程结果。下文大写路径和 `TIMESTAMP` 为占位符，后者为不含扩展名的帧文件名。
 
-### Custom nuScenes export
+## Custom nuScenes 导出
 
-The entry point is [nuscenes/export.py](nuscenes/export.py); run it directly.
-
-Collect with [demo/custom_nuscenes.yaml](../demo/custom_nuscenes.yaml), stop the session,
-then export its closed recordings:
+使用 [采集模板](../demo/custom_nuscenes.yaml) 或 [回放模板](../demo/custom_nuscenes_test.yaml) 完成并停止会话后，单独执行：
 
 ```bash
-/usr/bin/python3 tools/nuscenes/export.py RAW_SESSION \
-  --config demo/custom_nuscenes.yaml -o DELIVERY_DIR
+python3 tools/nuscenes/export.py RAW_SESSION --config demo/custom_nuscenes.yaml -o DELIVERY_DIR
+python3 tools/nuscenes/export.py RAW_SESSION --config demo/custom_nuscenes.yaml -o DELIVERY_DIR --dry-run
 ```
 
-For the replay test configuration, collect with [demo/custom_nuscenes_test.yaml](../demo/custom_nuscenes_test.yaml) and pass `--config demo/custom_nuscenes_test.yaml` to this exporter. The delivery format is the same.
-
-The positional source accepts a session or its `raw_recordings` directory.
-`--config` and `-o/--output` are required. `--dry-run` reads inputs, matches frames
-and performs compensation without creating output. Existing output, its
-`.partial` directory or its `.report.json` sidecar is refused. JPEGs are hard
-linked, so output must share the raw images' filesystem; there is no copy fallback.
-
-Configure each source ROS `topic` and its storage `sensor_name` together under
-`ros.topics`. For example:
-
-```yaml
-front_left_lidar:
-  topic: /livox/lidar_lf
-  msg_type: sensor_msgs/PointCloud2
-  role: pointcloud
-  sensor_name: FRONT_LEFT_LIDAR
-```
-
-v2 capture writes one directory per committed group:
-`<recording>/frames/<frame_token>/images/<sensor_name>.jpg` and
-`<recording>/frames/<frame_token>/lidars/<sensor_name>.npz`, with observation
-metadata in `frame.json` and group entries in the recording's `index.jsonl`.
-Omitted names default to the topic key. Naming does not infer mounting direction;
-verify the configured labels against the vehicle. The group contains all configured
-media; continuous poses remain in the recording's `odom.csv`.
-
-Export preserves the captured camera names by default and writes the fused
-pointcloud under `samples/LIDAR/`. Optionally rename cameras with repeated
-`--camera-map OLD=NEW` arguments and choose the fused lidar name with
-`--lidar-name` (default `LIDAR`):
-
-```bash
-/usr/bin/python3 tools/nuscenes/export.py RAW_SESSION \
-  --config demo/custom_nuscenes.yaml -o DELIVERY_DIR \
-  --camera-map CAM_LEFT_FISHEYE=LEFT_CAMERA \
-  --camera-map CAM_RIGHT_FISHEYE=RIGHT_CAMERA \
-  --lidar-name LIDAR_FUSED
-```
-
-`OLD` is the captured camera's storage name. Unspecified cameras keep their names.
-Both `samples/<name>/` and the corresponding `sensor.json` row's `channel` change
-together. Names must be non-empty single directory components; final camera and
-fused lidar names must be unique. There is no fixed name whitelist. Export still
-requires five lidars and either five cameras (transition profile) or seven cameras.
-
-New recordings snapshot names and ROS topics in `manifest.json`, so later config
-edits do not rename captured data or change its calibration lookup. Old recordings
-without that snapshot default to their original topic-key names; use those names
-as `OLD` to rename them. Their ROS topics must still be supplied by `--config`.
-The config must contain the recorded pipeline. The legacy `raw_recording.channels`
-field is ignored and is no longer required.
-
-Both raw format versions are supported. v1 matches camera observations within
-20 ms of its main camera; the first recorded lidar matches that camera within
-50 ms, and other lidars match that lidar within 20 ms. These legacy rules do not
-change when the supplied YAML's sync configuration changes.
-
-v2 uses the media already selected in each recorded group; it does not rematch
-or borrow observations from other groups. The captured root can be a camera or
-lidar, and its source timestamp is the fusion reference. Matching directions,
-signed windows and actual offsets are preserved in the capture snapshot and frame
-metadata; current config edits do not change them.
-
-For either version, five clouds are compensated into `base_link` at the reference
-time using position interpolation and quaternion SLERP. Point timestamps use the
-existing `timestamp` field's seconds/nanoseconds interpretation. Missing media,
-point times, pose coverage or crossing a pose-segment boundary excludes the
-candidate, retaining its original index. Online v2 media completeness does not
-establish pose coverage. Only conversion prerequisites are checked, not a general
-dataset validation pass.
-
-Non-finite XYZ and invalid point times are removed from the derived fusion only;
-raw NPZ retains every source point and field. A lidar with no valid points excludes
-the candidate.
-
-Output contains the seven JSON-array tables `recording`, `scene`, `sensor`,
-`calibrated_sensor`, `sample`, `sample_data`, `ego_pose` and referenced files under
-`samples/`. Each recording has one scene. Images keep their own source times;
-fused binary PCD has XYZ in `base_link` at the recorded reference time. Poses match each
-observation timestamp; quaternions use wxyz. Camera calibration is taken from the
-capture snapshot, inverted to sensor-to-base and scaled for the saved resolution;
-aspect-ratio changes are rejected. Existing `equidistant` maps to
-`opencv_fisheye`. Only delivery sensors/calibrations are included; raw lidar and
-continuous CSV stay in the acquisition directory.
-
-Tokens are stable for repeated export of the same recording, including renames. Files
-are first written under `DELIVERY_DIR.partial`, then renamed after conversion;
-errors may leave that directory for inspection. `DELIVERY_DIR.report.json` is
-outside the package and records profile, candidate/saved counts and excluded
-frame indices/reasons. An unclosed recording is refused; no recovery command is
-provided.
-
-### Custom nuScenes offline viewer
-
-Generate a static preview from an exported delivery:
-
-```bash
-/usr/bin/python3 tools/nuscenes/viewer.py DELIVERY_DIR -o DELIVERY_DIR_viewer --open
-```
-
-Only the delivered seven JSON tables and referenced media are required. No
-collection YAML, raw recording or ROS environment is needed. Open
-`DELIVERY_DIR_viewer/index.html` directly in a browser; internet access and a web
-server are unnecessary. All frames are prepared once, one point cloud at a time.
-
-| Argument | Meaning / default |
+| 参数 | 说明 |
 | --- | --- |
-| `dataset` | Exported delivery directory |
-| `-o`, `--output PATH` | New preview directory; defaults to `<dataset>_viewer` beside the delivery |
-| `--bev-range XMIN XMAX YMIN YMAX` | Inclusive base-frame X/Y bounds, meters; `-20 30 -20 20` |
-| `--z-range ZMIN ZMAX` | BEV height filter only, meters; `-2 3` |
-| `--resolution METERS` | BEV cell size; `0.1` m. Maximum 16 million cells |
-| `--pcd-range XMIN XMAX YMIN YMAX ZMIN ZMAX` | Initial HTML projection range, adjustable later; `-50 50 -50 50 -3 5` |
-| `--color-by x\|y\|z\|d` | Projection color coordinate or 3D distance; `d` |
-| `--color-range MIN MAX` | Projection color limits; `0 70` |
-| `--point-size PIXELS` | Initial screen-pixel point diameter, float 0.5–8; `1` |
-| `--open` | Open the completed HTML in the default browser |
+| `source` | 会话目录或其 `raw_recordings` 目录，不是单个内部 recording |
+| `--config PATH` | 必填，须包含录制时的 raw pipeline；回放数据可使用回放模板 |
+| `-o`、`--output DIR` | 必填，新的交付目录 |
+| `--dry-run` | 读取、匹配并执行补偿检查，不创建输出 |
+| `--camera-map OLD=NEW` | 可重复，按录制时的相机存储名称重命名 |
+| `--lidar-name NAME` | 融合雷达目录及 channel 名，默认 `LIDAR` |
 
-Existing output is refused. Generation writes static BEV PNGs and compressed
-per-frame projection data in local JS resources under `assets/<sample-token>/`,
-then writes the HTML entry last. Failures can leave assets without an HTML entry.
-JPEGs remain relative references: preserve the delivery
-and preview directories' relative positions when moving them.
+采集在 `ros.topics.<key>` 下用 `topic` 指定 ROS 来源、`sensor_name` 指定存储名称；未填名称时使用 key。名称不推断安装方向，须与车辆接线及标定核对。当前格式的完整组位于 `<recording>/frames/<frame_token>/`，包含 `frame.json`、全部 `images/<sensor_name>.jpg` 和 `lidars/<sensor_name>.npz`，组索引为 `index.jsonl`，连续定位为 `odom.csv`。详细结构见 [运行参考](../docs/architecture.md#连续原始采集)。
 
-```text
-DELIVERY_DIR/
-├── recording.json
-├── scene.json
-├── sensor.json
-├── calibrated_sensor.json
-├── sample.json
-├── sample_data.json
-├── ego_pose.json
-└── samples/<channel>/<media-file>
-DELIVERY_DIR_viewer/
-├── index.html
-└── assets/<sample-token>/
-    ├── bev.png
-    └── projection.js
-```
-
-Each `projection.js` contains gzip-compressed, base64-encoded point arrays;
-the page loads and decodes it locally. Open `index.html` to use the viewer.
-The preview is not a replacement delivery package: images still live in
-`DELIVERY_DIR`. It adds per-frame XYZ, colors, pixel coordinates and indices,
-so generation time and disk usage grow with frame/point counts. Narrowing
-`--pcd-range` changes the initial view, not stored data size.
-
-The desktop page places a large BEV beside the selected camera, with raw-image
-thumbnails below. Recording selection, keyboard/buttons/slider navigation,
-zoom/pan/reset and enlarged views are available. Actual frame indices and full
-nanosecond timestamps are retained. Camera selection and zoom persist across
-frames; changing cameras or image dimensions resets image zoom.
-
-The HTML projection range panel adjusts X/Y/Z minimum and maximum values without
-regeneration. CLI `--pcd-range` specifies initial settings, not a generation-time
-cutoff: all valid projected points are retained, with no random sampling. Empty
-or invalid range inputs keep the last valid view and show a message. A valid
-range with no points shows the original image and a zero count. BEV remains an
-independent maximum-height grayscale reference with +x up and +y left.
-
-The point-size slider supports 0.5–8 CSS pixels, independent of image zoom and
-DPI. The original always remains fully opaque; projection opacity starts at 50%
-and affects only the transparent Canvas point layer. Unchecking the projection
-switch reveals the same original at the same zoom. Missing originals suppress
-points and show an error rather than a standalone cloud. Reset restores initial
-range, point size and opacity without changing camera selection or zoom.
-
-“全部可投影” counts valid in-image points before the interactive range filter;
-“当前范围” on the image counts points inside the current XYZ bounds. Zoom/pan
-can move some of those points outside the visible viewport. Bounds are inclusive
-and use the fusion's `base_link` coordinates, in meters. “重置参数” restores the
-CLI-provided bounds/point size and 50% opacity. Page settings persist while
-navigating, but are not saved back to disk and reset when the page is reloaded.
-
-For example, set initial obstacle-height projection bounds and a 1.5-pixel marker,
-then expand the range in HTML to compare with the full scene:
+支持五相机或七相机、五雷达。相机默认保留录制名称，融合点云使用 `samples/LIDAR/`。重命名同时作用于目录和 `sensor.json` 的 `channel`：
 
 ```bash
-/usr/bin/python3 tools/nuscenes/viewer.py DELIVERY_DIR -o PREVIEW_OBSTACLES \
-  --pcd-range -20 30 -20 20 0.2 2 --point-size 1.5
+python3 tools/nuscenes/export.py RAW_SESSION --config demo/custom_nuscenes.yaml -o DELIVERY_DIR \
+  --camera-map CAM_FRONT_WIDE=FRONT_CAMERA --lidar-name LIDAR_FUSED
 ```
 
-`--color-by` and `--color-range` are generation-time presets; `d` is 3D
-Euclidean distance from the fusion's base origin. The color range does not filter
-points. `--bev-range`, `--z-range` and `--resolution` affect only the generated
-BEV. New color or BEV settings require generation into another output directory.
+未指定的相机保留原名；最终相机和融合雷达名称须唯一，且为非空单层目录名。录制快照保存媒体名称、topic、同步规则及标定，后续配置编辑不修改已录制组。导出按组读取已选媒体，不跨组重新匹配。
 
-Each frame's XYZ, colors and per-camera pixel/index arrays are gzip-compressed.
-Only the current frame's data are loaded via local script resources; the decoded
-cache holds at most two frames and late results cannot paint another frame.
-Use modern Chrome/Edge with Canvas and native DecompressionStream support; no
-HTTP server, internet, ROS, or extra rendering library is needed. Browser controls
-change only previews. Projection colors remain the generation-time CLI preset,
-with out-of-range values clamped across a blue/cyan/green/yellow/red scale.
+五路点云通过位置插值、四元数 SLERP 补偿至参考源时刻的 `base_link`。逐点时间来自 `timestamp` 字段，识别秒／纳秒量级；缺失媒体、点时间、位姿覆盖或跨位姿段会排除候选，报告保留其索引。非有限 XYZ 和无效点时间只从派生融合点云移除，原始 NPZ 不变；任一路无有效点也排除候选。在线媒体齐全不保证位姿足以导出。
 
-Images are grouped by `sample_token`. Each view uses its own
-`calibrated_sensor_token`, intrinsics, distortion and sensor-to-base extrinsic.
-For cloud time L and camera time C, points follow
-`base_L -> odom -> base_C -> camera`, using the two referenced `ego_pose` records.
-Delivery quaternions are wxyz. Supported models are `opencv_fisheye` (4 distortion
-coefficients), `opencv_pinhole` (4/5) and `opencv_rational` (8). Points behind the
-camera, non-finite projections and pixels outside the original image are excluded.
-Scanning motion compensation is already reflected in the delivered cloud;
-observation-time alignment corrects ego motion, while moving objects can still
-misalign.
+交付包括七张 JSON 数组表：`recording`、`scene`、`sensor`、`calibrated_sensor`、`sample`、`sample_data`、`ego_pose`，以及 `samples/<channel>/` 媒体。每个 recording 对应一个 scene。相机保留自己的观测时间；融合点云为二进制 PCD，坐标为参考时刻 `base_link`。位姿对应各观测时刻，四元数为 wxyz；相机外参转换为 sensor-to-base，内参按保存分辨率缩放，宽高比变化拒绝导出；`equidistant` 对应 `opencv_fisheye`。原始雷达和连续 CSV 留在采集目录。
 
-Invalid observations, missing files/calibration/poses, unsupported models,
-timestamp mismatches, cross-recording poses or different `pose_segment` values
-are shown as per-view messages. Available original images and other views remain
-usable. Missing/malformed top-level tables and output I/O failures stop generation
-with a nonzero result. This performs the checks needed to render, not a general
-dataset validation pass.
+输入片段须全部关闭。输出目录、同名 `.partial` 目录及 `.report.json` 旁路报告均须不存在。图像只硬链接，要求同一文件系统，无复制回退。转换先写 `.partial`，完成后重命名为交付目录，再写旁路报告；失败可能留下临时目录，报告写入失败也可能留下已完成交付。报告包含相机 profile、候选／保存数和排除原因；相同录制重复导出的 token 稳定，重命名不改变 token。
 
-If the image is hard to see, uncheck “显示点云投影” or reduce projection
-opacity. If the original still does not appear, check the on-screen error and
-whether the relative JPEG path still exists; copying only the HTML or only the
-preview directory will not include the originals. Missing originals suppress
-projection rendering. If points are absent but the original is visible, check
-the current XYZ bounds, the point count, projection switch/opacity and per-view
-pose/calibration messages. A browser decompression error requires a browser with
-native `DecompressionStream` support. These checks use the same original
-image and do not change calibration or delivery files.
-
-### `pcd_viewer.py` / `cloud view`
-
-Generate an interactive HTML viewer from one PCD or PLY file:
+## Custom nuScenes 离线查看器
 
 ```bash
-python tools/toolkit.py cloud view cloud.pcd --output-html preview.html --color-mode z
-python tools/pcd_viewer.py cloud.ply --max-points 100000 --open
+python3 tools/nuscenes/viewer.py DELIVERY_DIR -o DELIVERY_DIR_viewer --open
 ```
 
-| Argument | Meaning and default |
+只需交付包的七张 JSON 表及媒体，不需要采集配置、原始 recording 或 ROS。生成后直接打开 `index.html`，使用支持 Canvas 和 `DecompressionStream` 的现代 Chrome／Edge，无需 HTTP 服务或网络。
+
+| 参数 | 含义／默认值 |
 | --- | --- |
-| `input` | Required point-cloud file |
-| `--output-html PATH` | Output HTML; defaults to the input path with `.html` suffix |
-| `--size N` | Positive point size; `2.0` |
-| `--color NAME` | Plotly colorscale; `Turbo` |
-| `--color-mode x\|y\|z\|d` | Color by coordinate or distance from origin; `z` |
-| `--xmin`, `--xmax`, `--ymin`, `--ymax` | Coordinate bounds in meters; each axis defaults to −50…50 |
-| `--zmin`, `--zmax`, `--dmin`, `--dmax` | Optional Z/distance bounds in meters; unlimited by default |
-| `--max-points N` | Display limit after filtering; `200000`, or `0` for all points |
-| `--seed N` | Sampling seed; `0` |
-| `--open` | Open the generated page in a browser |
+| `dataset` | 交付目录 |
+| `-o`、`--output PATH` | 新预览目录，默认交付目录旁的 `<dataset>_viewer` |
+| `--bev-range XMIN XMAX YMIN YMAX` | BEV 平面范围，米；`-20 30 -20 20` |
+| `--z-range ZMIN ZMAX` | 仅 BEV 高度过滤，米；`-2 3` |
+| `--resolution METERS` | BEV 米／像素；`0.1`，最多 1600 万格 |
+| `--pcd-range XMIN XMAX YMIN YMAX ZMIN ZMAX` | HTML 投影初始范围，米；`-50 50 -50 50 -3 5` |
+| `--color-by x\|y\|z\|d` | 投影颜色维度，默认三维距离 `d` |
+| `--color-range MIN MAX` | 颜色上下限，米；`0 70`，只影响颜色，不过滤点 |
+| `--point-size PIXELS` | 初始点径，0.5–8 CSS 像素，默认 `1` |
+| `--open` | 完成后打开浏览器 |
 
-The page supports rotation, zoom and coordinate picking. Filtering happens before sampling; an empty filtered cloud is an error. Existing output HTML is replaced. See [Inspect a collection](#inspect-a-collection) for formats and point-count semantics.
+逐帧生成 `assets/<sample-token>/bev.png` 和 gzip/base64 点数组脚本 `projection.js`，最后写 `index.html`；拒绝已有输出，失败可能留下资产而没有入口。JPEG 仍通过相对路径引用交付目录，移动时必须保持两目录相对位置。
 
-### `pcd2bev.py` / `cloud bev`
+页面左侧 BEV、右侧所选相机，下方原图缩略图；支持 recording／帧切换、缩放和平移。原图始终为不透明底图，投影是独立透明 Canvas 层，初始不透明度 50%。XYZ 范围为融合 `base_link` 坐标的闭区间，点径保持 CSS 像素、不随缩放改变。无效范围保留上次有效设置；有效范围没有点时显示原图及零计数。
 
-Generate a height BEV for one cloud, or process the `*.pcd` files directly inside a directory:
+“全部可投影”统计范围过滤前的有效画内点，“当前范围”统计 XYZ 过滤后点数；两者均不等于缩放视口内可见点数。取消“显示点云投影”查看同一缩放下原图，“重置参数”恢复 CLI 初始范围、点径及 50% 不透明度。参数跨帧保留，刷新后重置，不写回文件。颜色和 BEV 是生成时预设，修改需生成到新目录。
+
+初始范围不裁减存储数据，保留全部有效投影点且不随机抽样。浏览器按需加载，最多缓存两帧解码结果。预览体积及生成时间随点数增长。
+
+每路投影使用自身内参、畸变、外参和观测时刻位姿，执行 `base_L -> odom -> base_C -> camera`。点云已包含扫描运动补偿；观测时间对齐不补偿物体自身运动。支持 `opencv_fisheye`（4 系数）、`opencv_pinhole`（4/5）、`opencv_rational`（8）。相机后方、非有限或原图范围外点被排除。
+
+单路文件、标定、位姿或时间异常显示对应说明，其他可读视图保留；顶层表损坏或输出 I/O 错误终止生成。看不到原图时检查 JPEG 相对路径和页面错误；看不到点时检查范围、点数、开关、不透明度及位姿／标定消息。缺失原图时不单独显示投影；解压错误需检查浏览器支持。
+
+## 点云工具
+
+共享加载器支持 ASCII／二进制 PCD，以及 ASCII／小端二进制 PLY；压缩 PCD 需要 Open3D。加载时移除非有限 XYZ，输入计数为有限点数；不支持的格式和截断数据报错。采样只影响 HTML，不影响 BEV 和投影。
+
+### cloud view
 
 ```bash
-python tools/toolkit.py cloud bev cloud.pcd bev.png --res 0.1
-python tools/pcd2bev.py DATASET_ROOT/lidar_point_cloud_0 bev_images --xmin -30 --xmax 40
+python3 tools/toolkit.py cloud view cloud.pcd --output-html preview.html --color-mode z
 ```
 
-Required positional arguments are `input output`. For a file input, `output` is an image path. For a directory input, it is a directory receiving `<stem>_bev.png`; scanning is not recursive. Existing output images are replaced.
-
-| Options | Defaults |
+| 参数 | 含义／默认值 |
 | --- | --- |
-| `--xmin`, `--xmax` | `-20`, `30` meters |
-| `--ymin`, `--ymax` | `-20`, `20` meters |
-| `--zmin`, `--zmax` | `-2`, `3` meters |
-| `--res` | `0.1` meters/pixel; must be positive |
+| `input` | 点云文件 |
+| `--output-html PATH` | 默认同输入路径、后缀改为 `.html`，已有文件覆盖 |
+| `--size N`、`--color NAME` | 正数点径 `2.0`，Plotly 色表 `Turbo` |
+| `--color-mode x\|y\|z\|d` | 颜色维度，默认 `z` |
+| `--xmin`、`--xmax`、`--ymin`、`--ymax` | X/Y 默认各 −50…50 米 |
+| `--zmin`、`--zmax`、`--dmin`、`--dmax` | Z／距离边界，默认不限制 |
+| `--max-points N`、`--seed N` | 过滤后最多 200000 点；0 为全部；随机种子 0 |
+| `--open` | 打开生成页面 |
 
-Each occupied cell maps its highest Z value to grayscale within the Z range; empty cells are black. Batch failures are counted while remaining files continue processing.
+先过滤再确定性采样，过滤后为空时报错；页面嵌入本地 Plotly JS，离线支持旋转、缩放和坐标拾取，并显示输入／过滤／展示点数。
 
-### `visualize_pointcloud_projection.py` / `cloud project`
-
-Overlay one saved frame's cloud onto its camera images:
+### cloud bev
 
 ```bash
-python tools/toolkit.py cloud project DATASET_ROOT TIMESTAMP --suffix _check
-python tools/visualize_pointcloud_projection.py DATASET_ROOT TIMESTAMP \
-  --pcd-range -20 20 -10 10 -2 3 --color-by z --color-range=-2,3
+python3 tools/toolkit.py cloud bev cloud.pcd bev.png --res 0.1
 ```
 
-Required positionals are `session_root stem`. Inputs are `camera_config/<stem>.json`, `lidar_point_cloud_0/<stem>.pcd` and `camera_image_N/<stem>.jpg` below the dataset root.
+位置参数为 `input output`。单文件输出为图片；目录输入仅处理直接子级 `*.pcd`，输出 `<stem>_bev.png`。参数 `--xmin/--xmax` 默认 `-20/30`、`--ymin/--ymax` 为 `-20/20`、`--zmin/--zmax` 为 `-2/3` 米，`--res` 为正数 `0.1` 米／像素。每格取最高 Z 映射为灰度，空格为黑。已有图片覆盖；批处理继续处理剩余文件，有失败则返回非零。
 
-| Option | Meaning and default |
+### cloud project
+
+```bash
+python3 tools/toolkit.py cloud project DATASET_ROOT TIMESTAMP --suffix _check
+```
+
+读取 `camera_config/<stem>.json`、`lidar_point_cloud_0/<stem>.pcd` 和 `camera_image_N/<stem>.jpg`。`--pcd-range` 默认 `-10 10 -10 10 0.2 2` 米；`--color-by x|y|z|d` 默认 `d`；`--color-range MIN,MAX` 默认 `0.2,20`，负数写作 `--color-range=-2,3`；`--suffix` 默认空。
+
+按保存内参、`rowMajor` 布局及畸变参数投影：无畸变元数据或 `pinhole` 使用针孔，`equidistant` 使用四个有限系数的鱼眼模型，其他模型报错。输出 `diagnostics/projection/<stem>/camera_N_projected<suffix>.jpg` 及 `projection_report<suffix>.json`；重跑覆盖同名结果。报告记录模型、矩阵、范围、裁剪后统计和缺失图像。保存契约见 [输出格式](../docs/architecture.md#4-数据与文件)。
+
+## 数据集处理
+
+以 `camera_config` 中的 stem 为完整帧索引，所有平面传感器目录的帧集合须一致；忽略 `diagnostics`。缺失／孤立帧、重复 stem、符号链接、嵌套数据目录和合并重名均报错。结构校验不解码图像、点云或标定 JSON。
+
+选择、合并、拆分仅使用硬链接，要求同一文件系统，不复制回退；后续原地修改会影响共享内容。输入输出不能重叠，目标须不存在；拆分允许已有父目录，但目标 `partNN` 须不存在。`--dry-run` 完成索引及静态预检而不创建输出，不能保证实际链接权限；执行失败可能留下部分输出，不自动删除或续传。
+
+| 命令 | 参数及行为 |
 | --- | --- |
-| `--pcd-range XMIN XMAX YMIN YMAX ZMIN ZMAX` | XYZ crop in meters; `-10 10 -10 10 0.2 2` |
-| `--color-by x\|y\|z\|d` | Color dimension; distance `d` |
-| `--color-range MIN,MAX` | Color bounds in meters; `0.2,20`; use `--color-range=-2,3` for negative bounds |
-| `--suffix TEXT` | Output filename suffix; empty by default |
-
-Writes `camera_N_projected<suffix>.jpg` and `projection_report<suffix>.json` to `diagnostics/projection/<stem>/`. Reusing a stem and suffix replaces those outputs. The report includes missing images and projection statistics; model handling is described in [Inspect a collection](#inspect-a-collection).
-
-### `dataset check`
-
-Validate frame names and flat sensor-directory structure without decoding file contents:
+| `dataset check INPUT [--json PATH]` | 输出 `valid/frames/directories` 报告，失败含 error 并返回非零 |
+| `dataset select INPUT OUTPUT --frames PATH [--min-count N] [--dry-run]` | 按非负整数目标数选择整帧，默认门槛 1；未知帧报错，未列出的帧即使门槛为 0 也不选 |
+| `dataset merge PART ... -o OUTPUT [--log-interval SEC] [--dry-run]` | 输入目录集合须一致，路径不能重复，帧不能重名；日志间隔默认 5 秒且须为正 |
+| `dataset split INPUT OUTPUT [--part-count N] [--workers N] [--dry-run]` | 默认 4 份／8 workers，均正整数；按排序 stem 连续分配，余数先分配，份数多于帧数可产生空份 |
+| `dataset archive INPUT ... -o OUTPUT [--dry-run]` | 每个输入生成 `<目录名>.zip`，同名输入或已有 ZIP 拒绝；压缩等级 1，完成后发布，不依赖 7z |
 
 ```bash
-python tools/toolkit.py dataset check DATASET_ROOT --json validation.json
+python3 tools/toolkit.py dataset check DATASET_ROOT --json validation.json
+python3 tools/toolkit.py dataset select DATASET_ROOT selected --frames counts.json --min-count 1 --dry-run
+python3 tools/toolkit.py dataset select DATASET_ROOT selected --frames counts.json --min-count 1
+python3 tools/toolkit.py dataset split selected parts --part-count 4 --workers 8
+python3 tools/toolkit.py dataset merge parts/part01 parts/part02 -o merged
+python3 tools/toolkit.py dataset archive parts/part01 parts/part02 -o archives
 ```
 
-Required positional `input` is the dataset directory. Optional `--json PATH` saves the report in addition to terminal JSON. A valid report contains `valid`, `frames` and `directories`; validation failure returns nonzero and reports `valid: false` with `error`.
+ZIP 根直接包含传感器目录，排除 diagnostics；预检不创建目录或归档。
 
-### `dataset select`
-
-Select whole frames using the count JSON produced by `yolo frames`:
+## YOLO 筛选
 
 ```bash
-python tools/toolkit.py dataset select DATASET_ROOT selected --frames counts.json --min-count 1 --dry-run
-python tools/toolkit.py dataset select DATASET_ROOT selected --frames counts.json --min-count 1
+python3 tools/toolkit.py yolo filter --model demo/models/yolo26m.pt \
+  --input DATASET_ROOT/camera_image_0 --output detections.json --conf 0.3 --device cpu
+python3 tools/toolkit.py yolo frames --input detections.json --output counts.json
 ```
 
-Required positionals are `input output`; `--frames PATH` is required. `--min-count N` defaults to `1` and must be a nonnegative integer. Frames whose counts meet the threshold are hard-linked across all data directories. `--dry-run` validates inputs and the output plan without writing. Counts must be nonnegative integers; unknown frame IDs fail. Frames omitted from the counts JSON remain unselected even with a zero threshold.
+`filter` 必填 `--model/--input/--output`，模型须本地存在；`--conf` 为 `[0,1]`，默认 0.3；`--device` 默认 cpu。递归扫描 jpg/jpeg/png/bmp/webp（忽略大小写），请选择实际相机目录，避免包含诊断图片。仅支持两种分辨率预设，宽／高／面积三个门槛均须通过：
 
-### `xtreme1/merge.py` / `dataset merge`
-
-Merge one or more datasets whose frame IDs do not overlap:
-
-```bash
-python tools/toolkit.py dataset merge part_a part_b -o merged --dry-run
-python tools/xtreme1/merge.py part_a part_b -o merged --log-interval 5
-```
-
-Required positional `parts` accepts one or more inputs; `-o` / `--output DIR` is required. Input directory sets must match; repeated input paths and frame collisions fail. `--log-interval SECONDS` is positive and defaults to `5`, controlling hard-link progress logging. `--dry-run` checks complete frame sets and the target without creating output.
-
-### `xtreme1/split.py` / `dataset split`
-
-Split a dataset into consecutive groups of sorted frame IDs:
-
-```bash
-python tools/toolkit.py dataset split DATASET_ROOT parts --part-count 4 --workers 8 --dry-run
-python tools/xtreme1/split.py DATASET_ROOT parts --part-count 4 --workers 8
-```
-
-Required positionals are `input output`. `--part-count N` defaults to `4`; `--workers N` defaults to `8`; both must be positive integers. `--dry-run` only validates and prints plans. Outputs are `parts/part01`, `part02`, etc. Frame counts differ by at most one, with the remainder assigned to earlier parts. Empty input fails; requesting more parts than frames can produce empty parts.
-
-### `create_data_for_labeling.sh` / `dataset archive`
-
-Create one ZIP for each validated dataset:
-
-```bash
-python tools/toolkit.py dataset archive parts/part01 parts/part02 -o archives --dry-run
-bash tools/create_data_for_labeling.sh parts/part01 parts/part02 -o archives
-```
-
-Required positional `inputs` accepts one or more datasets; `-o` / `--output DIR` is required. Optional `--dry-run` performs preflight without creating archives or directories. Each output is `<input-directory-name>.zip`, for example `archives/part01.zip`. Sensor directories appear directly at the ZIP root; `diagnostics` is excluded. Existing archive names and inputs with duplicate directory basenames fail. ZIPs use compression level 1 and are published after completion; `7z` is not needed.
-
-### `yolo_filter.py` / `yolo filter`
-
-Run a local model over one camera directory and retain detection records for supported classes:
-
-```bash
-python tools/toolkit.py yolo filter --model demo/models/yolo26m.pt \
-  --input DATASET_ROOT/camera_image_0 --output detections_camera0.json
-python tools/yolo_filter.py --model demo/models/yolo26m.pt \
-  --input DATASET_ROOT/camera_image_1 --output detections_camera1.json --conf 0.3 --device cpu
-```
-
-| Option | Meaning and default |
-| --- | --- |
-| `--model PATH` | Required existing local model; no automatic downloads |
-| `--input DIR` | Required image directory; scanned recursively |
-| `--output PATH` | Required result JSON; replaces an existing file |
-| `--conf N` | Inference confidence threshold in `[0, 1]`; `0.3` |
-| `--device DEVICE` | Ultralytics inference device; `cpu` |
-
-Image extensions are `.jpg`, `.jpeg`, `.png`, `.bmp` and `.webp`, case-insensitive. Only 960×768 and 640×360 images have filtering presets. All three box thresholds must pass; width and height are pixels, area is square pixels:
-
-| Class | 960×768 minimum width / height / area | 640×360 minimum width / height / area |
+| 类别 | 960×768 最小宽／高／面积 | 640×360 最小宽／高／面积 |
 | --- | --- | --- |
-| `person` | `9 / 30 / 270` | `3 / 10 / 30` |
-| `bicycle` | `30 / 18 / 540` | `10 / 6 / 60` |
-| `motorcycle` | `33 / 20 / 650` | `12 / 7 / 80` |
-| `car` | `35 / 25 / 900` | `12 / 9 / 110` |
-| `bus`, `truck` | `45 / 35 / 1500` | `16 / 12 / 190` |
-| `cat` | `8 / 6 / 50` | `3 / 3 / 9` |
-| `dog` | `12 / 10 / 120` | `4 / 4 / 16` |
-| `horse` | `33 / 26 / 850` | `12 / 9 / 100` |
+| person | 9 / 30 / 270 | 3 / 10 / 30 |
+| bicycle | 30 / 18 / 540 | 10 / 6 / 60 |
+| motorcycle | 33 / 20 / 650 | 12 / 7 / 80 |
+| car | 35 / 25 / 900 | 12 / 9 / 110 |
+| bus、truck | 45 / 35 / 1500 | 16 / 12 / 190 |
+| cat | 8 / 6 / 50 | 3 / 3 / 9 |
+| dog | 12 / 10 / 120 | 4 / 4 / 16 |
+| horse | 33 / 26 / 850 | 12 / 9 / 100 |
 
-Output is a list of image records containing `image`, `width`, `height`, `passed` and `objects`. Objects include class, confidence, bounding box, width, height, area and `passed`. Classes outside the table are excluded; images with no objects from these classes are omitted. Records may contain objects that fail the size thresholds.
+JSON 为图片记录列表，含 `image/width/height/passed/objects`，object 包含类别、置信度、框、尺寸、面积和 passed。表外类别剔除，无表内目标的图片不写记录；记录可包含未通过尺寸筛选的对象。终端区分 processed、unsupported、failed、qualifying；没有合格目标可成功，没有支持的图片或发生处理错误返回非零。
 
-Terminal counts are `processed` (supported images), `unsupported` (other sizes), `failed` (empty/unreadable images or inference errors) and `qualifying` (images with at least one passing object). No qualifying detections can still succeed; processing failures or no supported images return nonzero.
+`frames` 的 `--input PATH [PATH ...]` 和 `--output PATH` 必填，按图片路径 stem 汇总 `objects[].passed`，输出如 `{"123456789": 2, "123456790": 0}`。有记录但无通过对象的帧保留零计数，未出现的帧不加入。输入须属于同一数据集；不同采集的时间戳 stem 不能作为全局身份。两种命令均覆盖已有结果 JSON。
 
-### `xtreme1/yolo_filter2frame_list.py` / `yolo frames`
-
-Sum passing-object counts across detection JSON files from cameras in the same dataset:
+## 标定转换
 
 ```bash
-python tools/toolkit.py yolo frames --input detections_camera0.json detections_camera1.json --output counts.json
-python tools/xtreme1/yolo_filter2frame_list.py --input detections_camera0.json --output counts_camera0.json
+python3 tools/toolkit.py calibration convert VEHICLE_DIR -o calibration.json
+bash tools/batch_cali_parser.sh --input-root /path/to/argus --output-root /tmp/calibration --python /usr/bin/python3 sa4 SA5
 ```
 
-Both `--input PATH [PATH ...]` and `--output PATH` are required. Frame IDs come from each image path's stem. Counts sum truthy `objects[].passed`, producing an object such as `{"123456789": 2, "123456790": 0}` for `dataset select --frames`. A recorded image with no passing objects keeps a zero count; images absent from every input are not added. Existing output JSON is replaced.
+单车输入包含 `camera/*.yaml`、`freespace/freespace.yaml` 及 `lidar.aux_lidar_calib_file` 指定的雷达文件。`-o/--output` 默认 `VEHICLE_DIR/cali.json`，`--indent` 默认 2；创建父目录，覆盖同名 JSON，保留 `images/pointclouds` 结构，浮点保留八位小数，打印相机／雷达数。
 
-### `cali_parser.py` / `calibration convert`
+### 批量标定转换
 
-Convert one vehicle's camera and lidar calibration to collection JSON:
-
-```bash
-python tools/toolkit.py calibration convert VEHICLE_DIR -o calibration.json
-python tools/cali_parser.py VEHICLE_DIR --indent 2
-```
-
-Required positional `vehicle_dir` contains `camera/*.yaml`, `freespace/freespace.yaml` and the auxiliary lidar file configured by `lidar.aux_lidar_calib_file`. `-o` / `--output PATH` defaults to `VEHICLE_DIR/cali.json`; `--indent N` defaults to `2`. Output parents are created and existing JSON is replaced. The converter preserves the `images` / `pointclouds` structure, rounds floats to eight decimal places and prints camera/lidar counts.
-
-For `batch_cali_parser.sh`, see the [batch conversion instructions](#batch-calibration-conversion) below, including every option, default vehicle list and failure behavior.
-
-### `sync_check.py` / `ros sync`
-
-Compare message `header.stamp` values online or from one bag:
-
-```bash
-python tools/toolkit.py ros sync --config demo/cfg.yaml --duration 5 --json sync.json
-python tools/sync_check.py --bag sensors.bag --max-offset-ms 50
-python tools/toolkit.py ros sync --main-topic /rslidar_points \
-  --img-topics /camera/image_raw --pcd-topics /rslidar_points --duration 10
-```
-
-| Option | Meaning and default |
+| 参数 | 默认／行为 |
 | --- | --- |
-| `--config PATH` | Validated collection config; checkout's `demo/cfg.yaml` |
-| `--img-topics TOPIC [TOPIC ...]` | Replace the configured image-role topic list |
-| `--pcd-topics TOPIC [TOPIC ...]` | Replace the configured pointcloud-role topic list |
-| `--main-topic TOPIC` | Reference topic; `/rslidar_points` |
-| `--bag PATH` | Read a bag instead of subscribing online |
-| `--duration SECONDS` | Positive finite online duration; `5`; does not limit bag reading |
-| `--json PATH` | Also save the report as JSON |
-| `--max-offset-ms N` | Optional finite nonnegative maximum absolute offset threshold |
+| `CAR_ID ...` | 大小写不敏感的 SA 加正整数，默认 SA1、SA3–SA16、SA20–SA29 |
+| `-i`、`--input-root DIR` | checkout 的相邻 `argus` 目录 |
+| `-o`、`--output-root DIR` | checkout 的 `demo/calibration` |
+| `--python PATH` | python3 |
+| `--dry-run` | 检查来源目录及 freespace 文件并打印命令，不运行 Python、不写输出 |
 
-The configuration is loaded even when topic overrides are supplied. Online mode requires a running ROS master and the selected image/cloud publishers. Bag mode needs ROS `rosbag` and message dependencies but no online master. Reports compare each reference stamp with the nearest sensor stamp; threshold and statistic semantics are described in [Diagnose a vehicle](#diagnose-a-vehicle).
+来源子目录使用大写车辆名，输出为 `<output-root>/<小写 car-id>/cali.json`；相对路径按调用者工作目录解析。默认车辆列表是转换目标，不代表随包已有标定。覆盖已有输出，保留无关文件；逐车失败继续，最终有失败返回 1，参数错误返回 2。预演不检查标定内容及依赖。
 
-### `rosrecord_topic_needed.sh` / `ros record`
+## ROS 工具
 
-Run `rosbag record` for configured or explicitly supplied topics:
+须 source ROS；默认配置为 checkout 的 `demo/cfg.yaml`。这些工具不发送 pipeline 控制命令。
+
+### ros sync
 
 ```bash
-python tools/toolkit.py ros record --config demo/cfg.yaml -o sensors.bag --dry-run
-bash tools/rosrecord_topic_needed.sh --config demo/cfg.yaml -o sensors.bag
-python tools/toolkit.py ros record --topics /rslidar_points /camera/image_raw -o custom.bag --split-duration 120
+python3 tools/toolkit.py ros sync --config demo/cfg.yaml --duration 5 --json sync.json
+python3 tools/toolkit.py ros sync --bag sensors.bag --max-offset-ms 50
 ```
 
-| Option | Meaning and default |
+| 参数 | 默认／行为 |
 | --- | --- |
-| `--config PATH` | Collection config; checkout's `demo/cfg.yaml` |
-| `--topics TOPIC [TOPIC ...]` | Override all configured recording topics |
-| `-o`, `--output PATH` | Passed to `rosbag record -O`; `sensor_data.bag` |
-| `--split-duration SECONDS` | Positive finite split duration; `60` seconds |
-| `--dry-run` | Print the recording command without starting it |
+| `--config PATH` | 验证配置，即使传入 topic 覆盖也读取 |
+| `--img-topics TOPIC ...`、`--pcd-topics TOPIC ...` | 分别替换对应 role 的完整列表 |
+| `--main-topic TOPIC` | 参考 topic，默认 `/rslidar_points` |
+| `--bag PATH` | 单遍读 bag，需要 rosbag 和消息定义，无需在线 Master |
+| `--duration SEC` | 在线时长，默认 5，须正有限数；不限制 bag 读取 |
+| `--json PATH` | 另存 JSON |
+| `--max-offset-ms N` | 非负有限阈值；偏移超限或缺少比较数据时失败 |
 
-Default recording includes every configured topic, including the demo's `/iccp_status`. Split filenames are generated by `rosbag`. The wrapper waits in the foreground; Ctrl+C ends recording. It returns the recording child's exit result.
+对每个参考 header.stamp 选择各传感器最近时间戳，报告计数、估算频率、绝对偏移 min/median/nearest-rank P95/max 及有符号均值，符号为传感器减参考；缺数据为 n/a。文件、依赖及 ROS 错误也可导致非零退出。
 
-### `reset_camera.sh` / `ros camera-reset`
-
-Stop selected camera nodes, wait for them to exit, then start a launch file:
-
-```bash
-python tools/toolkit.py ros camera-reset --dry-run
-bash tools/reset_camera.sh
-python tools/toolkit.py ros camera-reset --nodes /miivii_gmsl_camera_node \
-  --launch-package miivii_gmsl_camera --launch-file data_collect.launch --log-file /tmp/camera-reset.log
-```
-
-| Option | Meaning and default |
-| --- | --- |
-| `--nodes NODE [NODE ...]` | Nodes to stop; `/plan3a_stream_node`, `/miivii_gmsl_camera_node` |
-| `--launch-package NAME` | Package passed to `roslaunch`; `miivii_gmsl_camera` |
-| `--launch-file NAME` | Launch file; `data_collect.launch` |
-| `--log-file PATH` | Appended launch log; `/tmp/data_collect.launch.log` |
-| `--dry-run` | Print the stop/launch plan without operating on nodes |
-
-Absent nodes are skipped. A stop timeout aborts before launching replacements. The new launch runs in a separate session; the command prints its PID and log path. Check logs and topics for camera readiness.
-
-### `orin_monitor.py` / `monitor jetson`
-
-Collect performance samples on a Jetson with `tegrastats`:
+### ros record
 
 ```bash
-python tools/toolkit.py monitor jetson --duration 30s -o monitor.csv
-python tools/orin_monitor.py --interval 0.5 --duration 10m --disk nvme0n1 --net eth0 --quiet -o orin_monitor.csv
+python3 tools/toolkit.py ros record --config demo/cfg.yaml -o sensors.bag --dry-run
 ```
 
-| Option | Meaning and default |
-| --- | --- |
-| `-i`, `--interval SECONDS` | Sample interval; `1.0`, minimum `0.02` seconds |
-| `-d`, `--duration DURATION` | Positive duration: seconds or `s`, `m`, `h`, `d` suffix; omitted means until Ctrl+C |
-| `-o`, `--output PATH` | CSV output; `orin_monitor.csv`; replaced on rerun |
-| `--disk NAMES` | Comma-separated block-device names; default discovery excludes loop/zram and similar devices |
-| `--net NAMES` | Comma-separated interface names; default discovery excludes lo/docker/veth and similar virtual interfaces |
-| `--quiet` | Suppress periodic sample summaries; startup and completion messages remain |
+默认录制配置中全部 topic（demo 包含 `/iccp_status`）；`--topics TOPIC ...` 覆盖列表。`-o/--output` 默认 `sensor_data.bag`，传给 `rosbag record -O`；`--split-duration` 默认 60 秒，须正有限数，分段文件名由 rosbag 生成。`--dry-run` 只打印命令；实际执行前台等待，Ctrl+C 结束并返回子进程结果。
 
-CSV data covers CPU/GPU/EMC load and frequency, memory/swap, temperatures, power rails, disk and network throughput. Units follow column suffixes: seconds, MHz, MB, degrees Celsius, mW and MiB/s; unavailable values are empty. Disk and network counters aggregate the selected devices. Producer timeout and cleanup behavior are described in [Diagnose a vehicle](#diagnose-a-vehicle).
-
-### `monitor report`
-
-Summarize a previously recorded CSV without Jetson hardware:
+### ros camera-reset
 
 ```bash
-python tools/toolkit.py monitor report monitor.csv --json monitor_summary.json
+python3 tools/toolkit.py ros camera-reset --dry-run
 ```
 
-Required positional `input` is the CSV path. Optional `--json PATH` saves the report; the terminal also receives the full JSON. Results contain `samples`, `duration_s` and `metrics`. Every column except `timestamp` reports finite numeric min/mean/nearest-rank P95/max and missing counts. Duration is the largest `elapsed_s`, not an estimate from wall-clock timestamps.
+`--nodes NODE ...` 默认 `/plan3a_stream_node`、`/miivii_gmsl_camera_node`；不存在的节点跳过，停止超时则不启动替代进程。`--launch-package/--launch-file` 默认 `miivii_gmsl_camera/data_collect.launch`；`--log-file` 默认 `/tmp/data_collect.launch.log`，追加写入。launch 使用独立会话，打印 PID 和日志路径，仍需检查 topic 确认就绪。`--dry-run` 不操作节点。
 
-## Inspect a collection
+## Jetson 性能监测
 
 ```bash
-python tools/toolkit.py cloud view cloud.pcd --max-points 200000
-python tools/toolkit.py cloud bev cloud.pcd bev.png --res 0.1
-python tools/toolkit.py cloud project DATASET_ROOT TIMESTAMP --suffix _check
+python3 tools/toolkit.py monitor jetson --duration 30s -o monitor.csv
+python3 tools/toolkit.py monitor report monitor.csv --json monitor_summary.json
 ```
 
-`view` supports ASCII/binary PCD and ASCII/little-endian binary PLY. The cloud commands share this loader; compressed PCD additionally needs Open3D. Non-finite XYZ rows are removed during loading, so the displayed input count is the number of finite loaded points. Unsupported formats and truncated declared payloads are errors.
+`jetson` 参数：`-i/--interval` 默认 1 秒且至少 0.02；`-d/--duration` 接受正数秒或 s/m/h/d 后缀，省略则直到 Ctrl+C；`-o/--output` 默认 `orin_monitor.csv`，重跑覆盖。`--disk`、`--net` 接受逗号分隔设备名，默认自动排除 loop/zram、lo/docker/veth 等；`--quiet` 关闭周期采样输出。
 
-Generated HTML embeds Plotly; viewing it needs no internet. It keeps coordinate picking and X/Y/Z/distance colors (`--color-mode x|y|z|d`, default `z`). Sampling is deterministic (`--seed 0`); `--max-points 0` disables it. The HTML shows input, filtered and displayed counts. `--open` explicitly opens a browser. Default XYZ bounds are X/Y −50…50 m, Z unlimited; `--xmin`, `--xmax`, `--ymin`, `--ymax`, `--zmin`, `--zmax`, `--dmin` and `--dmax` control filtering. Output defaults to the input path with an `.html` suffix; `--output-html` overrides it. Sampling affects only the viewer, not BEV or projection calculations.
+CSV 包含 CPU/GPU/EMC、内存、温度、功耗、磁盘及网络指标，单位以列名为准，缺值为空。生产者读取最多等待 5 秒或剩余运行时长；生产者失败、没有首样本返回非零，退出回收子进程。默认设备自动发现，吞吐量按所选设备汇总。
 
-`bev` accepts one PCD or a directory. The image records maximum height per occupied cell, including negative heights; empty cells are black. CLI defaults are X −20…30 m, Y −20…20 m, Z −2…3 m, resolution 0.1 m/pixel. A batch reports failures and returns nonzero if any file fails.
+`report INPUT [--json PATH]` 不需要 Jetson；终端及可选文件输出 `samples/duration_s/metrics`。除 timestamp 外各列统计有限数值的 min/mean/nearest-rank P95/max 及缺值数，duration 为最大 elapsed_s。
 
-`project` takes the Xtreme1 dataset directory containing `camera_config`, `camera_image_N`, and `lidar_point_cloud_0`. It uses saved intrinsics, `rowMajor` matrix layout and distortion metadata: absent metadata or explicit `pinhole` selects pinhole projection; `equidistant` selects fisheye projection and requires four finite coefficients. Other distortion models fail explicitly. Default crop is X/Y −10…10 m and Z 0.2…2 m; default color is distance over 0.2…20 m. Use `--pcd-range XMIN XMAX YMIN YMAX ZMIN ZMAX`, `--color-by x|y|z|d` and `--color-range MIN,MAX` to override. Reports and projected images go under `diagnostics/projection/TIMESTAMP`; missing camera images are recorded in the report. Point statistics are computed after the shared loader and XYZ crop. The report records the model, matrices, bounds and rejected-point count for each rendered camera. See the [collection output format](../docs/architecture.md#4-数据与文件) for the camera and PCD contracts.
-
-## Prepare labeling data
-
-```bash
-python tools/toolkit.py dataset check DATASET_ROOT --json validation.json
-python tools/toolkit.py yolo filter --model LOCAL_MODEL.pt --input DATASET_ROOT/camera_image_0 --output detections_camera0.json
-python tools/toolkit.py yolo filter --model LOCAL_MODEL.pt --input DATASET_ROOT/camera_image_1 --output detections_camera1.json
-python tools/toolkit.py yolo frames --input detections_camera0.json detections_camera1.json --output counts.json
-python tools/toolkit.py dataset select DATASET_ROOT selected --frames counts.json --min-count 1 --dry-run
-python tools/toolkit.py dataset select DATASET_ROOT selected --frames counts.json --min-count 1
-python tools/toolkit.py dataset split selected parts --part-count 4 --workers 8
-python tools/toolkit.py dataset merge parts/part01 parts/part02 parts/part03 parts/part04 -o merged
-python tools/toolkit.py dataset archive parts/part01 parts/part02 parts/part03 parts/part04 -o archives
-```
-
-Dataset operations index frames by stem using `camera_config` as the canonical directory. All flat sensor directories must have matching frame sets. Generated `diagnostics` is excluded. Missing/orphan frames, duplicate stems, symbolic links, nested data directories and merge collisions are errors. The check validates filenames and directory structure, not JSON calibration contents or image/point-cloud decoding.
-
-The YOLO filter recursively scans image files under its input. Select actual `camera_image_N` directories, as above, rather than a dataset containing generated diagnostic images. `yolo frames` sums passing objects across the supplied camera detection files by image stem. Its output is an object such as `{"123456789": 2, "123456790": 0}`. Keep all inputs from one dataset: timestamp stems alone do not identify frames across independent collections. `dataset select` rejects unknown frame IDs and invalid counts; IDs absent from the counts file are not selected, including when `--min-count 0` is used.
-
-Merge, split and selection use **hard links only**, require the same filesystem, and never fall back to copying. Outputs must not already exist; split can use an existing parent only if its target `partNN` directories are absent. The operations leave source file contents unchanged; hard links share those contents, so later in-place edits through either path affect both. Input/output locations must not overlap. `--dry-run` performs complete indexing and static checks without creating output. Link permission failures can still occur during execution; an error identifies partial outputs, which are not silently removed or resumed.
-
-Archives use standard-library ZIP compression level 1, contain sensor directories directly at the archive root, and publish each ZIP after successful completion. Existing ZIP names and duplicate input basenames are rejected. No `7z` command is needed.
-
-YOLO keeps the existing 960×768 and 640×360 presets and thresholds. Other sizes are counted as unsupported. Empty/unreadable images and inference errors are counted as failures. No qualifying detections is a successful run; no supported images or processing failures produce a nonzero result. Defaults remain confidence 0.3 and device `cpu`. Result JSON and frame-count JSON retain their existing formats.
-
-## Diagnose a vehicle
-
-```bash
-python tools/toolkit.py calibration convert VEHICLE_DIR -o calibration.json
-python tools/toolkit.py ros sync --config demo/cfg.yaml --duration 5 --json sync.json
-python tools/toolkit.py ros sync --bag sensors.bag --max-offset-ms 50
-python tools/toolkit.py ros record --config demo/cfg.yaml -o sensors.bag --dry-run
-python tools/toolkit.py ros record --config demo/cfg.yaml -o sensors.bag
-python tools/toolkit.py ros camera-reset --dry-run
-python tools/toolkit.py monitor jetson --duration 30s -o monitor.csv
-python tools/toolkit.py monitor report monitor.csv --json monitor_summary.json
-```
-
-Calibration conversion reads `VEHICLE_DIR/camera/*.yaml` and `VEHICLE_DIR/freespace/freespace.yaml`, including the configured `lidar.aux_lidar_calib_file`. It writes the existing `images`/`pointclouds` JSON format, rounds floating-point values to eight digits and prints camera/lidar counts. Omitting `-o` writes `cali.json` in the vehicle directory; parent output directories are created.
-
-### Batch calibration conversion
-
-`batch_cali_parser.sh` uses the same converter for a vehicle list:
-
-```bash
-bash tools/batch_cali_parser.sh --dry-run
-bash tools/batch_cali_parser.sh
-bash tools/batch_cali_parser.sh --input-root /path/to/argus --output-root /tmp/calibration sa4 SA5
-bash tools/batch_cali_parser.sh --python /usr/bin/python3 SA4
-```
-
-| Argument | Meaning and default |
-| --- | --- |
-| `CAR_ID ...` | Optional case-insensitive IDs, each `SA` followed by a positive integer |
-| `-i`, `--input-root DIR` | Vehicle parent directory; `<checkout>/../argus` |
-| `-o`, `--output-root DIR` | Output parent directory; `<checkout>/demo/calibration` |
-| `--python PATH` | Interpreter; `python3` |
-| `--dry-run` | Check source directories and print commands without running Python or writing output |
-
-The batch script defaults to the checkout's sibling `argus` directory and writes `demo/calibration/<lowercase-car-id>/cali.json` in the checkout. With no vehicle arguments it processes SA1, SA3–SA16 and SA20–SA29. Explicit IDs are case-insensitive and source directory names use uppercase. Relative paths use the caller's working directory; the script also runs from outside the checkout. `--python /path/to/python3` chooses the interpreter. Existing calibration JSON files are replaced; unrelated files remain. Missing source directories/files and conversion failures are counted per vehicle, processing continues, and any failure returns 1 with a final failed-vehicle list. Invalid arguments return 2. `--dry-run` checks for each vehicle's `camera` directory and `freespace/freespace.yaml` and prints commands without creating outputs or running Python; it does not validate calibration contents or dependencies.
-
-### ROS and monitor behavior
-
-ROS topic defaults come from the repository demo; `--config` chooses another validated collection YAML. Recording includes every configured topic, including `/iccp_status` in the demo, and splits bags every 60 seconds (`--split-duration` overrides it). `--topics` overrides recording topics; sync defaults to configured image/point-cloud roles and supports `--img-topics`, `--pcd-topics` and `--main-topic` (default `/rslidar_points`). A supplied image or cloud topic list replaces that role's configured list. Bag reads are single-pass. Sync reports counts, estimated rate, nearest timestamp offsets (minimum/median/P95/maximum absolute offset and signed mean); missing data is `n/a`. P95 uses the nearest-rank absolute offset, and the sign is sensor timestamp minus reference timestamp. An explicit `--max-offset-ms` turns excessive offsets or missing comparisons into a failing exit code; file, dependency and ROS operational errors can also fail independently of that threshold.
-
-Camera reset defaults to `/plan3a_stream_node` and `/miivii_gmsl_camera_node`, then launches `miivii_gmsl_camera data_collect.launch`. Override with `--nodes`, `--launch-package`, `--launch-file` and `--log-file`. A node-stop timeout prevents launching replacements. PID/log output confirms process creation, not camera readiness.
-
-Jetson CSV columns and units are preserved. The default interval is one second; `--interval` must be at least 0.02 seconds. Duration accepts seconds or `s`, `m`, `h`, `d` suffixes; omission collects until interrupted. `--disk`, `--net` and `--quiet` retain their existing meanings. Missing values remain empty; each producer read is bounded by five seconds or the remaining duration. Producer failure or a run with no first sample returns nonzero, and the producer is reaped on exit. The offline report summarizes finite numeric values using min/mean/nearest-rank P95/max plus missing counts. Its duration is the maximum recorded `elapsed_s`, not inferred wall time between timestamps.
-
-## Compatibility and verification
-
-The script paths listed in the [tool index](#tool-index) delegate to shared implementations and retain their Python arguments. Existing helper imports used by calibration and synchronization callers remain available. The archive shell wrapper requires explicit dataset inputs and `-o OUTPUT`; the recording wrapper uses all demo configuration topics unless overridden.
-
-Run the existing regression suites with the selected interpreter and the optional Plotly and YOLO progress-display dependency (`tqdm`) available:
+## 验证
 
 ```bash
 PYTHONPATH=src /usr/bin/python3 -m pytest tests/unit/test_toolkit.py tests/unit/test_projection_diagnostics.py tests/unit/test_cali_parser.py tests/unit/test_sync_check.py -q
 PYTHONPATH=src /usr/bin/python3 -m pytest tests/unit/test_nuscenes_viewer.py tests/unit/test_raw_data.py tests/functional/test_nuscenes_collection.py -q
-PYTHONPATH=src /usr/bin/python3 -m pytest tests/unit tests/functional -q
 ```
 
-An existing Python 3.8 environment such as `dcd` can run these commands with `conda run -n dcd python` in place of `/usr/bin/python3` when it has the needed dependencies.
-
-Automated vehicle tests use timestamp samples, fake producers and dry runs. They do not reset cameras, record live bags, or establish real Jetson hardware accuracy.
+测试使用小型数据集、假推理结果、时间戳和模拟生产者，不执行实车相机重启或录包，也不证明 Jetson 硬件测量精度。完整测试方式见 [README](../README.md#工具与开发)。

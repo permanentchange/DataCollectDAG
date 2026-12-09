@@ -3,10 +3,13 @@
 import json
 import re
 import shlex
+import subprocess
 from pathlib import Path
+from urllib.parse import unquote
 
 import yaml
 
+from data_collect_dag import __version__
 from data_collect_dag.app import build_parser
 from data_collect_dag.config import load_app_config
 from data_collect_dag.config_templates import available_car_ids, read_templates
@@ -57,14 +60,14 @@ def test_documentation_has_no_removed_examples_or_historical_calibration_names()
 
 def test_readme_pipeline_table_matches_current_demo():
     text = (ROOT / "README.md").read_text(encoding="utf-8")
-    table = text.split("| Pipeline in `demo/cfg.yaml`", 1)[1].split("\n\n", 1)[0]
+    table = text.split("| `demo/cfg.yaml` 中的 pipeline", 1)[1].split("\n\n", 1)[0]
     documented = set(re.findall(r"^\| `([^`]+)` \|", table, re.MULTILINE))
     demo = yaml.safe_load((ROOT / "demo/cfg.yaml").read_text(encoding="utf-8"))
     assert documented == set(demo["pipelines"])
     for name, pipeline in demo["pipelines"].items():
         row = next(line for line in table.splitlines() if line.startswith("| `{}` |".format(name)))
         inference = any(node["type"] == "yolo_gate" for node in pipeline["nodes"])
-        assert row.endswith("| YOLO |" if inference else "| No |")
+        assert row.endswith("| YOLO |" if inference else "| 无 |")
 
 
 def test_readme_cli_examples_parse_and_select_bundled_cars():
@@ -119,3 +122,30 @@ def test_architecture_yaml_example_is_valid(tmp_path):
     path.write_text(example, encoding="utf-8")
     config = load_app_config(path)
     assert config.pipelines["example"].main_source == "camera"
+
+
+def test_documentation_local_heading_anchors_resolve():
+    for document in _documents():
+        for link in LINK_PATTERN.findall(document.read_text(encoding="utf-8")):
+            if "://" in link or "#" not in link:
+                continue
+            target, anchor = link.split("#", 1)
+            destination = document.parent / target if target else document
+            body = re.sub(r"```.*?```", "", destination.read_text(encoding="utf-8"), flags=re.DOTALL)
+            headings = re.findall(r"^#{1,6} (.+)$", body, flags=re.MULTILINE)
+            slugs = {re.sub(r"[^\w -]", "", heading.lower()).replace(" ", "-") for heading in headings}
+            assert unquote(anchor) in slugs, "{} has broken anchor {}".format(document, link)
+
+
+def test_documented_shell_examples_have_valid_syntax():
+    for document in _documents():
+        for block in re.findall(r"```bash\n(.*?)```", document.read_text(encoding="utf-8"), re.DOTALL):
+            result = subprocess.run(["bash", "-n"], input=block, text=True, capture_output=True, timeout=5)
+            assert result.returncode == 0, "{}: {}".format(document, result.stderr)
+
+
+def test_readme_version_and_wheel_examples_match_package():
+    text = (ROOT / "README.md").read_text(encoding="utf-8")
+    assert "当前版本：`{}`。".format(__version__) in text
+    versions = re.findall(r"data_collect_dag-([0-9]+\.[0-9]+\.[0-9]+)-py3-none-any\.whl", text)
+    assert versions and set(versions) == {__version__}
