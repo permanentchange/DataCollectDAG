@@ -89,3 +89,14 @@ def test_fresh_stream_waiting_for_epoch_change_can_be_reconnected():
     topics, details = detect(clocks)
     assert topics == {"camera"}
     assert details["reason"] == "epoch_unaligned"
+
+
+def test_lag_detection_without_speed_still_recovers_media_and_epochs():
+    clocks = InputClocks()
+    for key, ms in (('camera', 100), ('lidar', 100), ('corner', 100), ('pose', 100)):
+        clocks.update(key, int(ms*1e6), 1)
+    assert lagging_inputs(clocks, {}, SYNC, None, 'pose', 500, 1)[0] == set()
+    clocks.update('camera', 200_000_000, 1)
+    assert lagging_inputs(clocks, {}, SYNC, None, 'pose', 500, 1)[0] == {'lidar', 'corner'}
+    clocks.update('pose', 50_000_000, 1)
+    assert lagging_inputs(clocks, {}, SYNC, None, 'pose', 500, 1)[0] == {'camera', 'lidar', 'corner'}

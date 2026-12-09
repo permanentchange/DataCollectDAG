@@ -78,6 +78,8 @@ then export its closed recordings:
   --config demo/custom_nuscenes.yaml -o DELIVERY_DIR
 ```
 
+For the replay test configuration, collect with [demo/custom_nuscenes_test.yaml](../demo/custom_nuscenes_test.yaml) and pass `--config demo/custom_nuscenes_test.yaml` to this exporter. The delivery format is the same.
+
 The positional source accepts a session or its `raw_recordings` directory.
 `--config` and `-o/--output` are required. `--dry-run` reads inputs, matches frames
 and performs compensation without creating output. Existing output, its

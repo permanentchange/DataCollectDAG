@@ -237,6 +237,52 @@ def test_real_ros_external_shutdown_releases_process_and_lock(tmp_path, ros_env,
                 terminate_collector(replacement, replacement.pid)
 
 
+@pytest.mark.parametrize("trigger", ["sigint", "shutdown", "node_shutdown"])
+def test_real_shutdown_interrupts_topic_precheck(tmp_path, ros_env, trigger):
+    name = "/vehicle/precheck_cancel_" + uuid.uuid4().hex
+    payload = minimal_config(tmp_path)
+    payload["ros"]["node_name"] = name
+    payload["ros"]["control"] = {
+        "control_topic": "/data_collect/control", "status_topic": "/data_collect/status",
+    }
+    payload["pipelines"]["init"].update(topics=["camera"], time_delay_ms=600000)
+    config = write_payload(tmp_path, payload)
+
+    with (tmp_path / "collector.log").open("w") as log, collector(ros_env, config, False, log) as (process, pid):
+        # /camera has no publisher. Wait until setup has created its log, then
+        # confirm the control/status interface is live while setup is blocked.
+        wait_until(lambda: bool(list((tmp_path / "output").glob("*/debug.log"))), timeout=10)
+        wait_status(ros_env, "IDLE")
+        started = time.monotonic()
+        if trigger == "sigint":
+            os.kill(pid, signal.SIGINT)
+        elif trigger == "shutdown":
+            assert cli(ros_env, "shutdown").returncode == 0
+        else:
+            with ServerProxy(ros_env["ROS_MASTER_URI"]) as master:
+                code, message, uri = master.lookupNode("/integration_test", name)
+                assert code == 1, message
+            with ServerProxy(uri) as node:
+                try:
+                    assert node.shutdown("/integration_test", "cancel precheck")[0] == 1
+                except (ConnectionRefusedError, RemoteDisconnected):
+                    pass
+        assert process.wait(timeout=5) == 0
+        assert time.monotonic() - started < 5
+        summaries = list((tmp_path / "output").glob("*/session_summary.json"))
+        assert len(summaries) == 1
+        summary = json.loads(summaries[0].read_text())
+        assert summary["end_status"] == "STOPPED"
+        assert summary["end_reason"] == {
+            "sigint": "signal_2", "shutdown": "external_shutdown", "node_shutdown": "ros_shutdown",
+        }[trigger]
+        assert summary["last_error"] is None
+        assert not summaries[0].with_name("saved_samples.json").exists()
+        from data_collect_dag.instance_guard import InstanceGuard
+        with InstanceGuard(name):
+            pass
+
+
 def test_real_unavailable_master_has_nonzero_bounded_exit(tmp_path):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))

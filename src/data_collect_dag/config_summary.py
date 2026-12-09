@@ -58,7 +58,10 @@ def format_config(config: AppConfig, pipeline_name: Optional[str] = None) -> str
             rows.append("Raw recording: v2 complete groups / JPEG / PointCloud2 NPZ / local odom CSV")
             keys = pipeline.raw_recording["cameras"] + pipeline.raw_recording["lidars"]
             rows.append("Storage names: " + str({key: config.topics[key].sensor_name for key in keys}))
-            rows.append("Raw speed gate: min_abs_speed_mps={min_abs_speed_mps:g}, speed_max_age_ms={speed_max_age_ms:g}".format(**pipeline.raw_recording))
+            if pipeline.raw_recording["speed_source"] is None:
+                rows.append("Raw speed gate: disabled (speed_source: null)")
+            else:
+                rows.append("Raw speed gate: min_abs_speed_mps={min_abs_speed_mps:g}, speed_max_age_ms={speed_max_age_ms:g}".format(**pipeline.raw_recording))
             rows.append("Raw queue: size={queue_size} complete groups (including active write), overflow_policy={overflow_policy}".format(**pipeline.raw_recording))
             rows.append("Raw max FPS: " + display(pipeline.raw_recording["max_fps"]))
             rows.append("Input recovery: enabled={enabled}, confirm={confirm_ms:g} ms, retry={retry_interval_ms:g} ms (continuous retries)".format(**pipeline.raw_recording["input_recovery"]))

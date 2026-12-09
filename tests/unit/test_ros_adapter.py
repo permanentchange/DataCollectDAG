@@ -10,7 +10,7 @@ from unittest.mock import Mock
 import pytest
 
 from data_collect_dag.models import ControlConfig, StatusSnapshot, ToolState, TopicConfig
-from data_collect_dag.ros_adapter import RosAdapter
+from data_collect_dag.ros_adapter import RosAdapter, TopicPrecheckCancelled
 from tests.helpers import wait_until
 
 
@@ -106,6 +106,43 @@ def test_topic_precheck_timeout_returns_only_topics_without_new_messages(monkeyp
 
     assert waiter.is_alive() is False
     assert result["missing"] == ["top_lidar"]
+
+
+@pytest.mark.parametrize("trigger", ["cancel", "ros_shutdown"])
+def test_topic_precheck_can_cancel_a_ten_minute_wait(monkeypatch, trigger):
+    adapter = _message_tracking_adapter()
+    waiting = threading.Event()
+    results = []
+    wait = adapter._topic_message_condition.wait
+
+    def notify_waiting(timeout):
+        waiting.set()
+        return wait(timeout)
+
+    monkeypatch.setattr(adapter._topic_message_condition, "wait", notify_waiting)
+
+    def target():
+        try:
+            results.append(adapter.wait_for_topic_messages(["front_camera"], timeout_ms=600000))
+        except BaseException as exc:
+            results.append(exc)
+
+    thread = threading.Thread(target=target, daemon=True)
+    thread.start()
+    try:
+        assert waiting.wait(timeout=1)
+        if trigger == "cancel":
+            adapter.cancel_topic_waits("signal_2")
+        else:
+            adapter._ros_shutdown.set()
+        thread.join(timeout=1)
+        assert not thread.is_alive()
+        assert len(results) == 1
+        assert isinstance(results[0], TopicPrecheckCancelled)
+        assert results[0].reason == ("signal_2" if trigger == "cancel" else "ros_shutdown")
+    finally:
+        adapter.cancel_topic_waits("test_cleanup")
+        thread.join(timeout=1)
 
 
 def test_start_fails_fast_when_any_topic_message_type_is_missing(monkeypatch):

@@ -18,6 +18,7 @@ Keep the [runtime/config reference](docs/architecture.md) and [ROS control contr
 - `src/data_collect_dag/camera_calibration.py`: shared validation of explicit camera distortion parameters; `opencv_compat.py`: lazy OpenCV loading and installation hints.
 - `src/data_collect_dag/storage.py`: session cleanup, admission checks and cached storage accounting; `summary.py`: session summary serialization.
 - `src/data_collect_dag/nodes/`: built-in nodes; register new types in `node_registry.py::NODE_TYPES`.
+- `demo/custom_nuscenes_test.yaml`: replay configuration with five cameras, five lidars and localization; explicit null raw `speed_source` disables vehicle-speed gating.
 - `demo/cfg.yaml`: demo pipelines. Vehicle calibrations are under `demo/calibration/<car-id>/cali.json`.
 - `src/data_collect_dag/config_templates.py`, `setup.py`, `MANIFEST.in`: template export and bundled resources.
 - `tests/unit/`, `tests/functional/`: pytest coverage.

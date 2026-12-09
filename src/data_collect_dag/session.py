@@ -24,7 +24,7 @@ from data_collect_dag.models import (
     utc_now_iso,
 )
 from data_collect_dag.node_registry import load_node_type
-from data_collect_dag.ros_adapter import RosAdapter
+from data_collect_dag.ros_adapter import RosAdapter, TopicPrecheckCancelled
 from data_collect_dag.sample_context import SampleContext
 from data_collect_dag.status import StatusManager
 from data_collect_dag.storage import StorageError, StorageTracker, check_disk_free
@@ -160,7 +160,11 @@ class SessionRuntime:
                 )
                 self._storage_thread.start()
         except Exception as exc:
-            self.logger.exception("session start failed session_id=%s", self.session_id)
+            cancelled = isinstance(exc, TopicPrecheckCancelled)
+            if cancelled:
+                self.logger.info("session startup cancelled session_id=%s reason=%s", self.session_id, exc.reason)
+            else:
+                self.logger.exception("session start failed session_id=%s", self.session_id)
             cleanup_errors: List[str] = []
             with self._state_condition:
                 self._active = False
@@ -174,17 +178,21 @@ class SessionRuntime:
                 log_handler = self._log_handler
                 self._run_cleanup_step(cleanup_errors, "detach_log_handler", lambda: detach_handler(log_handler))
                 self._log_handler = None
-            self._last_error = "; ".join([str(exc)] + cleanup_errors)
-            summary = self._build_summary(RecentSessionStatus.FAILED, "setup_failed")
+            self._last_error = "; ".join(cleanup_errors) if cancelled else "; ".join([str(exc)] + cleanup_errors)
+            self._last_error = self._last_error or None
+            end_status = RecentSessionStatus.STOPPED if cancelled and not cleanup_errors else RecentSessionStatus.FAILED
+            end_reason = exc.reason if cancelled else "setup_failed"
+            summary = self._build_summary(end_status, end_reason)
             try:
                 self.summary_writer.write(self.session_root / "session_summary.json", summary)
             except Exception as summary_exc:
                 self.logger.exception("failed to write failed-session summary session_id=%s", self.session_id)
                 cleanup_errors.append(f"write_session_summary: {summary_exc}")
-                self._last_error = "; ".join([str(exc)] + cleanup_errors)
+                self._last_error = "; ".join(cleanup_errors) if cancelled else "; ".join([str(exc)] + cleanup_errors)
+                end_status = RecentSessionStatus.FAILED
             self._refresh_storage_metadata()
             self.status_manager.set_last_error(self._last_error)
-            self.status_manager.set_idle(RecentSessionStatus.FAILED)
+            self.status_manager.set_idle(end_status)
             if cleanup_errors:
                 raise RuntimeError(self._last_error) from exc
             raise

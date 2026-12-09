@@ -29,7 +29,7 @@ EPOCH = 1_782_380_245_000_000_000
 
 def make_app(root, seven=False, queue_size=32, min_speed=0.01,
              speed_max_age_ms=500, overflow_policy="stop", storage_names=True, reference_key="front_ext_camera", max_fps=None,
-             input_recovery=None):
+             input_recovery=None, speed_enabled=True):
     payload = yaml.safe_load(Path("demo/custom_nuscenes.yaml").read_text())
     payload["output"] = {"root_dir": str(root / "sessions")}
     payload["runtime"]["debug"] = False
@@ -37,6 +37,9 @@ def make_app(root, seven=False, queue_size=32, min_speed=0.01,
     pipeline.pop("topics")
     pipeline.pop("time_delay_ms")
     raw = pipeline["raw_recording"]
+    if not speed_enabled:
+        raw["speed_source"] = None
+        payload["ros"]["topics"].pop("iccp_status")
     if input_recovery is not None:
         raw["input_recovery"] = input_recovery
     if seven:
@@ -812,3 +815,28 @@ def test_asynchronous_topic_rollbacks_preserve_new_epoch_speed_and_poses(tmp_pat
     finally:
         app.session_manager.stop()
     assert len(groups(s)) == 2
+
+
+def test_no_speed_source_collects_complete_groups_across_replay_and_exports(tmp_path):
+    app, config = make_app(tmp_path, min_speed=0, speed_enabled=False)
+    s = app.session_manager.start('custom_nuscenes_raw')
+    try:
+        assert 'iccp_status' not in app.app_config.topics
+        poses(s)
+        observations(s, EPOCH+100_000_000)
+        wait_until(lambda: s.metrics.metrics.samples_saved == 1)
+        observations(s, EPOCH+200_000_000, missing_camera=True)
+        wait_until(lambda: s.metrics.metrics.skip_reasons.get('raw_sync_timeout', 0) == 1)
+        observations(s, EPOCH+300_000_000)
+        wait_until(lambda: s.metrics.metrics.samples_saved == 2)
+        # Simulate the next loop without publishing any vehicle status.
+        poses(s)
+        observations(s, EPOCH+100_000_000)
+        wait_until(lambda: s.metrics.metrics.samples_saved == 3)
+    finally:
+        app.session_manager.stop()
+    assert len(groups(s)) == 3
+    assert not any('speed' in key for key in s.metrics.metrics.skip_reasons)
+    assert s.metrics.metrics.samples_failed == 0
+    result = export_dataset(s.session_root, config, tmp_path/'delivery')
+    assert result['saved'] == 3

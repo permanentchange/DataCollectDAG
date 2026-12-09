@@ -166,3 +166,27 @@ def test_rules_are_normalized_in_reference_order(tmp_path):
     for key, rule in actual["rules"].items():
         assert rule["reference_key"] in seen
         seen.add(key)
+
+
+def test_replay_template_has_only_required_topics_and_disables_speed():
+    from data_collect_dag.config_summary import format_config
+    config = load_app_config(Path('demo/custom_nuscenes_test.yaml'))
+    original = load_app_config(Path('demo/custom_nuscenes.yaml'))
+    pipeline = config.pipelines['custom_nuscenes_raw']
+    assert len(config.topics) == 11
+    assert 'iccp_status' not in config.topics
+    assert set(pipeline.topics) == set(config.topics)
+    assert pipeline.raw_recording['speed_source'] is None
+    assert original.pipelines['custom_nuscenes_raw'].raw_recording['speed_source'] == 'iccp_status'
+    assert pipeline.raw_recording['sync'] == original.pipelines['custom_nuscenes_raw'].raw_recording['sync']
+    assert pipeline.time_delay_ms == 5000
+    assert 'Raw speed gate: disabled' in format_config(config, pipeline.name)
+
+
+def test_omitted_speed_source_is_still_a_configuration_error(tmp_path):
+    payload = yaml.safe_load(Path('demo/custom_nuscenes_test.yaml').read_text())
+    del payload['pipelines']['custom_nuscenes_raw']['raw_recording']['speed_source']
+    path = tmp_path/'invalid.yaml'
+    path.write_text(yaml.safe_dump(payload))
+    with pytest.raises(ConfigError, match='speed_source'):
+        load_app_config(path)

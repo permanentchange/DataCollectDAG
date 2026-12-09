@@ -41,6 +41,8 @@
 
 `pause` 停止接收新帧及启动新样本；`resume` 恢复，活动时长不累计暂停时间。`stop` 结束 session，程序继续接受控制。`shutdown`、SIGINT 和 SIGTERM 通过控制队列收尾并退出整个程序。停止过程请求取消，等待工作线程和已提交的 DAG 任务，并写入会话索引及摘要。
 
+退出请求入队时同时设置 topic 预检查取消标记；预检查每至多 100 ms 检查一次，因此缺少 topic 时也无需等待 `time_delay_ms` 到期。外部 ROS 关闭走同一路径。启动等待被取消后，控制线程先释放已创建的 session 资源，在会话目录写入 `STOPPED` 摘要，`end_reason` 使用退出原因（如 `signal_2`），不写 `saved_samples.json`，随后处理退出命令。取消本身不设置 `last_error`；清理或摘要写入失败仍报告 `FAILED`。该取消机制不强行中断已提交的磁盘写入或节点初始化。
+
 `RosAdapter` 在 ROS 初始化前注册 `rospy.on_shutdown()`，将外部 ROS 关闭通知转入同一控制队列，主循环也检查 ROS 关闭状态。`rosnode kill` 或其他主机向同一 Master 注册同名节点触发关闭后，程序停止活动 session（`end_reason: ros_shutdown`）并退出释放本机锁。关闭回调不等待 session 清理；启动期间收到关闭请求会跳过初始 pipeline，重复请求不会重复收尾。Master 失联检测及自动重连不在此流程内。
 
 命令使用标准库 `queue.Queue` 传递，控制线程串行执行。会话目录创建后的 setup 失败与正常停止共用资源释放及摘要构造方法：请求取消、停止存储监控、解绑 session、限时等待工作线程及持续时间监控线程、逆序节点 teardown，最后等待节点线程池退出。单步清理失败继续执行后续步骤并聚合错误。目录创建前的容量检查失败直接报告 `IDLE` / `FAILED`，不创建该会话目录；目录创建失败也不会写摘要。目录创建后的 setup 失败尝试写入原因为 `setup_failed` 的失败摘要，不写 `saved_samples.json`；正常停止尝试写入样本索引和摘要，清理失败时记录 `FAILED` 及对应原因。文件写入失败通过日志和 `last_error` 报告，不能保证索引或摘要存在。
@@ -150,7 +152,7 @@ pipelines:
 - 可选 `topics` 必须与正整数 `time_delay_ms` **同时提供**。每次启动 session 时，系统在该时间窗口内等待所有列出的 topic 各收到至少一条新消息；超时则本次启动失败。省略这对字段时不做 topic 前置检查。
 - `stop_conditions.max_duration_sec` 和 `max_saved_samples` 都可省略；达到条件后结束当前 session，状态为 `COMPLETED`。持续时间不累计暂停时间。
 - 缓存必须为每个 topic 提供 `max_frames` 与 `max_age_sec`，由 `defaults_by_role` 与 `topic_overrides` 合并；同名 override 覆盖对应默认字段。
-- 可选 `raw_recording` 启用完整组采集路径，`nodes` 只保留 start/end 占位，不执行逐样本 DAG。`cameras`、`lidars` 必须非空、无重复且具有对应 role；`main_source` 可为其中的相机或雷达。`pose_source` 接受 localization/odometry，`speed_source` 要求 vehicle_status。必填 `sync.reference_key` 必须与 `main_source` 相同，`sync.rules` 显式覆盖所有其他媒体 key。所选媒体使用 `sensor_name` 命名，省略时使用 topic key；名称必须是非空单层目录名，同类不能重复。旧 `raw_recording.channels` 字段被忽略。完整参数、窗口方向和输出格式见 [连续原始采集](#连续原始采集)。
+- 可选 `raw_recording` 启用完整组采集路径，`nodes` 只保留 start/end 占位，不执行逐样本 DAG。`cameras`、`lidars` 必须非空、无重复且具有对应 role；`main_source` 可为其中的相机或雷达。`pose_source` 接受 localization/odometry，`speed_source` 指定 topic 时要求 vehicle_status，显式 `null` 关闭车速门控；该字段仍须提供。必填 `sync.reference_key` 必须与 `main_source` 相同，`sync.rules` 显式覆盖所有其他媒体 key。所选媒体使用 `sensor_name` 命名，省略时使用 topic key；名称必须是非空单层目录名，同类不能重复。旧 `raw_recording.channels` 字段被忽略。完整参数、窗口方向和输出格式见 [连续原始采集](#连续原始采集)。
 
 ### Demo pipeline
 
@@ -167,7 +169,7 @@ pipelines:
 
 `fps_with_yolo` 对同步后的 `front_camera` 执行推理，需要 YOLO extra 和本地模型 `demo/models/yolo26m.pt`；其余 pipeline 不使用推理包。会话完成后程序保持可控制状态，不自动退出。
 
-`fps_undist_nomotion` 保存五路原始图像，以五个 `pointcloud_transform` 节点将雷达点云按静态外参转换到 `base` 后合并，写入 `collect_demo`；不执行图像去畸变或自车运动补偿。它保留 `fps_undist` 的同步、相机顺序和保存参数，预检查包含五路相机、五路雷达与 `/iccp_status`，共 11 路，窗口为 600000 ms（10 分钟）。定位、IMU、里程计及 NMEA 无需发布消息，但全局 `ros.topics` 引用的消息类型仍需可解析，包括 `vcu_msgs/ICCPStatus`。所有 demo pipeline 均预检查车速 topic；`init` 不按速度过滤，因此停车时仍执行同步。运行中的程序不热加载配置；修改后须重新启动程序，使用导出配置时须单独更新或重新导出该 YAML。
+`fps_undist_nomotion` 保存五路原始图像，以五个 `pointcloud_transform` 节点将雷达点云按静态外参转换到 `base` 后合并，写入 `collect_demo`；不执行图像去畸变或自车运动补偿。它保留 `fps_undist` 的同步、相机顺序和保存参数，预检查包含五路相机、五路雷达与 `/iccp_status`，共 11 路，窗口为 600000 ms（10 分钟）。定位、IMU、里程计及 NMEA 无需发布消息，但全局 `ros.topics` 引用的消息类型仍需可解析，包括 `vcu_msgs/ICCPStatus`。`demo/cfg.yaml` 中所有 pipeline 均预检查车速 topic；`init` 不按速度过滤，因此停车时仍执行同步。运行中的程序不热加载配置；修改后须重新启动程序，使用导出配置时须单独更新或重新导出该 YAML。
 
 ## 3. 内置节点
 
@@ -286,6 +288,10 @@ raw_recording:
 
 组帧线程按参考拓扑检查一致的缓存快照，每路选择当前合法候选中绝对偏移最小者；等距选较早源时间，再以接收时间决定同源时间的候选。消息到达后重算未完成组；齐全即冻结，不额外等待可能更近的未来消息，也不做组合回溯。全组共享从主参考进入候选队列开始的单调时钟等待期限（含候选排队时间），默认 `wait_timeout_ms: 400`，不是每路各等待 400ms。停止时只匹配现有缓存，不再等待新数据。
 
+`speed_source: null` 显式关闭车速门控，不等待车速消息，不检查速度门槛或车速新鲜度；`min_abs_speed_mps` 此时不生效。指定 vehicle_status 来源时保留原行为，包括阈值为 0 仍需有效状态。关闭门控后媒体同步、源时钟周期跟踪、写入队列和定位记录继续工作；输入恢复不再使用车速流参与周期和双控制流判定，`speed_max_age_ms` 仍作为输入新鲜度判断的时间参数。manifest 保留这个 null 设置，交付格式不变。
+
+[回放测试配置](../demo/custom_nuscenes_test.yaml) 只声明五相机、五雷达和 `/localization`，关闭车速门控，预检查窗口为 5000 ms，输出到 `~/DATA_COLLECT_TEST`；其相机映射、同步窗口、标定及存储限制沿用正式 custom 配置。使用时需提供 ROS Noetic 和 `igv_msgs/location` 消息定义，不读取 bag 文件或修改 ROS 消息环境。
+
 `max_fps` 默认 `null`，跟随输入频率；正有限值限制选中的媒体组频率，限频只依据主参考源时间和上一已接纳组的时间间隔。`min_abs_speed_mps` 默认 0.01，要求非负有限且可用 float32 表示；相等时通过。示例选择 0，停车也可采集。车速选择主参考源时间之前最近的消息，所选状态与主参考的源时间差须在 `speed_max_age_ms`（默认 500，正有限数）内，同时主参考到达前后该时限内须收到车速流消息；所选历史状态的接收时间不单独限制，以支持延迟相机和慢速回放；缺失状态允许等到组帧期限，低速/非有限速度直接跳过。媒体与车速须使用同一源时钟。
 
 主参考时间缺口超过 `max_main_gap_ms`（默认 150，正有限数，适用于本例 10Hz）时切段；这是限频前的间隔，主动降采样不触发切段。同周期重复主时间跳过。每路输入分别记录源时钟周期：最先回退的一路推进全局周期、清空缓存并切段，其他路随后回退时加入该周期，不再次清空已收到的新周期车速/定位。旧周期消息不参与组帧或定位写入，计入 `drop_reasons.raw_old_epoch`；重建订阅的路从当前周期开始重新跟踪。循环回放的相同源时间仍生成新的 UUID，可继续增加数据。同步超时、车速无效、手动 pause、停止也形成边界。新完整组才开启新段，不产生正常关闭的空 recording。元数据记录 `end_reason`、`end_timestamp_ns`，日志包含缺失 key、源时间和同步规则。输入假定单路源时间单调，定位轨迹的空间跳变未做自动识别。
@@ -302,7 +308,7 @@ ROS 接收参数在每路 `ros.topics.<key>` 配置，适用于所有 pipeline�
 
 定位使用独立线程和有界队列（容量取定位缓存 `max_frames`，示例 400），按实际频率写 CSV，每 200 条刷新。首组接纳时尽量补入主参考前 200ms 起的缓存定位；片段内定位不随媒体降采样。在线不检查定位覆盖或扫描雷达逐点时间，因此媒体齐全仍可能在导出时因定位不足被排除。
 
-`overflow_policy` 默认 `stop`，任一队列满报告 FAILED；示例使用 `pause_until_empty`。后一策略暂停新组/消息接收，保留已接纳组和定位，等待全部媒体、组索引、定位写入与片段关闭完成，再允许新的有效车速和完整组开启新段。单纯队列为空不会提前恢复。暂停不改 session 的 RUNNING/PAUSED 状态，不替用户执行 resume；手动 pause/stop/shutdown 优先。未接收消息通过 `cache_dropped_messages`、`drop_reasons.raw_backpressure_paused` 统计，触发组队列满的候选通过 `skip_reasons.raw_queue_full` 统计。暂停期间有真实采集缺口。
+`overflow_policy` 默认 `stop`，任一队列满报告 FAILED；示例使用 `pause_until_empty`。后一策略暂停新组/消息接收，保留已接纳组和定位，等待全部媒体、组索引、定位写入与片段关闭完成，再允许新完整组开启新段（启用车速门控时还要求有效车速）。单纯队列为空不会提前恢复。暂停不改 session 的 RUNNING/PAUSED 状态，不替用户执行 resume；手动 pause/stop/shutdown 优先。未接收消息通过 `cache_dropped_messages`、`drop_reasons.raw_backpressure_paused` 统计，触发组队列满的候选通过 `skip_reasons.raw_queue_full` 统计。暂停期间有真实采集缺口。
 
 ```text
 raw_recordings/

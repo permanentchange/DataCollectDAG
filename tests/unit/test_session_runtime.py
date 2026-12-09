@@ -11,7 +11,7 @@ import pytest
 
 from data_collect_dag.control import ControlCommand
 from data_collect_dag.models import AppConfig, CachePolicy, ControlConfig, MainFrameEvent, NodeConfig, PipelineDefinition, RecentSessionStatus, RuntimeConfig, StopConditions, TopicConfig
-from data_collect_dag.ros_adapter import RosAdapter
+from data_collect_dag.ros_adapter import RosAdapter, TopicPrecheckCancelled
 from data_collect_dag.node_registry import load_node_type
 from data_collect_dag.session import SessionManager, SessionRuntime
 from data_collect_dag.status import StatusManager
@@ -130,6 +130,41 @@ def test_topic_precheck_success_continues_normal_session_start(tmp_path):
         assert session.status_manager.snapshot().tool_state.value == "RUNNING"
     finally:
         session.stop()
+
+
+@pytest.mark.parametrize("cleanup_fails", [False, True])
+def test_cancelled_topic_precheck_releases_resources_without_building_nodes(tmp_path, cleanup_fails):
+    session, _collector = _make_session(
+        tmp_path, precheck_topics=["top_lidar"], time_delay_ms=600000,
+    )
+    session.ros_adapter.cancel_topic_waits("signal_2")
+    build_called = []
+    session._build_nodes = lambda: build_called.append(True)
+    if cleanup_fails:
+        def fail_unbind(_session):
+            raise RuntimeError("unbind failed")
+
+        session.ros_adapter.unbind_session = fail_unbind
+
+    with pytest.raises(RuntimeError if cleanup_fails else TopicPrecheckCancelled):
+        session.start()
+
+    assert not build_called
+    snapshot = session.status_manager.snapshot()
+    assert snapshot.tool_state.value == "IDLE"
+    expected_status = "FAILED" if cleanup_fails else "STOPPED"
+    assert snapshot.recent_session_status.value == expected_status
+    if cleanup_fails:
+        assert "unbind failed" in snapshot.last_error
+    else:
+        assert snapshot.last_error is None
+    assert session.cancel_event.is_set()
+    assert session._log_handler is None
+    summary = json.loads((session.session_root / "session_summary.json").read_text())
+    assert summary["end_status"] == expected_status
+    assert summary["end_reason"] == "signal_2"
+    assert summary["last_error"] == snapshot.last_error
+    assert not (session.session_root / "saved_samples.json").exists()
 
 
 def test_start_failure_aggregates_cleanup_errors_and_shuts_down_node_pool(tmp_path):

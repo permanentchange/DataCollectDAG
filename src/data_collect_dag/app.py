@@ -14,7 +14,7 @@ from data_collect_dag.config import load_app_config
 from data_collect_dag.control import ControlCommand
 from data_collect_dag.logging_utils import configure_logging
 from data_collect_dag.models import RecentSessionStatus
-from data_collect_dag.ros_adapter import RosAdapter
+from data_collect_dag.ros_adapter import RosAdapter, TopicPrecheckCancelled
 from data_collect_dag.session import SessionManager
 from data_collect_dag.status import StatusManager
 
@@ -129,6 +129,7 @@ class AppRuntime:
     def _submit_command(self, command: ControlCommand) -> None:
         if command.kind == "shutdown":
             self._shutdown_requested = True
+            self.ros_adapter.cancel_topic_waits(command.reason or "external_shutdown")
         self.command_queue.put(command)
 
     def _control_loop(self) -> None:
@@ -139,6 +140,8 @@ class AppRuntime:
                 continue
             try:
                 self._dispatch_command(command)
+            except TopicPrecheckCancelled as exc:
+                self.logger.info("session startup cancelled: %s", exc.reason)
             except Exception as exc:
                 self.logger.exception("control command failed kind=%s", command.kind)
                 self.status_manager.set_last_error(str(exc))

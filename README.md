@@ -243,6 +243,8 @@ data_collect_dag shutdown
 
 `run start` checks the pipeline name before replacing the current session. An unknown name preserves the active session, including its paused state, and records `last_error`. `run pause` pauses collection; `run resume` continues it. `run stop` ends the session and leaves the program available for another `run start`. `shutdown` ends the session, writes its summary and exits. Foreground Ctrl+C and `kill -TERM PID` also request cleanup and exit.
 
+Ctrl+C, SIGTERM, `shutdown` and external ROS shutdown interrupt the startup topic precheck without waiting for its configured timeout. If setup has created a session directory, cancellation writes a `STOPPED` summary with the shutdown reason and no `saved_samples.json`. Once collection has started, shutdown drains admitted work and writes outputs before exiting; slow writes can still delay exit.
+
 An external ROS shutdown request, including `rosnode kill` or a same-name node registering with the same Master from another host, also requests session cleanup and process exit. An active session records `end_reason: ros_shutdown`; after the process exits, its local instance lock is released. This does not detect or reconnect after Master loss.
 
 The anonymous control client uses `/data_collect/control` and `/data_collect/status` by default. Write commands accept `--control-topic`; `status` accepts `--status-topic`. Match custom YAML topics with CLI overrides:
@@ -297,6 +299,27 @@ driving-only collection. Its `overflow_policy: pause_until_empty` drains queued
 writes and starts a new recording after overload, without ending the session.
 Incoming observations during draining are not recorded. Queue size and speed
 settings are described in the [runtime reference](docs/architecture.md#连续原始采集).
+
+For replay testing, use [demo/custom_nuscenes_test.yaml](demo/custom_nuscenes_test.yaml).
+It subscribes only to the five cameras, five lidars and `/localization`, uses a
+five-second topic precheck, and writes to `~/DATA_COLLECT_TEST`. Its explicit
+`raw_recording.speed_source: null` disables vehicle-speed gating, so `/iccp_status`
+is not required. The normal configuration still requires valid vehicle status.
+Media synchronization, full-rate collection, queue limits and calibration are unchanged.
+The test configuration retains the 100 GB output limit and 100 GB free-space requirement.
+Source ROS Noetic and the workspace providing `igv_msgs/location`, and run these
+commands from the repository root with the bag already playing:
+
+```bash
+data_collect_dag run launch --config demo/custom_nuscenes_test.yaml --pipeline custom_nuscenes_raw
+```
+
+After stopping, export the resulting session with the same test configuration:
+
+```bash
+/usr/bin/python3 tools/nuscenes/export.py RAW_SESSION \
+  --config demo/custom_nuscenes_test.yaml -o DELIVERY_DIR
+```
 
 Set each camera/lidar's ROS `topic` and storage `sensor_name` under `ros.topics`.
 For example, these entries use topics from the SA4 demo:

@@ -96,6 +96,8 @@ rostopic pub -1 /data_collect/control std_msgs/String "data: '{\"command\":\"sta
 
 `shutdown` 停止活动 session、保存摘要并退出整个程序。SIGINT/SIGTERM 通过同一控制队列收尾。正常收尾的摘要为 `STOPPED`，`end_reason` 分别为 `external_shutdown` 或 `signal_<信号编号>`；无活动 session 时直接退出。停止过程的节点线程池等待已提交任务，`runtime.stop_timeout_sec` 用于部分线程等待，并非整个退出流程的总时限。收尾失败记录 `FAILED` 和具体错误。退出后停止发布 status。
 
+session 启动时若正在等待 topic 预检查，`shutdown`、SIGINT/SIGTERM 或外部 ROS 关闭会取消等待，无需等到 `time_delay_ms` 超时。取消标记至多每 100 ms 检查一次，之后仍需完成资源清理和摘要写入。已创建的会话目录保留 `STOPPED` 摘要及对应退出原因，不生成 `saved_samples.json`；正常取消不记录错误。此时 session 尚未进入活动状态，`IDLE` 不能用于判断进程是否已完成退出。
+
 外部 ROS 关闭请求（包括 `rosnode kill` 或其他主机向同一 Master 注册同名节点）也通过控制队列收尾退出，活动 session 正常收尾时记为 `STOPPED`，`end_reason` 为 `ros_shutdown`。程序退出后释放本机实例锁，允许重新启动。ROS 在启动阶段已关闭时不启动初始 pipeline。该行为不包含 Master 失联检测或自动重连。
 
 ## 状态消息
@@ -195,3 +197,5 @@ ROS 接口就绪后的 Pipeline 容量检查、会话目录创建、topic 预检
 协议不提供命令请求 ID 或执行回执。发送停止命令前记录活动 session id，之后等待状态转入 `IDLE`，再检查该目录的摘要和索引。`IDLE` 本身不保证文件写入成功；检查 `last_error`、摘要状态及文件是否存在。`shutdown` 和 ROS 关闭期间可能没有最终 `IDLE` 消息，应结合进程退出、日志及对应会话文件确认结果。运行中的保存节点可能留下部分帧文件，完整帧检查可使用 [工具指南](../tools/README.md) 中的 `dataset check`。
 
 关于采集 DAG、节点和 YAML 的完整字段参见 [运行架构与配置](architecture.md)。
+
+回放测试可使用 `demo/custom_nuscenes_test.yaml`：其 raw pipeline 显式设置 `speed_source: null`，因此不订阅或预检查 `/iccp_status`，停车及缺少车速消息时都可采集完整媒体组。控制 topic、状态协议和停止流程不变；正式 custom 配置继续要求有效车速状态。

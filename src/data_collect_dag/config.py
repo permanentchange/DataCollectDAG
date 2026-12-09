@@ -373,6 +373,8 @@ def _parse_raw_recording(name: str, raw: Any, topics: Dict[str, TopicConfig],
     raw["max_fps"] = fps
     for field, roles in (("pose_source", ("localization", "odometry")),
                          ("speed_source", ("vehicle_status",))):
+        if field == "speed_source" and field in raw and raw[field] is None:
+            continue
         key = _required(raw, field, location)
         if key not in topics or topics[key].role not in roles:
             raise ConfigError(f"{location}.{field}: invalid topic role")

@@ -13,6 +13,10 @@ class _FakeRosAdapter:
         self.started = False
         self.stopped = False
         self.shutdown = False
+        self.cancel_reason = None
+
+    def cancel_topic_waits(self, reason):
+        self.cancel_reason = reason
 
     def start(self):
         self.started = True
@@ -144,6 +148,7 @@ def test_shutdown_callbacks_only_enqueue_shutdown(handler, reason, make_runtime)
     assert runtime.session_manager.stop_calls == []
     command = runtime.command_queue.get(timeout=0.1)
     assert command.kind == "shutdown" and command.reason == reason
+    assert runtime.ros_adapter.cancel_reason == reason
 
 
 @pytest.mark.parametrize("notification", ["hook", "poll"])

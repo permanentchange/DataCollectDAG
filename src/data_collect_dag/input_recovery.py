@@ -47,10 +47,12 @@ def expired_windows(snapshot: Dict[str, List[Any]], selected: Dict[str, Any],
 
 
 def lagging_inputs(clocks: InputClocks, snapshot: Dict[str, List[Any]], sync: Dict[str, Any],
-                   speed_key: str, pose_key: str, speed_age_ms: float,
+                   speed_key: Optional[str], pose_key: str, speed_age_ms: float,
                    now: float) -> Tuple[Set[str], Dict[str, Any]]:
     root = sync["reference_key"]
-    needed = {root, speed_key, *sync["rules"]}
+    needed = {root, *sync["rules"]}
+    if speed_key is not None:
+        needed.add(speed_key)
     freshness = max(sync["wait_timeout_ms"], speed_age_ms, sync["max_main_gap_ms"] * 2) / 1000.0
     fresh = {key: head for key, head in clocks.heads.items()
              if head.timestamp_ns is not None and 0 <= now - head.received <= freshness}

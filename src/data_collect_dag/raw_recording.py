@@ -90,7 +90,9 @@ class RawRecorder:
         self._recovery_attempts = 0
         self._input_alarm: Optional[str] = None
         self._pose_capacity = session.app_config.cache_policies[self.config["pose_source"]].max_frames
-        speed_capacity = session.app_config.cache_policies[self.config["speed_source"]].max_frames
+        self._speed_enabled = self.config["speed_source"] is not None
+        speed_capacity = (session.app_config.cache_policies[self.config["speed_source"]].max_frames
+                          if self._speed_enabled else 0)
         self._speeds = deque(maxlen=speed_capacity)
         self._minimum_speed = float(np.float32(self.config["min_abs_speed_mps"]))
         self._speed_age = self.config["speed_max_age_ms"] / 1000.0
@@ -254,6 +256,7 @@ class RawRecorder:
             while (generation == self._generation and not self._draining
                    and self._input_recovery is None and self.error is None):
                 speed = self._speed(stamp, received)
+                speed_ready = not self._speed_enabled or speed is not None
                 if speed is not None and (not math.isfinite(speed.speed_mps)
                                            or abs(speed.speed_mps) < self._minimum_speed):
                     self._skip("raw_speed_filtered")
@@ -271,7 +274,7 @@ class RawRecorder:
                     self._skip("raw_input_expired")
                     self._close_segment_locked("input_expired", stamp)
                     return
-                if speed is not None and not missing:
+                if speed_ready and not missing:
                     if self._inflight >= self.config["queue_size"]:
                         if self._stop.is_set():
                             self.condition.wait(0.02)
@@ -301,7 +304,7 @@ class RawRecorder:
                     return
                 remaining = deadline - time.monotonic()
                 if remaining <= 0 or self._stop.is_set():
-                    reason = "speed_stale" if speed is None else "sync_timeout"
+                    reason = "speed_stale" if not speed_ready else "sync_timeout"
                     self._skip("raw_" + reason)
                     self.session.logger.warning("raw %s root=%s timestamp_ns=%s missing=%s rules=%s",
                         reason, self.reference_key, stamp, missing, self.sync["rules"])
@@ -373,7 +376,7 @@ class RawRecorder:
             self._clear_locked(reset_clocks=False)
             if not self._stop.is_set() and self.error is None:
                 self._draining = False
-                self.session.logger.info("raw backlog drained; waiting for fresh speed and a complete group")
+                self.session.logger.info("raw backlog drained; waiting for fresh inputs and a complete group")
 
     def _clear_input_alarm_locked(self) -> None:
         if self._input_alarm is not None:
