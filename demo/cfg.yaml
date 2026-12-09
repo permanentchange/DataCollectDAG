@@ -16,7 +16,7 @@ ros:
       role: image
       sensor_name: front_ext_camera
       qos:
-        depth: 4
+        depth: 8
         reliability: reliable
     front_camera:
       topic: /miivii_gmsl_camera_node/miivii_gmsl/image4
@@ -24,7 +24,7 @@ ros:
       role: image
       sensor_name: front_camera
       qos:
-        depth: 4
+        depth: 8
         reliability: reliable
     rear_camera:
       topic: /miivii_gmsl_camera_node/miivii_gmsl/image5
@@ -32,7 +32,7 @@ ros:
       role: image
       sensor_name: rear_camera
       qos:
-        depth: 4
+        depth: 8
         reliability: reliable
     left_camera:
       topic: /miivii_gmsl_camera_node/miivii_gmsl/image6
@@ -40,7 +40,7 @@ ros:
       role: image
       sensor_name: left_camera
       qos:
-        depth: 4
+        depth: 8
         reliability: reliable
     right_camera:
       topic: /miivii_gmsl_camera_node/miivii_gmsl/image7
@@ -48,7 +48,7 @@ ros:
       role: image
       sensor_name: right_camera
       qos:
-        depth: 4
+        depth: 8
         reliability: reliable
     top_lidar:
       topic: /rslidar_points
@@ -56,35 +56,35 @@ ros:
       role: pointcloud
       sensor_name: top_lidar
       qos:
-        depth: 4
+        depth: 8
     front_right_lidar:
       topic: /livox/lidar_rf
       msg_type: sensor_msgs/msg/PointCloud2
       role: pointcloud
       sensor_name: front_right_lidar
       qos:
-        depth: 4
+        depth: 8
     rear_right_lidar:
       topic: /livox/lidar_rb
       msg_type: sensor_msgs/msg/PointCloud2
       role: pointcloud
       sensor_name: rear_right_lidar
       qos:
-        depth: 4
+        depth: 8
     front_left_lidar:
       topic: /livox/lidar_lf
       msg_type: sensor_msgs/msg/PointCloud2
       role: pointcloud
       sensor_name: front_left_lidar
       qos:
-        depth: 4
+        depth: 8
     rear_left_lidar:
       topic: /livox/lidar_lb
       msg_type: sensor_msgs/msg/PointCloud2
       role: pointcloud
       sensor_name: rear_left_lidar
       qos:
-        depth: 4
+        depth: 8
     imu:
       topic: /imu/data
       msg_type: sensor_msgs/msg/Imu
@@ -115,7 +115,7 @@ ros:
       role: localization
       sensor_name: localization
       qos:
-        depth: 32
+        depth: 128
 cache:
   defaults_by_role:
     image:
@@ -1623,7 +1623,7 @@ pipelines:
         source: iccp_status
         min_abs_speed_mps: 0.0
         max_age_ms: 500
-        wait_timeout_ms: 400
+        wait_timeout_ms: 600
     - node_id: sync_front_camera
       type: time_sync
       inputs:
@@ -1634,7 +1634,7 @@ pipelines:
         source: front_camera
         min_offset_ms: -20
         max_offset_ms: 20
-        wait_timeout_ms: 400
+        wait_timeout_ms: 600
         required: true
     - node_id: sync_rear_camera
       type: time_sync
@@ -1646,7 +1646,7 @@ pipelines:
         source: rear_camera
         min_offset_ms: -20
         max_offset_ms: 20
-        wait_timeout_ms: 400
+        wait_timeout_ms: 600
         required: true
     - node_id: sync_left_camera
       type: time_sync
@@ -1658,7 +1658,7 @@ pipelines:
         source: left_camera
         min_offset_ms: -20
         max_offset_ms: 20
-        wait_timeout_ms: 400
+        wait_timeout_ms: 600
         required: true
     - node_id: sync_right_camera
       type: time_sync
@@ -1670,7 +1670,7 @@ pipelines:
         source: right_camera
         min_offset_ms: -20
         max_offset_ms: 20
-        wait_timeout_ms: 400
+        wait_timeout_ms: 600
         required: true
     - node_id: sync_top_lidar
       type: time_sync
@@ -1682,7 +1682,7 @@ pipelines:
         source: top_lidar
         min_offset_ms: -50
         max_offset_ms: 50
-        wait_timeout_ms: 400
+        wait_timeout_ms: 600
         required: true
     - node_id: sync_front_left_lidar
       type: time_sync
@@ -1694,7 +1694,7 @@ pipelines:
         source: front_left_lidar
         min_offset_ms: -20
         max_offset_ms: 20
-        wait_timeout_ms: 400
+        wait_timeout_ms: 600
         required: true
     - node_id: sync_front_right_lidar
       type: time_sync
@@ -1706,7 +1706,7 @@ pipelines:
         source: front_right_lidar
         min_offset_ms: -20
         max_offset_ms: 20
-        wait_timeout_ms: 400
+        wait_timeout_ms: 600
         required: true
     - node_id: sync_rear_left_lidar
       type: time_sync
@@ -1718,7 +1718,7 @@ pipelines:
         source: rear_left_lidar
         min_offset_ms: -20
         max_offset_ms: 20
-        wait_timeout_ms: 400
+        wait_timeout_ms: 600
         required: true
     - node_id: sync_rear_right_lidar
       type: time_sync
@@ -1730,7 +1730,7 @@ pipelines:
         source: rear_right_lidar
         min_offset_ms: -20
         max_offset_ms: 20
-        wait_timeout_ms: 400
+        wait_timeout_ms: 600
         required: true
     - node_id: save
       type: record_group
@@ -1758,9 +1758,9 @@ pipelines:
         - rear_left_lidar
         - rear_right_lidar
         pose_source: localization
-        pose_max_gap_ms: 30
+        pose_max_gap_ms: 100
         pose_padding_ms: 80
-        wait_timeout_ms: 400
+        wait_timeout_ms: 600
     - node_id: end
       type: end
     edges:
