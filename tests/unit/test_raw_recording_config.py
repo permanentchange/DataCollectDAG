@@ -36,6 +36,7 @@ def test_raw_pipeline_uses_real_nodes_and_existing_sync_precision():
     (lambda p: p["nodes"][-2]["config"].update(pose_source="top_lidar"), "pose_source"),
     (lambda p: next(n for n in p["nodes"] if n["type"] == "time_sync")["config"].update(min_offset_ms=100), "offset bounds"),
     (lambda p: next(n for n in p["nodes"] if n["type"] == "recording_gate")["config"].update(warmup_ms=0), "warmup_ms"),
+    (lambda p: next(n for n in p["nodes"] if n["type"] == "recording_gate")["config"].update(warmup_ms=1e-7), "warmup_ms"),
     (lambda p: p["edges"].append(["start", "speed_gate"]), "only successor"),
     (lambda p: p["topics"].remove("localization"), "recording_gate inputs"),
 ])

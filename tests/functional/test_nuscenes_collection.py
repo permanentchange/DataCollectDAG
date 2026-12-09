@@ -360,6 +360,11 @@ def test_recording_gate_drains_and_rewarms_after_sync_failure(collection):
     assert [row["end_reason"] for row in rows] == ["sync_top_lidar_not_matched", "external_stop"]
     assert [row["saved"] for row in rows] == [1, 1]
     assert not any(row["meets_target"] for row in rows)
+    output = session.session_root.parent / "invalid_delivery"
+    with pytest.raises(ValueError, match="no closed recordings meeting target_sec"):
+        export_dataset(session.session_root, output)
+    assert not output.exists()
+    assert not output.with_name(output.name + ".partial").exists()
 
 
 def test_export_excludes_short_recording(collection, tmp_path):

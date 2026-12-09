@@ -449,8 +449,9 @@ def _validate_node_config(pipeline_name: str, node_config: NodeConfig, topics: D
         if node_config.inputs or node_config.outputs or set(node_config.config) - {"warmup_ms"}:
             raise ConfigError(f"{location}: recording_gate accepts only config.warmup_ms")
         value = node_config.config.get("warmup_ms", 500)
-        if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
-            raise ConfigError(f"{location}: warmup_ms must be finite and positive")
+        if (type(value) not in (int, float) or not math.isfinite(value)
+                or value < 0.000001 or not math.isfinite(value * 1e6)):
+            raise ConfigError(f"{location}: warmup_ms must represent at least one finite nanosecond")
     elif node_config.node_type == "record_group":
         sources = _sequence(node_config.config.get("sources"), f"{location}.sources")
         if (not sources or any(not isinstance(key, str) for key in sources)
