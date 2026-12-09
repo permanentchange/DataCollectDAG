@@ -90,14 +90,14 @@ ros:
         depth: 1
     localization:
       topic: /localization
-      msg_type: nav_msgs/msg/Odometry
+      msg_type: igv_msgs/msg/Location
       role: localization
       sensor_name: GLOBALIZATION_POSSE
     iccp_status:
       topic: /iccp_status
-      msg_type: nav_msgs/msg/Odometry
+      msg_type: vcu_msgs/msg/ICCPStatus
       role: vehicle_status
-      speed_field: twist.twist.linear.x
+      speed_field: Current_Speed
       speed_unit: m/s
       sensor_name: ICCP_STATUS
 cache:
