@@ -77,7 +77,7 @@ def _launch(tmp_path):
         "output": {"root_dir": "output"},
         "calibration": {"path": "calibration.json"},
         "ros": {"control": {"control_topic": "/data_collect/control"}, "topics": {
-            "camera": {"topic": "/camera", "msg_type": "sensor_msgs/Image", "role": "image"},
+            "camera": {"topic": "/camera", "msg_type": "sensor_msgs/msg/Image", "role": "image"},
         }},
         "cache": {"defaults_by_role": {"image": {"max_frames": 10, "max_age_sec": 1}}},
         "pipelines": {"init": {
@@ -107,7 +107,7 @@ def _launch(tmp_path):
     return pid, root, log, ready, control
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="ROS Noetic target; checks Linux process state")
+@pytest.mark.skipif(sys.platform != "linux", reason="Humble target; checks Linux process state")
 @pytest.mark.parametrize("shutdown_mode", ["topic", "sigterm"])
 def test_background_survives_launcher_and_exits_cleanly(tmp_path, shutdown_mode):
     pid, root, log, ready, control = _launch(tmp_path)

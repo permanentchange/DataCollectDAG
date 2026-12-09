@@ -1,50 +1,70 @@
 from __future__ import annotations
 
-import sys
-from pathlib import Path
+from contextlib import contextmanager
+import importlib
+import os
+import re
+from typing import Iterator
 
 
-ROS_PYTHON_PATH = Path("/opt/ros/noetic/lib/python3/dist-packages")
-STANDARD_MSG_ROOT = Path("/opt/ros/noetic/share")
+def import_ros_module(name: str):
+    try:
+        if os.environ.get("ROS_DISTRO") != "humble":
+            raise ImportError("ROS_DISTRO is not humble")
+        return importlib.import_module(name)
+    except (ImportError, OSError) as exc:
+        raise RuntimeError(
+            f"cannot load {name}: {exc}. Source /opt/ros/humble/setup.bash and any "
+            "message workspace, then use the system Python 3.10 environment."
+        ) from exc
 
 
-class MessageDefinitionNotFoundError(FileNotFoundError):
-    pass
+def resolve_domain_id() -> int:
+    value = os.environ.get("ROS_DOMAIN_ID", "").strip() or "0"
+    if not re.fullmatch(r"[0-9]+", value):
+        raise ValueError("ROS_DOMAIN_ID must be a non-negative integer")
+    return int(value)
 
 
-def ensure_ros_python_path() -> None:
-    ros_python = str(ROS_PYTHON_PATH)
-    if ros_python not in sys.path and ROS_PYTHON_PATH.exists():
-        sys.path.append(ros_python)
+def create_context(domain_id: int):
+    rclpy = import_ros_module("rclpy")
+    from rclpy.context import Context
+    from rclpy.signals import SignalHandlerOptions
+
+    context = Context()
+    rclpy.init(args=[], context=context, domain_id=domain_id, signal_handler_options=SignalHandlerOptions.NO)
+    return context
 
 
-def resolve_message_definition_path(msg_type: str) -> Path:
-    package, name = msg_type.split("/", 1)
-    default_path = STANDARD_MSG_ROOT / package / "msg" / f"{name}.msg"
-    if default_path.exists():
-        return default_path
-    package_root = _resolve_ros_package_path(package, msg_type)
-    msg_path = package_root / "msg" / f"{name}.msg"
-    if msg_path.exists():
-        return msg_path
-    raise MessageDefinitionNotFoundError(
-        f"message definition not found for {msg_type}: ROS package '{package}' was found at {package_root}, "
-        f"but message file was missing: {msg_path}. Rebuild/install the package and source its setup.bash before running data_collect_dag."
+@contextmanager
+def ros_node(name: str) -> Iterator:
+    rclpy = import_ros_module("rclpy")
+    context = create_context(resolve_domain_id())
+    try:
+        node = rclpy.create_node(name, context=context, use_global_arguments=False)
+        try:
+            yield node
+        finally:
+            node.destroy_node()
+    finally:
+        context.try_shutdown()
+
+
+def qos_profile(depth: int, reliability: str, durability: str):
+    from rclpy.qos import DurabilityPolicy, HistoryPolicy, LivelinessPolicy, QoSProfile, ReliabilityPolicy
+
+    return QoSProfile(
+        history=HistoryPolicy.KEEP_LAST,
+        depth=depth,
+        reliability=ReliabilityPolicy[reliability.upper()],
+        durability=DurabilityPolicy[durability.upper()],
+        liveliness=LivelinessPolicy.AUTOMATIC,
     )
 
 
-def _resolve_ros_package_path(package: str, msg_type: str) -> Path:
-    try:
-        import rospkg
-    except Exception as exc:
-        raise MessageDefinitionNotFoundError(
-            f"message definition not found for {msg_type}: rospkg is unavailable ({exc}). "
-            "Install runtime dependencies and source the ROS environment before running data_collect_dag."
-        ) from exc
-    try:
-        return Path(rospkg.RosPack().get_path(package))
-    except rospkg.ResourceNotFound as exc:
-        raise MessageDefinitionNotFoundError(
-            f"message definition not found for {msg_type}: ROS package '{package}' was not found. "
-            "Install/build the package and source its setup.bash before running data_collect_dag."
-        ) from exc
+def control_qos():
+    return qos_profile(10, "reliable", "volatile")
+
+
+def status_qos():
+    return qos_profile(1, "reliable", "transient_local")

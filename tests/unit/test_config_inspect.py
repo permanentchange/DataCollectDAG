@@ -22,7 +22,7 @@ def config_file(tmp_path):
         "output": {"root_dir": str(tmp_path / "never-created")},
         "calibration": {"path": str(tmp_path / "missing-calibration.json")},
         "ros": {"node_name": "custom_node", "topics": {
-            "camera": {"topic": "/custom/image", "msg_type": "missing_msgs/Image", "role": "image"}}},
+            "camera": {"topic": "/custom/image", "msg_type": "missing_msgs/msg/Image", "role": "image"}}},
         "cache": {"defaults_by_role": {"image": {"max_frames": 10, "max_age_sec": 1}}},
         "pipelines": {"custom": {
             "description": "User-defined pipeline", "main_source": "camera", "topics": ["camera"],
@@ -106,7 +106,7 @@ def test_inspect_import_boundary_and_read_only(config_file):
     pipeline["nodes"].insert(1, {"node_id": "yolo", "type": "yolo_gate", "inputs": {"image": "main_frame"},
         "config": {"model_path": "missing.pt", "class_names": ["car"], "confidence_thresholds": [0.5],
                    "min_area_ratios": [0.01], "predict_conf": 0.1}})
-    raw["ros"]["topics"]["speed"] = {"topic": "/iccp_status", "msg_type": "missing_msgs/ICCPStatus", "role": "vehicle_status"}
+    raw["ros"]["topics"]["speed"] = {"topic": "/iccp_status", "msg_type": "missing_msgs/msg/Status", "role": "vehicle_status", "speed_field": "speed", "speed_unit": "m/s"}
     raw["cache"]["defaults_by_role"]["vehicle_status"] = {"max_frames": 100, "max_age_sec": 2}
     pipeline["nodes"].insert(1, {"node_id": "speed_gate", "type": "speed_gate",
                                 "inputs": {"reference_frame": "main_frame"}, "config": {"source": "speed"}})
@@ -118,7 +118,7 @@ import importlib.abc
 import sys
 class Block(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
-        blocked = ("rospy", "roslib", "cv2", "torch", "torchvision", "ultralytics", "onnx", "onnxruntime",
+        blocked = ("rclpy", "rosidl_runtime_py", "cv2", "torch", "torchvision", "ultralytics", "onnx", "onnxruntime",
                    "data_collect_dag.app", "data_collect_dag.session", "data_collect_dag.nodes",
                    "data_collect_dag.ros_adapter", "data_collect_dag.ros_control_client")
         if any(fullname == name or fullname.startswith(name + ".") for name in blocked):

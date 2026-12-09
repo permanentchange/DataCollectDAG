@@ -2,30 +2,33 @@
 
 当前版本：`0.6.0`。
 
-基于 Python 3.8 / ROS1 Noetic 的传感器采集程序：用 YAML 定义 DAG，完成消息同步、筛选、处理和文件保存。每个实例同时运行一个 pipeline，支持前后台启动和 ROS 控制。
+基于 Python 3.10 / ROS2 Humble 的传感器采集程序：用 YAML 定义 DAG，完成消息同步、筛选、处理和文件保存。每个实例同时运行一个 pipeline，支持前后台启动和 ROS 控制。
 
 ## 环境要求
 
-- Linux、Python `>=3.8,<3.9`；安装和运行使用同一解释器。下文使用系统 `python3`，请先确认其版本为 3.8。
-- 启动及控制需要 ROS1 Noetic、可连接的 ROS Master，以及配置中所有 topic 的消息定义。自定义消息须先构建并 source 对应 catkin 工作空间。
-- 基础 pip 依赖为 NumPy、PyYAML、Pillow、rospkg，不安装推理包。图像处理使用系统 OpenCV 4.2 或更新版本；没有 `cv2` 时可安装 Ubuntu 的 `python3-opencv` 或选择 `opencv` extra。
-- 源码安装和构建复用已有 `setuptools>=45.2.0`、`wheel>=0.34.2`，使用 `--no-build-isolation`，无需升级构建工具。可用虚拟环境时，使用 `--system-site-packages` 复用系统 ROS/OpenCV。
+- Ubuntu 22.04 x86_64 和系统 Python 3.10。使用 `venv` 创建 `~/venvs/dcd`，安装和运行均使用该环境。
+- 启动及控制需要 ROS2 Humble。应用启动加载配置中所有 topic 的消息类型，自定义消息须先构建并加载工作空间。运行 `demo/cfg.yaml` 还需安装 `ros-humble-nmea-msgs`。
+- 基础 pip 依赖为 NumPy、PyYAML、Pillow。图像处理可复用系统 OpenCV 4.2 或更新版本。缺少 `cv2` 时可通过 apt 安装 `python3-opencv`，也可选择 `opencv` extra。
+- 源码安装和构建使用 `--no-build-isolation`，复用已有的 `setuptools>=45.2.0` 和 `wheel>=0.34.2`。采用 PEP 660 的 pip 可编辑安装需要 setuptools 64 或更高版本。
 
-```bash
-python3 --version
-python3 -m pip --version
-source /opt/ros/noetic/setup.bash
-# 使用自定义消息时补充实际工作空间：
-source /path/to/catkin_ws/devel/setup.bash
-python3 -c "import cv2; print(cv2.__version__, cv2.__file__)"
-python3 -c "from importlib.metadata import version; print(version('setuptools'), version('wheel'))"
-```
-
-离线 `init`、`inspect`、`clean` 不需要 ROS Master。模型权重、bag 和车辆标定源目录由使用者提供。
+`init`、`inspect`、`clean` 可以离线运行。模型权重、bag 和车辆标定源目录由使用者提供。
 
 ## 安装
 
-以下三种方式任选其一。命令使用清华 PyPI 源解析缺失或不兼容的依赖，复用已满足要求的依赖；Git 源码仍从仓库下载。
+### 创建并激活 dcd 环境
+
+首次安装时用系统 Python 3.10 创建环境。若系统缺少 `venv` 模块，先运行 `sudo apt install python3-venv`。环境已创建时，直接激活即可。
+
+```bash
+/usr/bin/python3 --version
+/usr/bin/python3 -m venv --system-site-packages "$HOME/venvs/dcd"
+source "$HOME/venvs/dcd/bin/activate"
+python3 -m pip --version
+```
+
+`--system-site-packages` 让虚拟环境复用系统已装的库。满足版本要求的 NumPy、PyYAML、Pillow 可直接使用。缺失或版本不符的依赖由 pip 安装到 `~/venvs/dcd`，系统包仍由系统管理。图像处理也可直接导入系统 `cv2`。基础安装仅解析运行所需的依赖，其他依赖按需选用。
+
+确认 pip 路径位于 `~/venvs/dcd` 后，从以下三种方式任选其一。命令在激活后的环境中运行，使用清华 PyPI 源解析依赖，Git 源码从仓库下载。
 
 ### 1. 直接从 GitHub 安装
 
@@ -34,14 +37,14 @@ python3 -c "from importlib.metadata import version; print(version('setuptools'),
 ```bash
 python3 -m pip install --no-build-isolation \
   --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
-  'git+https://github.com/permanentchange/DataCollectDAG.git@master'
+  'git+https://github.com/permanentchange/DataCollectDAG.git@feat/ros2-py310'
 ```
 
-可选 Gitee 镜像：将 URL 替换为 `git+https://gitee.com/jiangsu-zhongke-zhichi_1/DataCollectDAG.git@master`。需要固定代码时，将 `master` 替换为对应版本标签或提交号。
+可选 Gitee 镜像：将 URL 替换为 `git+https://gitee.com/jiangsu-zhongke-zhichi_1/DataCollectDAG.git@feat/ros2-py310`。需要固定代码时，将 `feat/ros2-py310` 替换为对应版本标签或提交号。
 
-### 2. 安装发布的 whl
+### 2. 安装 whl
 
-从 [GitHub Releases](https://github.com/permanentchange/DataCollectDAG/releases) 下载所需版本实际提供的 `.whl` 附件；下例以 `0.6.0` 为例，路径和版本须与实际下载文件一致；附件由维护者发布后提供：
+使用从本分支构建的 whl，或从 [GitHub Releases](https://github.com/permanentchange/DataCollectDAG/releases) 下载面向 Humble 和 Python 3.10 的发行附件。下例的路径和版本须与实际文件一致。
 
 ```bash
 python3 -m pip install --no-build-isolation \
@@ -54,16 +57,16 @@ whl 包含程序、demo YAML 和车辆标定模板，不包含 ROS、模型权�
 ### 3. git clone 后本地安装
 
 ```bash
-git clone --branch master https://github.com/permanentchange/DataCollectDAG.git
+git clone --branch feat/ros2-py310 https://github.com/permanentchange/DataCollectDAG.git
 cd DataCollectDAG
 python3 -m pip install --no-build-isolation \
   --index-url https://pypi.tuna.tsinghua.edu.cn/simple .
 ```
 
-开发时把末尾 `.` 换成 `-e '.[dev]'`，可编辑安装直接使用 checkout 中的代码和模板。也可运行 `bash setup.bash base`；脚本使用 PATH 上的 `python`，须为 Python 3.8，并继承 pip 源设置：
+开发时把末尾 `.` 换成 `-e '.[dev]'`，可编辑安装直接使用 checkout 中的代码和模板。也可在已激活的 `dcd` 环境中运行安装脚本。脚本使用 PATH 上的 `python`，下面的 PyPI 源仅供本次命令使用。
 
 ```bash
-python3 -m pip config --user set global.index-url https://pypi.tuna.tsinghua.edu.cn/simple
+PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple bash setup.bash base
 ```
 
 ### 可选依赖
@@ -77,15 +80,15 @@ python3 -m pip config --user set global.index-url https://pypi.tuna.tsinghua.edu
 | `yolo-arm` | Jetson YOLO，使用指定的本地 PyTorch wheels，固定 `psutil==6.1.1` |
 | `yolo-dev` | YOLO 和 pytest |
 
-本地使用 `python3 -m pip install --no-build-isolation -e '.[yolo]'`；GitHub 使用 `'data-collect-dag[yolo] @ git+https://github.com/permanentchange/DataCollectDAG.git@master'`；whl 使用 `'/path/to/data_collect_dag-0.6.0-py3-none-any.whl[yolo]'`。其他 extra 同理。YOLO extra 使用 pip OpenCV；模型权重与模型导出所需依赖另行准备。
+本地使用 `python3 -m pip install --no-build-isolation -e '.[yolo]'`；GitHub 使用 `'data-collect-dag[yolo] @ git+https://github.com/permanentchange/DataCollectDAG.git@feat/ros2-py310'`；whl 使用 `'/path/to/data_collect_dag-0.6.0-py3-none-any.whl[yolo]'`。其他 extra 同理。YOLO extra 使用 pip OpenCV；模型权重与模型导出所需依赖另行准备。
 
-Jetson 推荐从 checkout 执行：
+Jetson 可在已激活的 `dcd` 环境中从 checkout 执行。
 
 ```bash
-bash setup.bash yolo-arm
+PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple bash setup.bash yolo-arm
 ```
 
-先准备与设备 Python、JetPack、CUDA 匹配的 `torch` 和 `torchvision` wheels，放入 `~/wheels`。脚本先解析两份文件，再卸载现有包，以 `--no-deps` 安装本地 wheels，并用精确文件约束后续解析，不回退下载远端 torch/torchvision。目录中存在多种构建时，设置 `DCD_WHEEL_DIR`、`DCD_TORCH_WHEEL`、`DCD_TORCHVISION_WHEEL` 明确选择。
+先准备与设备 Python、JetPack、CUDA 匹配的 `torch` 和 `torchvision` wheels，放入 `~/wheels`。脚本先校验两份 wheel 的 Python、ABI 及平台标签，再卸载现有包，以 `--no-deps` 安装本地 wheels，并用精确文件约束后续解析，不回退下载远端 torch/torchvision。目录中存在多种构建时，设置 `DCD_WHEEL_DIR`、`DCD_TORCH_WHEEL`、`DCD_TORCHVISION_WHEEL` 明确选择。
 
 psutil 在同一次依赖安装中通过 `--no-binary=psutil` 编译，需要 C 编译器和 Python 开发头文件（Ubuntu 可安装 `gcc python3-dev`）。不使用脚本时，必须同时提供两份本地 wheel 和该参数；extra 不自动扫描 wheel 目录。下面假定每个包只有一个匹配文件：
 
@@ -93,29 +96,31 @@ psutil 在同一次依赖安装中通过 `--no-binary=psutil` 编译，需要 C 
 python3 -m pip install --no-build-isolation \
   --index-url https://pypi.tuna.tsinghua.edu.cn/simple --no-binary=psutil \
   "$HOME"/wheels/torch-*.whl "$HOME"/wheels/torchvision-*.whl \
-  'data-collect-dag[yolo-arm] @ git+https://github.com/permanentchange/DataCollectDAG.git@master'
+  'data-collect-dag[yolo-arm] @ git+https://github.com/permanentchange/DataCollectDAG.git@feat/ros2-py310'
 ```
 
 ### 验证与更新
 
 ```bash
+source "$HOME/venvs/dcd/bin/activate"
 data_collect_dag --version
 data_collect_dag --help
 data_collect_dag init ~/data_collect_config --car-id sa4
 data_collect_dag inspect --config ~/data_collect_config/cfg.yaml
 ```
 
-升级时重新运行所选安装命令并添加 `--upgrade --upgrade-strategy only-if-needed`。同版本的新提交可能不会触发 VCS 重装；确认依赖已满足后，可用 `--force-reinstall --no-deps` 仅重装项目。升级后重启采集进程；已导出的配置需单独维护。
+升级时在 `dcd` 环境中重新运行所选 pip 安装命令，并添加 `--upgrade --upgrade-strategy only-if-needed`。同版本的新提交可能不会触发 VCS 重装。确认依赖已满足后，可用 `--force-reinstall --no-deps` 仅重装项目。升级后重启采集进程。已导出的配置需单独维护。
 
 ### 构建与手动发布 whl
 
-在准备发布的 master checkout 中，同步修改 `setup.cfg` 和 `src/data_collect_dag/__init__.py` 的版本号，使用未发布过的版本及对应标签，再构建：
+在准备发布的 checkout 中，同步修改 `setup.cfg` 和 `src/data_collect_dag/__init__.py` 的版本号，使用未发布过的版本及对应标签，再构建：
 
 ```bash
+source "$HOME/venvs/dcd/bin/activate"
 python3 -m pip wheel --no-deps --no-build-isolation --wheel-dir dist .
 ```
 
-在独立的 Python 3.8 环境安装生成的 whl，验证 `--version`、`init`、`inspect` 和模板完整性后，手动在 GitHub Releases 选择对应版本标签、填写简短说明并上传该 whl。下载后按方式 2 安装。发布不应覆盖已有版本或移动已有标签；构建不会自动上传附件。
+在独立的 Python 3.10 环境安装生成的 whl，验证 `--version`、`init`、`inspect` 和模板完整性后，手动在 GitHub Releases 选择对应版本标签、填写简短说明并上传该 whl。下载后按方式 2 安装。发布不应覆盖已有版本或移动已有标签；构建不会自动上传附件。
 
 ## 配置初始化与检查
 
@@ -132,7 +137,16 @@ data_collect_dag inspect --config ~/data_collect_config/cfg.yaml --pipeline fps_
 
 ## 启动与控制
 
-先运行 ROS Master，并在启动和控制终端 source ROS 及自定义消息工作空间。以下使用导出的配置：
+每个启动或控制终端都先加载 Humble 及所需消息工作空间，再激活 `dcd`。终端之间使用相同的 `ROS_DOMAIN_ID`。
+
+```bash
+source /opt/ros/humble/setup.bash
+# 使用自定义消息时，先加载对应的工作空间
+# source /path/to/ros2_ws/install/setup.bash
+source "$HOME/venvs/dcd/bin/activate"
+```
+
+以下使用导出的配置。
 
 ```bash
 # 前台启动，默认 pipeline 为 init：
@@ -165,7 +179,7 @@ data_collect_dag clean --config CFG --keep-days N
 
 控制客户端无需配置文件，默认使用 `/data_collect/control` 和 `/data_collect/status`，超时默认 5 秒。自定义 topic 时通过上述参数覆盖。命令发送成功表示异步提交，须查询状态及会话摘要确认执行结果，见 [ROS 控制接口](docs/ros_external_system_architecture.md)。
 
-本机同一完整 ROS 节点名只允许一个实例，`IDLE` 时仍持锁；相对名称使用 `ROS_NAMESPACE`。多实例须使用不同节点名和独立的控制／状态 topic。后台日志追加至 `<output.root_dir>/background.log`，PID 只表示进程已创建，初始化结果须查日志及状态。SIGINT、SIGTERM 和外部 ROS 关闭均触发收尾；已接纳的写入可能延迟退出。
+本机每个 DDS 域内，同一完整 ROS 节点名只允许一个实例，`IDLE` 时仍持锁；相对名称使用 `ROS_NAMESPACE`。多实例须使用不同节点名和独立的控制／状态 topic。后台日志追加至 `<output.root_dir>/background.log`，PID 只表示进程已创建，初始化结果须查日志及状态。SIGINT、SIGTERM 和外部 ROS 关闭均触发收尾；已接纳的写入可能延迟退出。
 
 ### Demo pipeline
 
@@ -178,7 +192,7 @@ data_collect_dag clean --config CFG --keep-days N
 | `fps_with_yolo` | YOLO 筛选后保存去畸变图像及运动补偿点云 | YOLO |
 | `compare_motion` | 去畸变图像，补偿／未补偿点云分别写入两个数据集 | 无 |
 
-五个保存 pipeline 的活动时长上限为 6000 秒，均先按车速筛选再限频：绝对速度低于 0.01 m/s，或主帧前 500 ms 内无有效状态时跳过。`init` 预检查车速 topic，但停车仍同步。预检查窗口为 600000 ms；`fps_undist_nomotion` 检查五相机、五雷达和 `/iccp_status`，其他 pipeline 共检查 15 路。全局配置的消息类型均须可解析，包括 `vcu_msgs/ICCPStatus`。
+五个保存 pipeline 的活动时长上限为 6000 秒，均先按车速筛选再限频：绝对速度低于 0.01 m/s，或主帧前 500 ms 内无有效状态时跳过。`init` 预检查车速 topic，但停车仍同步。预检查窗口为 600000 ms；`fps_undist_nomotion` 检查五相机、五雷达和 `/iccp_status`，其他 pipeline 共检查 15 路。demo 的车速与定位使用 `nav_msgs/msg/Odometry`。用仓库中的 [模拟数据源](tools/README.md#模拟数据源) 可运行示例。
 
 默认标定为 `demo/calibration/sa4/cali.json`。`fps_with_yolo` 另需 `demo/models/yolo26m.pt` 和 YOLO extra，示例 `device: gpu` 需要 CUDA。配置不会热加载；修改后重启。仓库内相对路径以当前工作目录为准，通常从仓库根目录启动。
 
@@ -218,17 +232,19 @@ data_collect_dag clean --config ~/data_collect_config/cfg.yaml --keep-days 2
 [工具指南](tools/README.md) 维护仓库专用的点云查看、投影、数据集处理、标定转换、ROS 诊断、Jetson 监测及 Custom nuScenes 工具；它们不属于安装后的 CLI，也不由 `init` 导出。
 
 ```bash
+source "$HOME/venvs/dcd/bin/activate"
 python3 tools/toolkit.py --help
 python3 tools/toolkit.py dataset check DATASET_ROOT
-PYTHONPATH=src /usr/bin/python3 -m pytest tests/unit -q
-PYTHONPATH=src /usr/bin/python3 -m pytest tests/functional -q
+PYTHONPATH=src python3 -m pytest tests/unit -q
+PYTHONPATH=src python3 -m pytest tests/functional -q
 ```
 
-测试需要 `dev` extra；部分工具测试另需 Plotly、tqdm。真实 ROS 集成测试使用隔离 Master 和标准消息：
+测试需要 `dev` extra；部分工具测试另需 Plotly、tqdm。真实 ROS 集成测试使用 Humble、`ros-humble-rmw-cyclonedds-cpp`、`ros-humble-rosbag2`、隔离 DDS 域和标准消息。
 
 ```bash
-source /opt/ros/noetic/setup.bash
-PYTHONPATH=src DCD_TEST_REAL_ROS=1 /usr/bin/python3 -m pytest tests/functional/test_ros_cli_integration.py -q
+source /opt/ros/humble/setup.bash
+source "$HOME/venvs/dcd/bin/activate"
+PYTHONPATH=src DCD_TEST_REAL_ROS=1 python3 -m pytest tests/functional/test_ros_cli_integration.py -q
 ```
 
-TCPROS 还需系统 ROS Python 依赖（含 `netifaces`）。开发约束见 [AGENTS.md](AGENTS.md)，配置与节点参考见 [运行架构](docs/architecture.md)。
+开发约束见 [AGENTS.md](AGENTS.md)，配置与节点参考见 [运行架构](docs/architecture.md)。

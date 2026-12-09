@@ -106,8 +106,8 @@ def gate_config():
     return {
         "output": {"root_dir": "/tmp/unused-speed-gate"},
         "ros": {"topics": {
-            "camera": {"topic": "/camera", "msg_type": "sensor_msgs/Image", "role": "image"},
-            "status": {"topic": "/iccp_status", "msg_type": "vcu_msgs/ICCPStatus", "role": "vehicle_status"},
+            "camera": {"topic": "/camera", "msg_type": "sensor_msgs/msg/Image", "role": "image"},
+            "status": {"topic": "/iccp_status", "msg_type": "nav_msgs/msg/Odometry", "role": "vehicle_status", "speed_field": "speed", "speed_unit": "m/s"},
         }},
         "cache": {"defaults_by_role": {role: {"max_frames": 100, "max_age_sec": 2.0}
                                        for role in ("image", "vehicle_status")}},
@@ -155,7 +155,7 @@ def test_speed_gate_static_defaults_and_required_reference(gate_config, tmp_path
 
 def test_demo_speed_gates_precede_all_processing_except_init():
     config = load_app_config(Path("demo/cfg.yaml"))
-    assert config.topics["iccp_status"].msg_type == "vcu_msgs/ICCPStatus"
+    assert config.topics["iccp_status"].msg_type == "nav_msgs/msg/Odometry"
     assert config.cache_policies["iccp_status"] == CachePolicy(100, 2.0)
     for name, pipeline in config.pipelines.items():
         assert "iccp_status" in pipeline.topics

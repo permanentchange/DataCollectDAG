@@ -10,6 +10,8 @@ from typing import Optional
 
 import yaml
 
+from data_collect_dag.ros_env import resolve_domain_id
+
 
 class InstanceAlreadyRunningError(RuntimeError):
     pass
@@ -39,10 +41,11 @@ def load_node_name(config_path: Path) -> str:
     return resolve_node_name(str(ros.get("node_name", "data_collect_dag")))
 
 
-def lock_path(node_name: str) -> Path:
+def lock_path(node_name: str, domain_id: Optional[int] = None) -> Path:
     # A fixed host-local directory: neither TMPDIR nor the user/config/output
     # directory may change the identity of an instance lock.
-    digest = hashlib.sha256(node_name.encode("utf-8")).hexdigest()
+    domain_id = resolve_domain_id() if domain_id is None else domain_id
+    digest = hashlib.sha256(f"{domain_id}:{node_name}".encode("utf-8")).hexdigest()
     return Path("/tmp") / f"data_collect_dag-{digest}.lock"
 
 
@@ -51,7 +54,8 @@ class InstanceGuard:
 
     def __init__(self, node_name: str, inherited_fd: Optional[int] = None) -> None:
         self.node_name = resolve_node_name(node_name)
-        self.path = lock_path(self.node_name)
+        self.domain_id = resolve_domain_id()
+        self.path = lock_path(self.node_name, self.domain_id)
         self.fd = -1
         created = False
         if inherited_fd is None:

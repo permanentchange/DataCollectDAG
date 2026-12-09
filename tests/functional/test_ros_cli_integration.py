@@ -1,65 +1,40 @@
-"""Opt-in ROS1 Noetic test using an isolated local master and real TCPROS."""
+"""Real Humble DDS and CLI integration in an isolated local domain."""
 
 from contextlib import contextmanager
 import json
 import os
-from http.client import RemoteDisconnected
 from pathlib import Path
+import random
 import re
-import shutil
 import signal
-import socket
 import subprocess
 import sys
 import time
-import uuid
-from xmlrpc.client import ServerProxy
 
 import pytest
-import yaml
 
-from data_collect_dag.ros_env import ROS_PYTHON_PATH
 from tests.helpers import minimal_config, write_config as write_payload, process_alive, wait_until, terminate_process
 
 ROOT = Path(__file__).resolve().parents[2]
-pytestmark = pytest.mark.skipif(
-    os.environ.get("DCD_TEST_REAL_ROS") != "1", reason="set DCD_TEST_REAL_ROS=1 to run against ROS1 Noetic",
-)
+pytestmark = pytest.mark.skipif(os.environ.get("DCD_TEST_REAL_ROS") != "1",
+                               reason="set DCD_TEST_REAL_ROS=1 with Humble sourced")
 
 
 @pytest.fixture
-def ros_env(tmp_path):
-    roscore = shutil.which("roscore")
-    assert roscore, "source /opt/ros/noetic/setup.bash before running real ROS tests"
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    env = dict(os.environ, ROS_MASTER_URI=f"http://127.0.0.1:{port}", ROS_HOSTNAME="localhost",
-               ROS_HOME=str(tmp_path / "ros_home"), ROS_LOG_DIR=str(tmp_path / "ros_logs"),
-               PYTHONPATH=os.pathsep.join([str(ROOT / "src"), str(ROS_PYTHON_PATH), os.environ.get("PYTHONPATH", "")]))
-    env.pop("ROS_NAMESPACE", None)
-    with (tmp_path / "master.log").open("w") as log:
-        master = subprocess.Popen([roscore, "-p", str(port)], env=env, stdout=log, stderr=log, start_new_session=True)
-        try:
-            deadline = time.monotonic() + 10
-            while True:
-                try:
-                    with ServerProxy(env["ROS_MASTER_URI"]) as proxy:
-                        assert proxy.getPid("/integration_test")[0] == 1
-                    break
-                except (OSError, AssertionError):
-                    assert master.poll() is None, (tmp_path / "master.log").read_text()
-                    assert time.monotonic() < deadline, "ROS master did not start"
-                    time.sleep(0.05)
-            yield env
-        finally:
-            if master.poll() is None:
-                os.killpg(master.pid, signal.SIGTERM)
-            try:
-                master.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                os.killpg(master.pid, signal.SIGKILL)
-                master.wait(timeout=5)
+def ros_env(monkeypatch, tmp_path):
+    assert os.environ.get("ROS_DISTRO") == "humble"
+    monkeypatch.setenv("ROS_LOCALHOST_ONLY", "1")
+    monkeypatch.setenv("RMW_IMPLEMENTATION", "rmw_cyclonedds_cpp")
+    monkeypatch.setenv("CYCLONEDDS_URI", (
+        "<CycloneDDS><Domain><General><AllowMulticast>false</AllowMulticast>"
+        "<MaxMessageSize>1400B</MaxMessageSize><FragmentSize>1024B</FragmentSize></General>"
+        '<Discovery><ParticipantIndex>auto</ParticipantIndex><Peers><Peer Address="127.0.0.1"/></Peers>'
+        "</Discovery></Domain></CycloneDDS>"
+    ))
+    monkeypatch.setenv("ROS_DOMAIN_ID", str(random.randrange(20, 100)))
+    monkeypatch.setenv("ROS_LOG_DIR", str(tmp_path / "ros_logs"))
+    monkeypatch.delenv("ROS_NAMESPACE", raising=False)
+    return dict(os.environ, PYTHONPATH=os.pathsep.join([str(ROOT / "src"), os.environ.get("PYTHONPATH", "")]))
 
 
 def cli(env, *args):
@@ -76,52 +51,6 @@ def wait_status(env, state, pipeline=None, error=None):
                 return result.stdout
         assert time.monotonic() < deadline, result.stdout + result.stderr
         time.sleep(0.05)
-
-
-@pytest.mark.parametrize("background", [False, True])
-def test_real_ros_cli_lifecycle_locking_and_timeouts(tmp_path, ros_env, background):
-    name = "/vehicle/ros_cli_test_" + uuid.uuid4().hex
-    config = write_config(tmp_path, name)
-    with (tmp_path / "collector.log").open("w") as log, collector(ros_env, config, background, log) as (process, pid):
-        wait_status(ros_env, "RUNNING", "init")
-        # Check that the guarded full YAML name is the actual ROS node.
-        with ServerProxy(ros_env["ROS_MASTER_URI"]) as proxy:
-            assert proxy.lookupNode("/integration_test", name)[0] == 1
-        assert cli(ros_env, "run", "start", "fps").returncode == 0
-        active = wait_status(ros_env, "RUNNING", "fps")
-        session_id = re.search(r"Session:\s+(\S+)", active).group(1)
-        assert cli(ros_env, "run", "pause").returncode == 0
-        wait_status(ros_env, "PAUSED", "fps")
-        assert cli(ros_env, "run", "resume").returncode == 0
-        wait_status(ros_env, "RUNNING", "fps")
-        # Sending a valid control message is distinct from successful execution.
-        assert cli(ros_env, "run", "start", "missing").returncode == 0
-        active = wait_status(ros_env, "RUNNING", "fps", "unknown pipeline: missing")
-        assert session_id in active
-        assert cli(ros_env, "run", "stop").returncode == 0
-        wait_status(ros_env, "IDLE")
-        for duplicate_background in (False, True):
-            duplicate = cli(ros_env, "run", "launch", "--config", str(config), *(["--background"] if duplicate_background else []))
-            assert duplicate.returncode == 1 and "is already running" in duplicate.stderr
-        missing = cli(ros_env, "run", "pause", "--control-topic", "/absent/control", "--timeout", "0.2")
-        assert missing.returncode == 1 and "no collection control subscriber" in missing.stderr
-        assert cli(ros_env, "run", "start", "fps").returncode == 0
-        restarted = wait_status(ros_env, "RUNNING", "fps")
-        assert session_id not in restarted
-        assert cli(ros_env, "shutdown").returncode == 0
-        wait_status_gone = cli(ros_env, "status", "--timeout", "1")
-        # Allow a last latched snapshot during shutdown; the next query must fail.
-        if wait_status_gone.returncode == 0:
-            time.sleep(0.3)
-            wait_status_gone = cli(ros_env, "status", "--timeout", "1")
-        assert wait_status_gone.returncode == 1
-        missing = cli(ros_env, "run", "start", "fps", "--timeout", "0.2")
-        assert missing.returncode == 1 and "no collection control subscriber" in missing.stderr
-        if not background:
-            assert process.wait(timeout=5) == 0
-        from data_collect_dag.instance_guard import InstanceGuard
-        with InstanceGuard(name):
-            pass
 
 
 def write_config(tmp_path, name):
@@ -146,8 +75,8 @@ def terminate_collector(process, pid):
 
 
 @contextmanager
-def collector(env, config, background, log):
-    args = ["run", "launch", "--config", str(config)] + (["--background"] if background else [])
+def collector(env, config, background, log, pipeline="init"):
+    args = ["run", "launch", "--config", str(config), "--pipeline", pipeline] + (["--background"] if background else [])
     process = subprocess.Popen([sys.executable, "-m", "data_collect_dag", *args], env=env,
                                stdout=log, stderr=log, start_new_session=True)
     pid = process.pid
@@ -160,135 +89,251 @@ def collector(env, config, background, log):
         terminate_collector(process, pid)
 
 
-@pytest.mark.parametrize("trigger,idle,background,restart", [
-    pytest.param("node_shutdown", False, False, True, id="ros-running-foreground"),
-    pytest.param("node_shutdown", True, True, False, id="ros-idle-background"),
-    pytest.param("same_name", False, True, True, id="replacement-running-background"),
-    pytest.param("same_name", True, False, False, id="replacement-idle-foreground"),
-    pytest.param("sigint", False, False, False, id="sigint-running-foreground"),
-    pytest.param("sigterm", False, True, False, id="sigterm-running-background"),
-])
-def test_real_ros_external_shutdown_releases_process_and_lock(tmp_path, ros_env, trigger, idle, background, restart):
+@pytest.mark.parametrize("background", [False, True])
+def test_real_ros_cli_lifecycle(tmp_path, ros_env, background):
     from data_collect_dag.instance_guard import InstanceGuard
+    from data_collect_dag.ros_env import ros_node
+    from rclpy.executors import SingleThreadedExecutor
+    from std_srvs.srv import Trigger
 
-    name = "/vehicle/shutdown_test_" + uuid.uuid4().hex
+    name = "/vehicle/dcd_test"
     config = write_config(tmp_path, name)
-    replacement = None
+    import yaml
+    raw = yaml.safe_load(config.read_text())
+    raw["ros"]["control"]["status_service"] = "/data_collect/status_snapshot"
+    config = write_payload(tmp_path, raw)
     with (tmp_path / "collector.log").open("w") as log, collector(ros_env, config, background, log) as (process, pid):
-        try:
-            active = wait_status(ros_env, "RUNNING", "init")
-            session_id = re.search(r"Session:\s+(\S+)", active).group(1)
-            summary_path = tmp_path / "output" / session_id / "session_summary.json"
-            if idle:
-                assert cli(ros_env, "run", "stop").returncode == 0
-                wait_status(ros_env, "IDLE")
-                previous_summary = summary_path.read_bytes()
-
-            if trigger == "node_shutdown":
-                with ServerProxy(ros_env["ROS_MASTER_URI"]) as master:
-                    code, message, uri = master.lookupNode("/integration_test", name)
-                    assert code == 1, message
-                with ServerProxy(uri) as node:
-                    try:
-                        assert node.shutdown("/integration_test", "external shutdown test")[0] == 1
-                    except (ConnectionRefusedError, RemoteDisconnected):
-                        # The process can finish cleanup before XML-RPC replies
-                        # (or before ServerProxy retries a dropped response).
-                        # Exit, lock release and summary below prove delivery.
-                        pass
-            elif trigger == "same_name":
-                # A plain rospy process bypasses the host-local instance guard,
-                # just as a node started on another host would.
-                code = ("import rospy, sys; "
-                        "rospy.init_node('replacement', argv=['replacement', '__name:=' + sys.argv[1]]); "
-                        "rospy.spin()")
-                replacement = subprocess.Popen([sys.executable, "-c", code, name], env=ros_env,
-                                               stdout=log, stderr=log, start_new_session=True)
-            else:
-                os.kill(pid, signal.SIGINT if trigger == "sigint" else signal.SIGTERM)
-
-            wait_process_exit(process, pid)
-            with InstanceGuard(name):
-                pass
-            if idle:
-                assert summary_path.read_bytes() == previous_summary
-            else:
-                summary = json.loads(summary_path.read_text())
-                assert summary["end_status"] == "STOPPED"
-                expected = {"sigint": "signal_2", "sigterm": "signal_15"}.get(trigger, "ros_shutdown")
-                assert summary["end_reason"] == expected
-
-            if replacement is not None:
-                assert replacement.poll() is None
-                terminate_collector(replacement, replacement.pid)
-                replacement = None
-            if restart:
-                restarted = subprocess.Popen([sys.executable, "-m", "data_collect_dag", "run", "launch",
-                                              "--config", str(config)], env=ros_env, stdout=log, stderr=log)
-                try:
-                    current = wait_status(ros_env, "RUNNING", "init")
-                    assert session_id not in current
-                    assert cli(ros_env, "shutdown").returncode == 0
-                    assert restarted.wait(timeout=10) == 0
-                finally:
-                    terminate_collector(restarted, restarted.pid)
-        finally:
-            if replacement is not None:
-                terminate_collector(replacement, replacement.pid)
-
-
-@pytest.mark.parametrize("trigger", ["sigint", "shutdown", "node_shutdown"])
-def test_real_shutdown_interrupts_topic_precheck(tmp_path, ros_env, trigger):
-    name = "/vehicle/precheck_cancel_" + uuid.uuid4().hex
-    payload = minimal_config(tmp_path)
-    payload["ros"]["node_name"] = name
-    payload["ros"]["control"] = {
-        "control_topic": "/data_collect/control", "status_topic": "/data_collect/status",
-    }
-    payload["pipelines"]["init"].update(topics=["camera"], time_delay_ms=600000)
-    config = write_payload(tmp_path, payload)
-
-    with (tmp_path / "collector.log").open("w") as log, collector(ros_env, config, False, log) as (process, pid):
-        # /camera has no publisher. Wait until setup has created its log, then
-        # confirm the control/status interface is live while setup is blocked.
-        wait_until(lambda: bool(list((tmp_path / "output").glob("*/debug.log"))), timeout=10)
+        wait_status(ros_env, "RUNNING", "init")
+        with ros_node("dcd_test_observer") as node:
+            wait_until(lambda: any(f"{namespace.rstrip('/')}/{base}" == name for base, namespace in node.get_node_names_and_namespaces()))
+            service = node.create_client(Trigger, "/data_collect/status_snapshot")
+            assert service.wait_for_service(timeout_sec=2)
+            future = service.call_async(Trigger.Request())
+            executor = SingleThreadedExecutor(context=node.context)
+            executor.add_node(node)
+            try:
+                executor.spin_until_future_complete(future, timeout_sec=2)
+                assert json.loads(future.result().message)["tool_state"] == "RUNNING"
+            finally:
+                executor.shutdown(timeout_sec=1)
+        assert cli(ros_env, "run", "start", "fps").returncode == 0
+        wait_status(ros_env, "RUNNING", "fps")
+        assert cli(ros_env, "run", "pause").returncode == 0
+        wait_status(ros_env, "PAUSED", "fps")
+        assert cli(ros_env, "run", "resume").returncode == 0
+        wait_status(ros_env, "RUNNING", "fps")
+        assert cli(ros_env, "run", "start", "missing").returncode == 0
+        wait_status(ros_env, "RUNNING", "fps", "unknown pipeline: missing")
+        assert cli(ros_env, "run", "stop").returncode == 0
         wait_status(ros_env, "IDLE")
-        started = time.monotonic()
-        if trigger == "sigint":
-            os.kill(pid, signal.SIGINT)
-        elif trigger == "shutdown":
-            assert cli(ros_env, "shutdown").returncode == 0
-        else:
-            with ServerProxy(ros_env["ROS_MASTER_URI"]) as master:
-                code, message, uri = master.lookupNode("/integration_test", name)
-                assert code == 1, message
-            with ServerProxy(uri) as node:
-                try:
-                    assert node.shutdown("/integration_test", "cancel precheck")[0] == 1
-                except (ConnectionRefusedError, RemoteDisconnected):
-                    pass
-        assert process.wait(timeout=5) == 0
-        assert time.monotonic() - started < 5
-        summaries = list((tmp_path / "output").glob("*/session_summary.json"))
-        assert len(summaries) == 1
-        summary = json.loads(summaries[0].read_text())
-        assert summary["end_status"] == "STOPPED"
-        assert summary["end_reason"] == {
-            "sigint": "signal_2", "shutdown": "external_shutdown", "node_shutdown": "ros_shutdown",
-        }[trigger]
-        assert summary["last_error"] is None
-        assert not summaries[0].with_name("saved_samples.json").exists()
-        from data_collect_dag.instance_guard import InstanceGuard
+        duplicate = cli(ros_env, "run", "launch", "--config", str(config))
+        assert duplicate.returncode == 1 and "already running" in duplicate.stderr
+        missing = cli(ros_env, "run", "pause", "--control-topic", "/absent/control", "--timeout", "0.2")
+        assert missing.returncode == 1 and "no collection control subscriber" in missing.stderr
+        result = cli(ros_env, "shutdown")
+        assert result.returncode == 0, result.stderr
+        wait_process_exit(process, pid)
         with InstanceGuard(name):
             pass
+        assert len(list((tmp_path / "output").glob("*/saved_samples.json"))) == 2
 
 
-def test_real_unavailable_master_has_nonzero_bounded_exit(tmp_path):
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        port = sock.getsockname()[1]
-    env = dict(os.environ, ROS_MASTER_URI=f"http://127.0.0.1:{port}")
-    begin = time.monotonic()
-    result = cli(env, "status", "--timeout", "0.2")
-    assert result.returncode == 1 and "ROS Master unavailable" in result.stderr
-    assert time.monotonic() - begin < 5
+def test_signal_cancels_startup_wait(tmp_path, ros_env):
+    raw = minimal_config(tmp_path)
+    raw["ros"]["control"] = {"status_topic": "/data_collect/status"}
+    raw["pipelines"]["init"].update(topics=["camera"], time_delay_ms=600000)
+    config = write_payload(tmp_path, raw)
+    with (tmp_path / "collector.log").open("w") as log, collector(ros_env, config, False, log) as (process, pid):
+        wait_status(ros_env, "IDLE")
+        wait_until(lambda: any((tmp_path / "output").glob("*/debug.log")))
+        os.kill(pid, signal.SIGTERM)
+        wait_process_exit(process, pid)
+        assert not list((tmp_path / "output").glob("*/saved_samples.json"))
+        summary, = (tmp_path / "output").glob("*/session_summary.json")
+        assert json.loads(summary.read_text())["end_reason"] == "signal_15"
+
+
+def test_qos_precheck_reports_incompatible_publisher(tmp_path, ros_env):
+    from data_collect_dag.ros_env import qos_profile, ros_node
+    from sensor_msgs.msg import Image
+
+    raw = minimal_config(tmp_path)
+    raw["ros"]["control"] = {"status_topic": "/data_collect/status"}
+    raw["ros"]["topics"]["camera"]["qos"] = {"reliability": "reliable"}
+    raw["pipelines"]["init"].update(topics=["camera"], time_delay_ms=1500)
+    config = write_payload(tmp_path, raw)
+    with ros_node("dcd_test_camera") as node:
+        node.create_publisher(Image, "/camera", qos_profile(1, "best_effort", "volatile"))
+        with (tmp_path / "collector.log").open("w") as log, collector(ros_env, config, False, log):
+            wait_status(ros_env, "IDLE", error="incompatible QoS")
+
+
+def test_record_split_and_read_rosbag(tmp_path, ros_env):
+    from data_collect_dag.ros_env import qos_profile, ros_node
+    from sensor_msgs.msg import PointCloud2
+    from tools.lib.ros import read_bag
+
+    bag = tmp_path / "sensor_data"
+    with ros_node("dcd_bag_source") as node:
+        publisher = node.create_publisher(PointCloud2, "/cloud", qos_profile(3, "best_effort", "volatile"))
+        child = subprocess.Popen(
+            [sys.executable, "tools/toolkit.py", "ros", "record", "--topics", "/cloud",
+             "--output", str(bag), "--split-duration", "1"], env=ros_env,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+        )
+        try:
+            wait_until(lambda: publisher.get_subscription_count() > 0, timeout=8)
+            end = time.monotonic() + 1.5
+            while time.monotonic() < end:
+                message = PointCloud2()
+                message.header.stamp = node.get_clock().now().to_msg()
+                publisher.publish(message)
+                time.sleep(0.05)
+            child.send_signal(signal.SIGINT)
+            output, _ = child.communicate(timeout=12)
+            assert child.returncode == 0, output
+        finally:
+            terminate_process(child.pid)
+            child.wait(timeout=5)
+    assert len(list(bag.glob("*.db3"))) >= 2
+    assert len(read_bag(str(bag), ["/cloud"])["/cloud"]) > 10
+    _replay_bag_at_double_speed(bag, ros_env)
+
+
+def _replay_bag_at_double_speed(bag, ros_env):
+    from data_collect_dag.ros_env import qos_profile, ros_node
+    from rclpy.executors import SingleThreadedExecutor
+    from rosbag2_interfaces.srv import GetRate, Resume
+    from sensor_msgs.msg import PointCloud2
+
+    with ros_node("dcd_bag_observer") as node:
+        received = []
+        node.create_subscription(PointCloud2, "/cloud", received.append, qos_profile(10, "best_effort", "volatile"))
+        rate = node.create_client(GetRate, "/rosbag2_player/get_rate")
+        resume = node.create_client(Resume, "/rosbag2_player/resume")
+        executor = SingleThreadedExecutor(context=node.context)
+        executor.add_node(node)
+        player = subprocess.Popen(["ros2", "bag", "play", str(bag), "--start-paused", "--rate", "2",
+                                   "--disable-keyboard-controls"], env=ros_env)
+        try:
+            assert rate.wait_for_service(timeout_sec=5)
+            assert resume.wait_for_service(timeout_sec=5)
+            future = rate.call_async(GetRate.Request())
+            executor.spin_until_future_complete(future, timeout_sec=3)
+            assert future.result().rate == 2
+            assert not received
+            future = resume.call_async(Resume.Request())
+            executor.spin_until_future_complete(future, timeout_sec=3)
+            assert future.done()
+            deadline = time.monotonic() + 5
+            while player.poll() is None and time.monotonic() < deadline:
+                executor.spin_once(timeout_sec=0.1)
+            assert player.wait(timeout=2) == 0
+            assert len(received) > 1
+        finally:
+            terminate_process(player.pid)
+            player.wait(timeout=5)
+            executor.shutdown(timeout_sec=1)
+
+
+def test_raw_demo_collects_and_exports_standard_messages(tmp_path, ros_env):
+    import yaml
+    from tools.nuscenes.export import export_dataset
+    from tools.nuscenes.preview import generate_preview
+
+    raw = yaml.safe_load(Path("demo/custom_nuscenes_test.yaml").read_text())
+    raw["output"] = {"root_dir": str(tmp_path / "output")}
+    config = write_payload(tmp_path, raw)
+    producer = subprocess.Popen([sys.executable, "tools/publish_demo.py", "--config", str(config)], env=ros_env)
+    try:
+        with (tmp_path / "collector.log").open("w") as log, collector(ros_env, config, False, log, "custom_nuscenes_raw") as (process, pid):
+            wait_status(ros_env, "RUNNING", "custom_nuscenes_raw")
+            wait_until(lambda: any((tmp_path / "output").glob("*/raw_recordings/*/frames/*/frame.json")), timeout=12)
+            result = cli(ros_env, "shutdown")
+            assert result.returncode == 0, result.stderr
+            wait_process_exit(process, pid)
+    finally:
+        terminate_process(producer.pid)
+        producer.wait(timeout=5)
+    session, = (tmp_path / "output").iterdir()
+    delivery = tmp_path / "delivery"
+    assert export_dataset(session, config, delivery)["saved"] > 0
+    assert generate_preview(delivery).is_file()
+
+
+def test_reliable_large_input_and_subscription_recovery(ros_env):
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from data_collect_dag.models import ControlConfig, TopicConfig, TopicQoS
+    from data_collect_dag.ros_adapter import RosAdapter
+    from data_collect_dag.ros_env import qos_profile, ros_node
+    from sensor_msgs.msg import Image
+
+    topic = TopicConfig("camera", "/camera_large", "sensor_msgs/msg/Image", "image", "camera",
+                        TopicQoS(1, "reliable", "volatile"))
+    adapter = RosAdapter({"camera": topic}, "dcd_test_large_input", ControlConfig())
+    recorder = SimpleNamespace(input_recovery_ready=lambda _: True,
+                               inputs_reconnecting=Mock(), inputs_recovered=Mock())
+    session = SimpleNamespace(_raw_recorder=recorder, _paused=False, _completion_requested=False,
+                              accept_frame=Mock())
+    adapter.bind_session(session)
+    try:
+        adapter.start()
+        with ros_node("dcd_test_large_camera") as node:
+            publisher = node.create_publisher(Image, topic.topic, qos_profile(1, "reliable", "volatile"))
+            wait_until(lambda: publisher.get_subscription_count() == 1, timeout=5)
+            image = Image(width=1024, height=768, encoding="bgr8", step=3072, data=bytes(1024 * 768 * 3))
+            image.header.stamp = node.get_clock().now().to_msg()
+            publisher.publish(image)
+            wait_until(lambda: session.accept_frame.call_count == 1, timeout=5)
+            assert adapter.request_input_recovery(session, "rebuild", ["camera"])
+            wait_until(lambda: recorder.inputs_recovered.called, timeout=5)
+            recorder.inputs_recovered.assert_called_once_with("rebuild", None)
+            wait_until(lambda: publisher.get_subscription_count() == 1, timeout=5)
+            image.header.stamp = node.get_clock().now().to_msg()
+            publisher.publish(image)
+            wait_until(lambda: session.accept_frame.call_count == 2, timeout=5)
+    finally:
+        adapter.stop()
+
+
+def test_standard_demo_dag_saves_samples(tmp_path, ros_env):
+    import yaml
+
+    raw = yaml.safe_load(Path("demo/cfg.yaml").read_text())
+    raw["output"] = {"root_dir": str(tmp_path / "output")}
+    raw["runtime"]["debug"] = False
+    raw["pipelines"]["fps_undist_nomotion"]["time_delay_ms"] = 5000
+    config = write_payload(tmp_path, raw)
+    producer = subprocess.Popen([sys.executable, "tools/publish_demo.py", "--config", str(config)], env=ros_env)
+    try:
+        with (tmp_path / "collector.log").open("w") as log, collector(ros_env, config, False, log, "fps_undist_nomotion") as (process, pid):
+            wait_status(ros_env, "RUNNING", "fps_undist_nomotion")
+            wait_until(lambda: any((tmp_path / "output").rglob("*.pcd")), timeout=12)
+            result = cli(ros_env, "shutdown")
+            assert result.returncode == 0, result.stderr
+            wait_process_exit(process, pid)
+    finally:
+        terminate_process(producer.pid)
+        producer.wait(timeout=5)
+    report, = (tmp_path / "output").glob("*/session_summary.json")
+    assert json.loads(report.read_text())["metrics"]["samples_saved"] > 0
+
+
+def test_retained_sensor_sample_does_not_satisfy_precheck(tmp_path, ros_env):
+    from data_collect_dag.ros_env import qos_profile, ros_node
+    from sensor_msgs.msg import Image
+
+    raw = minimal_config(tmp_path)
+    raw["ros"]["control"] = {"status_topic": "/data_collect/status"}
+    raw["ros"]["topics"]["camera"]["qos"] = {"reliability": "reliable", "durability": "transient_local"}
+    raw["pipelines"]["init"].update(topics=["camera"], time_delay_ms=1500)
+    config = write_payload(tmp_path, raw)
+    with ros_node("dcd_retained_camera") as node:
+        publisher = node.create_publisher(Image, "/camera", qos_profile(1, "reliable", "transient_local"))
+        image = Image()
+        image.header.stamp = node.get_clock().now().to_msg()
+        publisher.publish(image)
+        with (tmp_path / "collector.log").open("w") as log, collector(ros_env, config, False, log):
+            wait_status(ros_env, "IDLE", error="no new message")

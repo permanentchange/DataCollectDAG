@@ -45,17 +45,17 @@ def pointcloud_frame():
 @pytest.fixture
 def dummy_session(tmp_path):
     topics = {
-        "front_wide_camera": TopicConfig("front_wide_camera", "/miivii_gmsl_camera_node/miivii_gmsl/image2", "sensor_msgs/Image", "image", "front_wide_camera"),
-        "front_fisheye_camera": TopicConfig("front_fisheye_camera", "/miivii_gmsl_camera_node/miivii_gmsl/image4", "sensor_msgs/Image", "image", "front_fisheye_camera"),
-        "rear_fisheye_camera": TopicConfig("rear_fisheye_camera", "/miivii_gmsl_camera_node/miivii_gmsl/image5", "sensor_msgs/Image", "image", "rear_fisheye_camera"),
-        "left_fisheye_camera": TopicConfig("left_fisheye_camera", "/miivii_gmsl_camera_node/miivii_gmsl/image6", "sensor_msgs/Image", "image", "left_fisheye_camera"),
-        "right_fisheye_camera": TopicConfig("right_fisheye_camera", "/miivii_gmsl_camera_node/miivii_gmsl/image7", "sensor_msgs/Image", "image", "right_fisheye_camera"),
-        "top_lidar": TopicConfig("top_lidar", "/rslidar_points", "sensor_msgs/PointCloud2", "pointcloud", "top_lidar"),
-        "front_left_lidar": TopicConfig("front_left_lidar", "/livox/lidar_lf", "sensor_msgs/PointCloud2", "pointcloud", "front_left_lidar"),
-        "front_right_lidar": TopicConfig("front_right_lidar", "/livox/lidar_rf", "sensor_msgs/PointCloud2", "pointcloud", "front_right_lidar"),
-        "rear_left_lidar": TopicConfig("rear_left_lidar", "/livox/lidar_lb", "sensor_msgs/PointCloud2", "pointcloud", "rear_left_lidar"),
-        "rear_right_lidar": TopicConfig("rear_right_lidar", "/livox/lidar_rb", "sensor_msgs/PointCloud2", "pointcloud", "rear_right_lidar"),
-        "localization": TopicConfig("localization", "/localization", "igv_msgs/location", "localization", "localization"),
+        "front_wide_camera": TopicConfig("front_wide_camera", "/miivii_gmsl_camera_node/miivii_gmsl/image2", "sensor_msgs/msg/Image", "image", "front_wide_camera"),
+        "front_fisheye_camera": TopicConfig("front_fisheye_camera", "/miivii_gmsl_camera_node/miivii_gmsl/image4", "sensor_msgs/msg/Image", "image", "front_fisheye_camera"),
+        "rear_fisheye_camera": TopicConfig("rear_fisheye_camera", "/miivii_gmsl_camera_node/miivii_gmsl/image5", "sensor_msgs/msg/Image", "image", "rear_fisheye_camera"),
+        "left_fisheye_camera": TopicConfig("left_fisheye_camera", "/miivii_gmsl_camera_node/miivii_gmsl/image6", "sensor_msgs/msg/Image", "image", "left_fisheye_camera"),
+        "right_fisheye_camera": TopicConfig("right_fisheye_camera", "/miivii_gmsl_camera_node/miivii_gmsl/image7", "sensor_msgs/msg/Image", "image", "right_fisheye_camera"),
+        "top_lidar": TopicConfig("top_lidar", "/rslidar_points", "sensor_msgs/msg/PointCloud2", "pointcloud", "top_lidar"),
+        "front_left_lidar": TopicConfig("front_left_lidar", "/livox/lidar_lf", "sensor_msgs/msg/PointCloud2", "pointcloud", "front_left_lidar"),
+        "front_right_lidar": TopicConfig("front_right_lidar", "/livox/lidar_rf", "sensor_msgs/msg/PointCloud2", "pointcloud", "front_right_lidar"),
+        "rear_left_lidar": TopicConfig("rear_left_lidar", "/livox/lidar_lb", "sensor_msgs/msg/PointCloud2", "pointcloud", "rear_left_lidar"),
+        "rear_right_lidar": TopicConfig("rear_right_lidar", "/livox/lidar_rb", "sensor_msgs/msg/PointCloud2", "pointcloud", "rear_right_lidar"),
+        "localization": TopicConfig("localization", "/localization", "nav_msgs/msg/Odometry", "localization", "localization"),
     }
     session = SimpleNamespace()
     session.cache = SessionInputCache({key: CachePolicy(20, 1.0) for key in topics})

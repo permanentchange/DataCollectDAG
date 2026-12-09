@@ -16,7 +16,7 @@
 | 子系统 | 入口／职责 |
 | --- | --- |
 | CLI | `cli.py` 解析、分发、前后台启动及离线操作；`app.py::build_parser` 导出同一解析器 |
-| 进程互斥 | `instance_guard.py`，按包含 ROS_NAMESPACE 的完整 ROS 节点名加锁 |
+| 进程互斥 | `instance_guard.py`，按 DDS 域和包含 ROS_NAMESPACE 的完整 ROS 节点名加锁 |
 | 控制客户端 | `ros_control_client.py`，匿名 ROS 节点发送命令、查询一次状态 |
 | 运行生命周期 | `app.py`、`session.py`、`dag.py` |
 | 配置与类型 | `config.py`、`models.py`、`status.py`；`config_summary.py` 生成离线摘要 |
@@ -34,23 +34,25 @@
 
 ## 开发与验证
 
-目标 Linux、Python `>=3.8,<3.9` 和 ROS1 Noetic。安装与运行使用同一解释器，本地优先 `/usr/bin/python3`。构建复用 setuptools>=45.2.0、wheel>=0.34.2，使用 --no-build-isolation，不要求升级构建工具。
+目标 Ubuntu 22.04 x86_64、Python `>=3.10,<3.11` 和 ROS2 Humble。按 [README 的安装步骤](README.md#安装) 用系统 Python 创建可复用系统包的 `~/venvs/dcd`。本地安装、运行和验证均使用激活后的解释器。构建使用 `--no-build-isolation`，具体构建工具要求见 README。
 
 ```bash
-/usr/bin/python3 -m pip install --no-build-isolation -e '.[dev]'
-PYTHONPATH=src /usr/bin/python3 -m pytest tests/unit -q
-PYTHONPATH=src /usr/bin/python3 -m pytest tests/functional -q
-source /opt/ros/noetic/setup.bash
-PYTHONPATH=src DCD_TEST_REAL_ROS=1 /usr/bin/python3 -m pytest tests/functional/test_ros_cli_integration.py -q
+source "$HOME/venvs/dcd/bin/activate"
+python3 -m pip install --no-build-isolation --index-url https://pypi.tuna.tsinghua.edu.cn/simple -e '.[dev]'
+PYTHONPATH=src python3 -m pytest tests/unit -q
+PYTHONPATH=src python3 -m pytest tests/functional -q
+source /opt/ros/humble/setup.bash
+source "$HOME/venvs/dcd/bin/activate"
+PYTHONPATH=src DCD_TEST_REAL_ROS=1 python3 -m pytest tests/functional/test_ros_cli_integration.py -q
 ```
 
-真实 ROS 测试使用隔离 Master 和标准消息，TCPROS 需 netifaces 等系统依赖。具备依赖的 Python 3.8 环境（如 dcd）可运行同一套测试。线程断言放在测试线程，传播后台异常，关闭与 join 必须有界；优先聚焦单元用例及代表性真实 ROS 场景，不扩展为完整子进程参数笛卡尔积。
+真实 ROS 测试使用 Cyclone DDS、隔离 ROS 域和标准消息。线程断言放在测试线程，传播后台异常，关闭与 join 必须有界；优先聚焦单元用例及代表性真实 ROS 场景，不扩展为完整子进程参数笛卡尔积。
 
 文档变更运行一致性检查并离线 inspect 受影响的 demo pipeline：
 
 ```bash
-PYTHONPATH=src /usr/bin/python3 -m pytest tests/unit/test_documentation_links.py -q
-PYTHONPATH=src /usr/bin/python3 -m data_collect_dag inspect --config demo/cfg.yaml --pipeline fps_undist_nomotion
+PYTHONPATH=src python3 -m pytest tests/unit/test_documentation_links.py -q
+PYTHONPATH=src python3 -m data_collect_dag inspect --config demo/cfg.yaml --pipeline fps_undist_nomotion
 ```
 
 一致性检查不能证明运行语义，失败路径和多输出行为须查看拥有该行为的实现。Custom nuScenes 文档还须查看两个独立入口 --help，运行 test_nuscenes_viewer.py；工具工作流由 test_toolkit.py 等验证。
@@ -59,8 +61,8 @@ PYTHONPATH=src /usr/bin/python3 -m data_collect_dag inspect --config demo/cfg.ya
 
 ### 安装与资源
 
-- 基础依赖仅 NumPy、PyYAML、Pillow、rospkg，不安装或导入 torch、torchvision、Ultralytics、ONNX。OpenCV 延迟导入，缺失时给出安装提示；复用系统 cv2，pip-only opencv extra 为 opencv-python>=4.2,<4.12，YOLO 保留该约束。
-- setup.bash 模式为 base、yolo、yolo-arm、dev、yolo-dev；dev 仅增加 pytest。脚本使用 PATH 上的 Python 3.8 `python`。
+- 基础依赖仅 NumPy、PyYAML、Pillow，不安装或导入 torch、torchvision、Ultralytics、ONNX。OpenCV 延迟导入，缺失时给出安装提示；复用系统 cv2，pip-only opencv extra 为 opencv-python>=4.2,<4.12，YOLO 保留该约束。
+- setup.bash 模式为 base、yolo、yolo-arm、dev、yolo-dev；dev 仅增加 pytest。脚本使用 PATH 上的 Python 3.10 `python`。
 - Jetson yolo-arm 先解析两份本地 wheel，再卸载包，--no-deps 安装 torch/torchvision，后续依赖解析约束到精确本地文件。禁止远端 wheel 回退。psutil==6.1.1 用 --no-binary=psutil 源码编译，需要 C 编译器及 Python 开发头文件；远端 pip 安装须同时显式提供两份 wheel 及该参数，extra 不扫描目录或强制源码编译。
 - init 的车辆 ID 不区分大小写，省略则导出全部标定、选择 SA4；标定及 demo 模型引用为绝对路径。force 保留无关文件、其他标定和权重。打包仅收录模板，不包含权重、bag、采集输出或仓库工具。同步修改 __version__ 和 setup.cfg 才能变更版本。
 
@@ -68,7 +70,7 @@ PYTHONPATH=src /usr/bin/python3 -m data_collect_dag inspect --config demo/cfg.ya
 
 - run launch、inspect、clean 必须提供 --config；clean 另需 --keep-days。launch 创建进程并默认 init；run start NAME 控制已有进程，无实例时失败；裸 run 显示帮助返回 0。pause/resume/stop 位于 run，status/shutdown 位于根级。
 - 参数置于叶子命令后。--background 和隐藏 --instance-lock-fd 仅用于 launch 且互斥；--pipeline 仅用于 launch/inspect。四个 pipeline 控制及 shutdown 接受 --control-topic/--timeout，status 接受 --status-topic/--timeout，超时默认 5 秒。保持已有 topic 和 JSON 协议。
-- 完整 ROS 节点名对应一个本机实例，包括 IDLE；构造运行时前加锁。后台以 python -m data_collect_dag run launch 继承锁描述符，仅关闭描述符，不显式解锁共享文件描述或删除锁文件。
+- 每个 DDS 域和完整 ROS 节点名对应一个本机实例，包括 IDLE；构造运行时前加锁。后台以 python -m data_collect_dag run launch 继承锁描述符，仅关闭描述符，不显式解锁共享文件描述或删除锁文件。
 - start 必须先验证名称再停止活动会话。ROS 关闭通知进入标准库命令队列，启动阶段关闭后不得再启动 pipeline。
 - setup 失败与正常停止共用资源释放，但保持摘要语义不同。容量准入失败不创建会话目录；目录创建后 setup 失败尝试写 setup_failed 摘要，不写样本索引；正常停止尝试写两者，失败通过日志／状态报告。
 - recent_session_status 保留最近结束结果，启动不清空；RUNNING 与先前 STOPPED 可并存。发布命令成功仅表示异步提交，IDLE 不保证输出写入成功。
@@ -77,7 +79,7 @@ PYTHONPATH=src /usr/bin/python3 -m data_collect_dag inspect --config demo/cfg.ya
 ### Demo 与输出
 
 - demo 使用 SA4；init、fps、fps_undist、fps_undist_nomotion、compare_motion 不依赖推理。fps_with_yolo 需要 YOLO extra 及 demo/models/yolo26m.pt。
-- 五个保存 pipeline 先 speed_gate 再 FPS：绝对速度低于 0.01 m/s，或 500 ms 内无有效状态时跳过。init 预检查状态但停车仍同步。fps_undist_nomotion 保存原图及静态转换点云，预检查五相机、五雷达、/iccp_status（vcu_msgs/ICCPStatus）。
+- 五个保存 pipeline 先 speed_gate 再 FPS：绝对速度低于 0.01 m/s，或 500 ms 内无有效状态时跳过。init 预检查状态但停车仍同步。fps_undist_nomotion 保存原图及静态转换点云，预检查五相机、五雷达、/iccp_status（nav_msgs/msg/Odometry）。
 - saved 计数按样本，不按保存节点。共享 save_result 保留最后成功节点的元数据，compare_motion 的 saved_samples.json 不枚举全部数据集；summary.save_outputs 汇总成功保存节点的相机 JSON、PCD 路径。
 
 ### 工具

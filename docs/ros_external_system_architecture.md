@@ -1,6 +1,6 @@
-# ROS1 外部控制接口
+# ROS2 外部控制接口
 
-外部系统使用 `std_msgs/String` topic 发送 JSON 控制命令、订阅状态，结果通过文件系统交付。服务端实现位于 `ros_adapter.py`、`app.py`、`session.py` 和 `status.py`；CLI 客户端为 `ros_control_client.py`。
+外部系统使用 `std_msgs/msg/String` topic 发送 JSON 控制命令、订阅状态，结果通过文件系统交付。服务端实现位于 `ros_adapter.py`、`app.py`、`session.py` 和 `status.py`；CLI 客户端为 `ros_control_client.py`。
 
 ## 接口配置
 
@@ -12,7 +12,7 @@ ros:
     status_topic: /data_collect/status
 ```
 
-服务端只注册 YAML 明确配置的接口，省略字段则不注册；未知控制字段拒绝。上述为 demo 和 CLI 使用的默认 topic。`ros.control` 可配置 `start_service`、`stop_service`、`status_service`，类型均为 `std_srvs/Trigger`：start 启动程序启动时选择的 pipeline，stop 结束会话，status 的 message 返回状态 JSON。start/stop 分别返回 starting/stopping，仅表示入队。
+服务端只注册 YAML 明确配置的接口，省略字段则不注册；未知控制字段拒绝。上述为 demo 和 CLI 使用的默认 topic。`ros.control` 可配置 `start_service`、`stop_service`、`status_service`，类型均为 `std_srvs/srv/Trigger`：start 启动程序启动时选择的 pipeline，stop 结束会话，status 的 message 返回状态 JSON。start/stop 分别返回 starting/stopping，仅表示入队。
 
 ## 控制命令
 
@@ -41,30 +41,30 @@ data_collect_dag run start fps --control-topic /vehicle/control --timeout 5
 data_collect_dag status --status-topic /vehicle/status --timeout 5
 ```
 
-写命令接受 `--control-topic`，status 接受 `--status-topic`；`--timeout` 为正有限秒数，默认 5，分别用于 Master 检查及 topic 连接／消息等待。客户端检查 Master，发送前等待订阅者，查询等待状态消息及活动发布连接；无目标或超时返回 1，参数错误返回 2，成功返回 0。同步发布可能产生 Noetic 的 queue_size SyntaxWarning，须结合退出码与状态判断结果。
+写命令接受 `--control-topic`，使用 `reliable + volatile`。客户端在 `--timeout` 内等待订阅端匹配并确认可靠传输。查询接受 `--status-topic`，收到一条有效状态后退出。超时以秒计，默认 5；无目标或超时返回 1，参数错误返回 2，成功返回 0。
 
 成功退出表示已发布，执行是异步的，无请求 ID 或执行回执。直接使用 ROS 发布相同命令：
 
 ```bash
-rostopic pub -1 /data_collect/control std_msgs/String "data: '{\"command\":\"start\",\"pipeline\":\"fps\"}'"
+ros2 topic pub --once --qos-reliability reliable --qos-durability volatile /data_collect/control std_msgs/msg/String "data: '{\"command\":\"start\",\"pipeline\":\"fps\"}'"
 ```
 
 ## 生命周期与错误边界
 
-`run launch --config CFG [--pipeline NAME] [--background]` 创建进程，默认启动 init；run start 仅控制已有进程。参数放在叶子命令后。本机完整 ROS 节点名决定实例锁，前后台共用，IDLE 时也持有；不同名称可并存，应分配独立控制／状态 topic。
+`run launch --config CFG [--pipeline NAME] [--background]` 创建进程，默认启动 init；run start 仅控制已有进程。参数放在叶子命令后。本机 DDS 域和完整 ROS 节点名共同决定实例锁，前后台共用，IDLE 时也持有；不同名称可并存，应分配独立控制／状态 topic。
 
 | 阶段 | 检查及失败表现 |
 | --- | --- |
 | 静态检查 | inspect 校验整个配置，不检查在线 topic、消息包、标定／模型或 CUDA，不创建输出 |
-| 应用启动 | 获取锁、解析配置、加载并校验标定、连接 Master、解析全部配置消息类型；失败在终端或后台日志报告，进程返回非零 |
+| 应用启动 | 获取锁、解析配置、加载并校验标定、初始化 ROS2、解析全部配置消息类型；失败在终端或后台日志报告，进程返回非零 |
 | 会话 setup | 容量准入、创建目录、topic 预检查和节点初始化；失败通常保持进程运行，报告 IDLE/FAILED |
 | 会话运行／停止 | 在途任务收尾，写索引和摘要；清理或写入失败记 FAILED，并通过日志及 last_error 报告 |
 
-消息类优先使用已安装包，无法解析时尝试从 ROS 包的 .msg 动态生成。所有配置 topic 均需可解析，即使当前 pipeline 不使用；启动 Master 探测约 5 秒。pipeline 的 topics/time_delay_ms 必须同时配置或同时省略：检查窗口内各 topic 至少新收到一条消息，计数发生在转换之前，不验证速度、时间戳或同步。
+配置中的所有消息类型均须具有可加载的 ROS2 类型支持。pipeline 的 `topics` 和 `time_delay_ms` 同时配置或同时省略。预检查仅统计窗口内新收到的原始消息；对使用 `transient_local` 的配置，临时使用 `volatile` 订阅来确认新发布。类型、发现和 QoS 问题在超时时结合端点信息报告。
 
 容量准入失败不创建会话目录；目录创建失败不写摘要。目录创建后的 setup 失败尝试写 setup_failed 摘要，不写 saved_samples.json。启动预检查可被 shutdown、SIGINT/SIGTERM 或外部 ROS 关闭取消，检查取消标记间隔至多 100 ms；正常取消写 STOPPED 摘要及退出原因，不写样本索引。取消不强行中断节点初始化或磁盘写入。
 
-shutdown、信号和外部 ROS 关闭均进入同一控制队列。正常收尾 end_reason 分别为 external_shutdown、signal_<编号>、ros_shutdown。rosnode kill 或其他主机注册同名节点也触发退出；启动期间 ROS 已关闭则不启动初始 pipeline。进程退出释放本机锁并停止发布状态；该机制不检测 Master 丢失或自动重连。stop_timeout_sec 只限制部分线程等待，不是整体退出时限。
+shutdown、信号、Context 关闭或 Executor 失败均进入应用控制队列。正常收尾的 `end_reason` 分别为 `external_shutdown`、`signal_<编号>` 和 `ros_shutdown`。会话收尾后停止发布状态并释放本机锁。
 
 ### 连续采集状态
 
@@ -76,10 +76,10 @@ RUNNING 不保证样本持续增长，应同时检查 samples_saved、原因计�
 
 ## 状态消息
 
-`status_topic` 每约 **0.5 秒** 发布一次，`latch=True`；可通过以下命令订阅：
+`status_topic` 启动时即发布，之后每约 **0.5 秒** 更新。使用 `reliable + transient_local`，保留最新一条。
 
 ```bash
-rostopic echo /data_collect/status
+ros2 topic echo --qos-reliability reliable --qos-durability transient_local /data_collect/status
 ```
 
 完整状态 JSON 示例：
@@ -128,7 +128,7 @@ rostopic echo /data_collect/status
 
 `samples_saved` 按样本计数：一个样本即使由多个保存节点输出，也只增加一次；保存已成功而后续节点失败时，保存计数与失败计数可以同时增加。`compare_motion` 的两个数据集不分别计为两个样本。样本索引和多数据集路径的关系见 [数据与文件](architecture.md#4-数据与文件)。
 
-`RUNNING`、`PAUSED` 是活动状态；`STOPPED`、`COMPLETED`、`FAILED` 属于最近 session 的最终结果。状态切换至 `IDLE` 后，当前 session 的三个字段被清空，计数仍保留到下一次成功启动。成功启动重置计数和 `last_error`，但 `recent_session_status` 保留最近结束结果；不能据此字段单独判断当前是否运行。`start_time` 为 session 构造时的本机时间。状态 topic 会向新订阅者发送最近一条 latched 消息；不能单凭发布命令成功或一条缓存状态判断命令已执行，应等待活动状态/session id 变化并检查 `last_error`。
+`RUNNING`、`PAUSED` 是活动状态；`STOPPED`、`COMPLETED`、`FAILED` 属于最近 session 的最终结果。状态切换至 `IDLE` 后，当前 session 的三个字段被清空，计数仍保留到下一次成功启动。成功启动重置计数和 `last_error`，但 `recent_session_status` 保留最近结束结果；不能据此字段单独判断当前是否运行。`start_time` 为 session 构造时的本机时间。状态 topic 会向新订阅者发送保留的最近一条状态；不能单凭发布命令成功或一条缓存状态判断命令已执行，应等待活动状态/session id 变化并检查 `last_error`。
 
 容量字段使用十进制 GB；`disk_free_gb` 和 `output_size_gb` 保留两位小数，配置门槛保留配置数值。`output_size_gb` 使用缓存，状态查询不扫描输出目录。容量检查规则见 [YAML 配置](architecture.md#2-yaml-配置)。
 

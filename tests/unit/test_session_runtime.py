@@ -40,8 +40,8 @@ def _make_session(
     time_delay_ms: Optional[int] = None,
 ):
     topics = {
-        "front_wide_camera": TopicConfig("front_wide_camera", "/front", "sensor_msgs/Image", "image", "front_wide_camera"),
-        "top_lidar": TopicConfig("top_lidar", "/lidar", "sensor_msgs/PointCloud2", "pointcloud", "top_lidar"),
+        "front_wide_camera": TopicConfig("front_wide_camera", "/front", "sensor_msgs/msg/Image", "image", "front_wide_camera"),
+        "top_lidar": TopicConfig("top_lidar", "/lidar", "sensor_msgs/msg/PointCloud2", "pointcloud", "top_lidar"),
     }
     app_config = AppConfig(
         config_path=tmp_path / "config.yaml",

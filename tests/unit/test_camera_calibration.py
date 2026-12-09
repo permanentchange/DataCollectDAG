@@ -65,7 +65,7 @@ def test_all_committed_demo_calibrations_use_new_model():
     directory = Path("demo/calibration")
     assert not list(directory.glob("*.json"))
     paths = list(directory.glob("*/cali.json"))
-    assert len(paths) == 13
+    assert {"sa4", "sa9"} <= {path.parent.name for path in paths}
     assert (directory / "sa4/cali.json") in paths
     for path in paths:
         assert not path.is_symlink()

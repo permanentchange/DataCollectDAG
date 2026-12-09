@@ -8,7 +8,7 @@ COMMANDS = {
     "dataset": {name: ("dataset", name) for name in ("check", "select", "merge", "split", "archive")},
     "yolo": {"filter": ("yolo", "main"), "frames": ("frames", "main")},
     "calibration": {"convert": ("calibration", "main")},
-    "ros": {"sync": ("ros", "sync"), "record": ("ros", "record"), "camera-reset": ("ros", "camera_reset")},
+    "ros": {"sync": ("ros", "sync"), "record": ("ros", "record")},
     "monitor": {"jetson": ("monitor", "main"), "report": ("monitor", "report")},
 }
 

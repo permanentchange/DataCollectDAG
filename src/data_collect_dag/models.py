@@ -165,6 +165,13 @@ class NodeOutcome:
     metadata: Dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class TopicQoS:
+    depth: int = 50
+    reliability: str = "best_effort"
+    durability: str = "volatile"
+
+
 @dataclass
 class TopicConfig:
     topic_key: str
@@ -172,8 +179,9 @@ class TopicConfig:
     msg_type: str
     role: str
     sensor_name: str
-    subscriber_queue_size: int = 50
-    subscriber_buff_size_bytes: int = 16 * 1024 * 1024
+    qos: TopicQoS = field(default_factory=TopicQoS)
+    speed_field: Optional[str] = None
+    speed_unit: Optional[str] = None
 
 
 @dataclass

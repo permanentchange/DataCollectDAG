@@ -31,10 +31,15 @@ def test_dag_logs_traceback_when_node_raises(caplog):
     )
     nodes = {"start": _OkNode(start_config, None), "failing": _FailingNode(failing_config, None)}
 
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
-        dag = DagExecutor(pipeline, nodes, executor)
-        with caplog.at_level(logging.ERROR, logger="data_collect_dag.dag"):
-            result = dag.run_sample(SampleContext(sample_id="sample-1"))
+    logger = logging.getLogger("data_collect_dag.dag")
+    logger.addHandler(caplog.handler)
+    try:
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor:
+            dag = DagExecutor(pipeline, nodes, executor)
+            with caplog.at_level(logging.ERROR, logger=logger.name):
+                result = dag.run_sample(SampleContext(sample_id="sample-1"))
+    finally:
+        logger.removeHandler(caplog.handler)
 
     assert result.status == NodeResult.FAIL_SAMPLE
     assert result.reason == "failing: deliberate node failure"

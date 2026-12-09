@@ -2,29 +2,17 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import queue
-import sys
 import threading
 import time
-from http.client import HTTPConnection
 from typing import Any, Callable, Dict, List, Optional, Sequence
-from xmlrpc.client import ServerProxy, Transport
 
 from data_collect_dag.instance_guard import resolve_node_name
 from data_collect_dag.models import FrameLike, StatusSnapshot, TopicConfig
-from data_collect_dag.ros_messages import (
-    frame_from_ros_message,
-    import_rospy,
-    resolve_message_class,
-    import_std_msgs_string,
-    import_std_srvs_trigger,
-)
+from data_collect_dag.ros_env import control_qos, create_context, import_ros_module, qos_profile, resolve_domain_id, status_qos
+from data_collect_dag.ros_messages import frame_from_ros_message, resolve_message_class
 
 
-ROS_MASTER_WAIT_TIMEOUT_SEC = 5.0
-ROS_MASTER_PROBE_TIMEOUT_SEC = 0.5
-ROS_MASTER_RETRY_INTERVAL_SEC = 0.2
 RUNTIME_SUMMARY_INTERVAL_SEC = 1.0
 TOPIC_PRECHECK_CANCEL_INTERVAL_SEC = 0.1
 
@@ -33,15 +21,6 @@ class TopicPrecheckCancelled(RuntimeError):
     def __init__(self, reason: str) -> None:
         super().__init__(f"topic precheck cancelled: {reason}")
         self.reason = reason
-
-
-class _TimeoutTransport(Transport):
-    def __init__(self, timeout_sec: float) -> None:
-        super().__init__()
-        self._timeout_sec = timeout_sec
-
-    def make_connection(self, host: str) -> HTTPConnection:
-        return HTTPConnection(host, timeout=self._timeout_sec)
 
 
 class RosAdapter:
@@ -58,21 +37,18 @@ class RosAdapter:
         self._shutdown_callback: Optional[Callable[[], None]] = None
         self._ros_shutdown_callback: Optional[Callable[[], None]] = None
         self._ros_shutdown = threading.Event()
-        self._shutdown_hook_registered = False
-        self._status_thread: Optional[threading.Thread] = None
-        self._status_stop = threading.Event()
-        self._subscribers = []
-        self._media_subscribers = {}
-        self._message_classes = {}
+        self._media_subscribers: Dict[str, Any] = {}
+        self._message_classes: Dict[str, Any] = {}
         self._subscription_lock = threading.RLock()
         self._subscription_stop = threading.Event()
-        self._callback_generations = {}
-        self._reconnect_queue = queue.Queue(maxsize=1)
-        self._reconnect_thread = None
+        self._callback_generations: Dict[str, int] = {}
         self._reconnect_busy = False
-        self._publishers = {}
-        self._services = []
-        self._rospy = None
+        self._context = None
+        self._node = None
+        self._executor = None
+        self._executor_thread: Optional[threading.Thread] = None
+        self._executor_actions: "queue.SimpleQueue[Callable[[], None]]" = queue.SimpleQueue()
+        self._status_publisher = None
         self._last_runtime_summary_log_monotonic: Optional[float] = None
         self._topic_message_condition = threading.Condition()
         self._topic_message_counts: Dict[str, int] = {topic_key: 0 for topic_key in topics}
@@ -113,162 +89,167 @@ class RosAdapter:
 
     def wait_for_topic_messages(self, topic_keys: Sequence[str], timeout_ms: int) -> List[str]:
         deadline = time.monotonic() + timeout_ms / 1000.0
+        retained = {key for key in topic_keys if self._topics[key].qos.durability == "transient_local"}
+        fresh = set()
+        probes = []
+        probe_errors = []
+
+        def mark_fresh(key: str, _message: Any) -> None:
+            if self._media_subscribers[key].get_publisher_count() == 0:
+                return
+            with self._topic_message_condition:
+                fresh.add(key)
+                self._topic_message_condition.notify_all()
+
+        def start_probes() -> None:
+            try:
+                for key in retained:
+                    topic = self._topics[key]
+                    probes.append(self._node.create_subscription(
+                        self._message_classes[key], topic.topic,
+                        lambda message, key=key: mark_fresh(key, message),
+                        qos_profile(topic.qos.depth, topic.qos.reliability, "volatile"),
+                    ))
+            except Exception as exc:
+                with self._topic_message_condition:
+                    probe_errors.append(exc)
+                    self._topic_message_condition.notify_all()
+
+        def stop_probes() -> None:
+            for probe in probes:
+                self._node.destroy_subscription(probe)
+
         with self._topic_message_condition:
-            initial_counts = {topic_key: self._topic_message_counts.get(topic_key, 0) for topic_key in topic_keys}
-            while True:
-                if self._topic_wait_cancel_reason is not None or self.is_shutdown():
-                    raise TopicPrecheckCancelled(self._topic_wait_cancel_reason or "ros_shutdown")
-                missing = [
-                    topic_key
-                    for topic_key in topic_keys
-                    if self._topic_message_counts.get(topic_key, 0) <= initial_counts[topic_key]
-                ]
-                if not missing:
-                    return []
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    return missing
-                self._topic_message_condition.wait(timeout=min(remaining, TOPIC_PRECHECK_CANCEL_INTERVAL_SEC))
+            initial_counts = {key: self._topic_message_counts[key] for key in topic_keys}
+        if retained:
+            self._enqueue_executor_action(start_probes)
+        try:
+            with self._topic_message_condition:
+                while True:
+                    if self._topic_wait_cancel_reason is not None or self.is_shutdown():
+                        raise TopicPrecheckCancelled(self._topic_wait_cancel_reason or "ros_shutdown")
+                    if probe_errors:
+                        raise RuntimeError(f"could not create volatile precheck subscription: {probe_errors[0]}")
+                    missing = [
+                        key for key in topic_keys if
+                        (key not in fresh if key in retained else self._topic_message_counts[key] <= initial_counts[key])
+                    ]
+                    if not missing:
+                        return []
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    self._topic_message_condition.wait(timeout=min(remaining, TOPIC_PRECHECK_CANCEL_INTERVAL_SEC))
+            return [f"{key} ({self._precheck_diagnosis(key)})" for key in missing]
+        finally:
+            if retained:
+                self._enqueue_executor_action(stop_probes)
+
+    def _precheck_diagnosis(self, key: str) -> str:
+        from rclpy.qos import QoSCompatibility, qos_check_compatible
+
+        topic = self._topics[key]
+        endpoints = self._node.get_publishers_info_by_topic(self._node.resolve_topic_name(topic.topic))
+        if not endpoints:
+            return "no publisher discovered"
+        matching = [ep for ep in endpoints if ep.topic_type == topic.msg_type]
+        if not matching:
+            offered = ", ".join(sorted({ep.topic_type for ep in endpoints}))
+            return f"message type mismatch: expected {topic.msg_type}, discovered {offered}"
+        requested = qos_profile(topic.qos.depth, topic.qos.reliability, topic.qos.durability)
+        results = [qos_check_compatible(ep.qos_profile, requested) for ep in matching]
+        if all(level == QoSCompatibility.ERROR for level, _ in results):
+            return "incompatible QoS: " + ", ".join(sorted({reason for _, reason in results}))
+        return "no new message"
 
     def start(self) -> None:
-        rospy = sys.modules.get("rospy")
-        if rospy is None:
-            self._wait_for_ros_master()
-            rospy = import_rospy()
-        self._rospy = rospy
-        self._status_stop.clear()
-        self._subscription_stop.clear()
-        if not self._shutdown_hook_registered:
-            # Register before init_node: ROS can close while it is registering.
-            rospy.on_shutdown(self._on_ros_shutdown)
-            self._shutdown_hook_registered = True
-        if self.is_shutdown():
-            self._on_ros_shutdown()
-            return
-        if not rospy.core.is_initialized():
-            self._wait_for_ros_master()
-            node_name = resolve_node_name(self._ros_node_name)
-            # rospy requires a base name here; __name supplies the full name
-            # used by the instance lock, including an explicit YAML namespace.
-            rospy.init_node(node_name.rsplit("/", 1)[-1], argv=[sys.argv[0], "__name:=" + node_name],
-                            anonymous=False, disable_signals=True)
-        if self.is_shutdown():
-            return
-        self._logger.info("starting ROS adapter node=%s subscribed_topics=%s", self._ros_node_name, sorted(self._topics))
-        resolved_message_classes = self._resolve_topic_message_classes()
-        self._message_classes = resolved_message_classes
-        self._subscribers = []
-        for topic_key, topic_config in self._topics.items():
-            subscriber = self._subscribe_media(topic_key)
-            self._media_subscribers[topic_key] = subscriber
-            self._subscribers.append(subscriber)
-        StringMsg = import_std_msgs_string()
+        rclpy = import_ros_module("rclpy")
+        from rclpy.clock import Clock, ClockType
+        from rclpy.executors import SingleThreadedExecutor
+        from std_msgs.msg import String
+        from std_srvs.srv import Trigger
+
+        self._context = create_context(resolve_domain_id())
+        namespace, name = resolve_node_name(self._ros_node_name).rsplit("/", 1)
+        self._node = rclpy.create_node(
+            name, namespace=namespace or "/", context=self._context, use_global_arguments=False,
+        )
+        self._context.on_shutdown(self._on_ros_shutdown)
+        self._executor = SingleThreadedExecutor(context=self._context)
+        self._executor.add_node(self._node)
+        self._message_classes = self._resolve_topic_message_classes()
+        for key in self._topics:
+            self._media_subscribers[key] = self._subscribe_media(key)
         if self._control.control_topic:
-            self._subscribers.append(rospy.Subscriber(self._control.control_topic, StringMsg, self._on_control_topic, queue_size=10))
+            self._node.create_subscription(String, self._control.control_topic, self._on_control_topic, control_qos())
         if self._control.status_topic:
-            self._publishers["status_topic"] = rospy.Publisher(self._control.status_topic, StringMsg, queue_size=10, latch=True)
-            self._status_thread = threading.Thread(target=self._status_loop, name="ros-status-publisher", daemon=True)
-            self._status_thread.start()
-        if self._control.status_service:
-            Trigger, TriggerResponse = import_std_srvs_trigger()
-            self._services.append(rospy.Service(self._control.status_service, Trigger, self._handle_status_service))
-        if self._control.stop_service:
-            Trigger, TriggerResponse = import_std_srvs_trigger()
-            self._services.append(rospy.Service(self._control.stop_service, Trigger, self._handle_stop_service))
-        if self._control.start_service:
-            Trigger, TriggerResponse = import_std_srvs_trigger()
-            self._services.append(rospy.Service(self._control.start_service, Trigger, self._handle_start_service))
+            self._status_publisher = self._node.create_publisher(String, self._control.status_topic, status_qos())
+            self._publish_status_message()
+            self._node.create_timer(0.5, self._publish_status_message, clock=Clock(clock_type=ClockType.STEADY_TIME))
+        for name, callback in (
+            (self._control.status_service, self._handle_status_service),
+            (self._control.stop_service, self._handle_stop_service),
+            (self._control.start_service, self._handle_start_service),
+        ):
+            if name:
+                self._node.create_service(Trigger, name, callback)
+        self._executor_thread = threading.Thread(target=self._spin, name="ros-executor", daemon=True)
+        self._executor_thread.start()
+
+    def _enqueue_executor_action(self, action: Callable[[], None]) -> None:
+        self._executor_actions.put(action)
+        self._executor.wake()
+
+    def _spin(self) -> None:
+        try:
+            while not self._subscription_stop.is_set() and self._context.ok():
+                while not self._subscription_stop.is_set():
+                    try:
+                        action = self._executor_actions.get_nowait()
+                    except queue.Empty:
+                        break
+                    action()
+                if not self._subscription_stop.is_set():
+                    self._executor.spin_once(timeout_sec=0.1)
+        except Exception:
+            if not self._subscription_stop.is_set() and self._context.ok():
+                self._logger.exception("ROS executor failed")
+                self._on_ros_shutdown()
 
     def is_shutdown(self) -> bool:
-        return self._ros_shutdown.is_set() or (self._rospy is not None and self._rospy.is_shutdown())
+        return self._ros_shutdown.is_set() or (self._context is not None and not self._context.ok())
 
     def _on_ros_shutdown(self) -> None:
-        self._ros_shutdown.set()
-        self._status_stop.set()
-        # ROS invokes this hook before tearing down transports. Keep it short;
-        # the app's control thread owns session cleanup and thread joins.
-        if self._ros_shutdown_callback is not None:
-            self._ros_shutdown_callback()
+        if not self._ros_shutdown.is_set() and not self._subscription_stop.is_set():
+            self._ros_shutdown.set()
+            if self._ros_shutdown_callback is not None:
+                self._ros_shutdown_callback()
 
     def stop(self) -> None:
-        self._logger.info("stopping ROS adapter")
-        self._status_stop.set()
         self._subscription_stop.set()
-        with self._subscription_lock:
-            for key in self._topics:
-                self._callback_generations[key] = self._callback_generations.get(key, 0) + 1
-            subscribers, self._subscribers = self._subscribers, []
-            self._media_subscribers.clear()
-        if self._status_thread is not None:
-            self._status_thread.join(timeout=1.0)
-            self._status_thread = None
-        for subscriber in subscribers:
-            try:
-                subscriber.unregister()
-            except Exception:
-                pass
-        if self._reconnect_thread is not None:
-            self._reconnect_thread.join(timeout=1.0)
-            if self._reconnect_thread.is_alive():
-                self._logger.warning("ROS subscription manager still exiting; late subscriptions will be discarded")
-        while True:
-            try:
-                self._reconnect_queue.get_nowait()
-            except queue.Empty:
-                break
-        for service in self._services:
-            try:
-                service.shutdown()
-            except Exception:
-                pass
-        self._services = []
-        for publisher in self._publishers.values():
-            try:
-                publisher.unregister()
-            except Exception:
-                pass
-        self._publishers = {}
+        if self._executor_thread is not None and self._executor_thread.ident is not None:
+            self._executor.wake()
+            self._executor_thread.join(timeout=5.0)
+            if self._executor_thread.is_alive():
+                raise RuntimeError("ROS executor did not stop within 5 seconds")
+            self._executor_thread = None
+        if self._executor is not None:
+            self._executor.shutdown(timeout_sec=1.0)
+            self._executor = None
+        try:
+            if self._node is not None:
+                self._node.destroy_node()
+                self._node = None
+        finally:
+            if self._context is not None:
+                self._context.try_shutdown()
+                self._context = None
 
     def publish_status(self) -> str:
         snapshot = self._get_status_snapshot()
         if snapshot is None:
             return "{}"
         return json.dumps(snapshot.to_dict(), ensure_ascii=False)
-
-    def _wait_for_ros_master(self) -> None:
-        master_uri = os.environ.get("ROS_MASTER_URI") or "http://localhost:11311"
-        deadline = time.monotonic() + ROS_MASTER_WAIT_TIMEOUT_SEC
-        last_error: Optional[Exception] = None
-        self._logger.info(
-            "waiting for ROS master ROS_MASTER_URI=%s timeout_sec=%s",
-            master_uri,
-            ROS_MASTER_WAIT_TIMEOUT_SEC,
-        )
-        while True:
-            remaining = deadline - time.monotonic()
-            probe_timeout_sec = max(0.001, min(ROS_MASTER_PROBE_TIMEOUT_SEC, remaining))
-            try:
-                self._probe_ros_master(master_uri, probe_timeout_sec)
-                self._logger.info("ROS master is available ROS_MASTER_URI=%s", master_uri)
-                return
-            except Exception as exc:
-                last_error = exc
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                break
-            time.sleep(min(ROS_MASTER_RETRY_INTERVAL_SEC, remaining))
-        raise RuntimeError(
-            "unable to contact ROS master within "
-            f"{ROS_MASTER_WAIT_TIMEOUT_SEC:g} seconds (ROS_MASTER_URI={master_uri}); "
-            "start it with 'roscore' and retry. "
-            f"Last error: {last_error}"
-        )
-
-    def _probe_ros_master(self, master_uri: str, timeout_sec: float) -> None:
-        proxy = ServerProxy(master_uri, transport=_TimeoutTransport(timeout_sec), allow_none=True)
-        code, message, _pid = proxy.getPid(self._ros_node_name)
-        if code != 1:
-            raise RuntimeError(f"master getPid failed: {message}")
 
     def _get_status_snapshot(self) -> Optional[StatusSnapshot]:
         if self._status_callback is None:
@@ -310,8 +291,7 @@ class RosAdapter:
                 "failed to resolve ROS message types before starting subscriptions:\n"
                 + "\n".join(failures)
                 + "\nEnsure required ROS packages are installed/built and source your workspace before running, for example:\n"
-                + "  source /path/to/catkin_ws/devel/setup.bash\n"
-                + "  source /path/to/catkin_ws/install/setup.bash"
+                + "  source /path/to/ros2_ws/install/setup.bash\n"
             )
         return resolved
 
@@ -324,79 +304,59 @@ class RosAdapter:
     def _subscribe_media(self, key: str) -> Any:
         topic = self._topics[key]
         generation = self._callback_generations.get(key, 0)
-        return self._rospy.Subscriber(topic.topic, self._message_classes[key],
-            self._make_topic_callback(key, topic, generation),
-            queue_size=topic.subscriber_queue_size, buff_size=topic.subscriber_buff_size_bytes)
+        qos = topic.qos
+        return self._node.create_subscription(
+            self._message_classes[key], topic.topic, self._make_topic_callback(key, topic, generation),
+            qos_profile(qos.depth, qos.reliability, qos.durability),
+        )
 
     def request_input_recovery(self, session: Any, request_id: str, topic_keys: Sequence[str]) -> bool:
-        """Queue one bounded asynchronous operation; never wait for ROS from control/ingress."""
+        """Queue one asynchronous recovery on the executor thread."""
         with self._subscription_lock:
             if self._subscription_stop.is_set() or self._reconnect_busy or self._session is not session:
                 return False
             topics = {self._topics[key].topic for key in topic_keys}
             keys = [key for key, config in self._topics.items() if config.topic in topics]
             self._reconnect_busy = True
-            try:
-                if self._reconnect_thread is None or not self._reconnect_thread.is_alive():
-                    self._reconnect_thread = threading.Thread(target=self._manage_subscriptions,
-                        name="ros-subscription-manager", daemon=True)
-                    self._reconnect_thread.start()
-                self._reconnect_queue.put_nowait((session, request_id, keys))
-            except Exception:
-                self._reconnect_busy = False
-                raise
+        self._enqueue_executor_action(lambda: self._recover_inputs(session, request_id, keys))
         return True
 
-    def _manage_subscriptions(self) -> None:
-        while not self._subscription_stop.is_set():
-            try:
-                session, request_id, keys = self._reconnect_queue.get(timeout=0.1)
-            except queue.Empty:
-                continue
-            error = None
-            try:
-                recorder = session._raw_recorder
-                if (self._session is session and not session._paused and not session._completion_requested
-                        and recorder.input_recovery_ready(request_id)):
-                    self._restart_inputs(session, request_id, keys)
-            except Exception as exc:
-                error = str(exc)
-                self._logger.warning("input subscription recovery failed: %s", exc)
-            finally:
-                with self._subscription_lock:
-                    self._reconnect_busy = False
-                session._raw_recorder.inputs_recovered(request_id, error)
-
-    def _restart_inputs(self, session: Any, request_id: str, keys: Sequence[str]) -> None:
-        with self._subscription_lock:
-            if self._subscription_stop.is_set():
-                return
-            old = []
-            for key in keys:
-                self._callback_generations[key] = self._callback_generations.get(key, 0) + 1
-                subscriber = self._media_subscribers.get(key)
-                if subscriber is not None:
-                    old.append((key, subscriber))
-        # rospy can wait for transports/registration; hold no recorder/session lock here.
-        for _, subscriber in old:
-            subscriber.unregister()
-        with self._subscription_lock:
-            for key, subscriber in old:
-                if self._media_subscribers.get(key) is subscriber:
-                    self._media_subscribers.pop(key)
-                    self._subscribers.remove(subscriber)
-        session._raw_recorder.inputs_reconnecting(request_id, list(keys))
-        for key in keys:
-            if self._subscription_stop.is_set():
-                return
-            subscriber = self._subscribe_media(key)
+    def _recover_inputs(self, session: Any, request_id: str, keys: Sequence[str]) -> None:
+        recorder = session._raw_recorder
+        errors = []
+        try:
+            if (self._session is session and not session._paused and not session._completion_requested
+                    and recorder.input_recovery_ready(request_id)):
+                recorder.inputs_reconnecting(request_id, list(keys))
+                for key in keys:
+                    if self._subscription_stop.is_set() or self._session is not session:
+                        break
+                    try:
+                        self._restart_input(key)
+                    except Exception as exc:
+                        errors.append(f"{key}: {exc}")
+        except Exception as exc:
+            errors.append(str(exc))
+        finally:
             with self._subscription_lock:
-                keep = not self._subscription_stop.is_set()
-                if keep:
-                    self._media_subscribers[key] = subscriber
-                    self._subscribers.append(subscriber)
-            if not keep:
-                subscriber.unregister()
+                self._reconnect_busy = False
+            error = ", ".join(errors) or None
+            if error:
+                self._logger.warning("input subscription recovery failed: %s", error)
+            recorder.inputs_recovered(request_id, error)
+
+    def _restart_input(self, key: str) -> None:
+        generation = self._callback_generations.get(key, 0)
+        self._callback_generations[key] = generation + 1
+        try:
+            replacement = self._subscribe_media(key)
+        except Exception:
+            self._callback_generations[key] = generation
+            raise
+        old = self._media_subscribers.get(key)
+        self._media_subscribers[key] = replacement
+        if old is not None:
+            self._node.destroy_subscription(old)
 
     def _make_topic_callback(self, topic_key: str, topic_config: TopicConfig, generation: Optional[int] = None):
         if generation is None:
@@ -412,7 +372,10 @@ class RosAdapter:
             if session is None:
                 return
             try:
-                frame = frame_from_ros_message(topic_key, topic_config.topic, topic_config.role, topic_config.sensor_name, msg)
+                frame = frame_from_ros_message(
+                    topic_key, topic_config.topic, topic_config.role, topic_config.sensor_name, msg,
+                    topic_config.speed_field, topic_config.speed_unit,
+                )
                 # Serialize the final check/admission with generation changes.
                 # No ROS transport operation runs while holding this lock.
                 with self._subscription_lock:
@@ -430,24 +393,14 @@ class RosAdapter:
 
         return callback
 
-    def _status_loop(self) -> None:
-        if "status_topic" not in self._publishers:
-            return
-        StringMsg = import_std_msgs_string()
-        publisher = self._publishers["status_topic"]
-        while not self._status_stop.is_set() and not self.is_shutdown():
-            msg = StringMsg()
-            snapshot = self._get_status_snapshot()
-            msg.data = "{}" if snapshot is None else json.dumps(snapshot.to_dict(), ensure_ascii=False)
-            try:
-                publisher.publish(msg)
-            except Exception:
-                if not self._status_stop.is_set() and not self.is_shutdown():
-                    self._logger.exception("failed to publish ROS status")
-                return
-            if snapshot is not None:
-                self._maybe_log_runtime_summary(snapshot)
-            self._status_stop.wait(0.5)
+    def _publish_status_message(self) -> None:
+        from std_msgs.msg import String
+
+        snapshot = self._get_status_snapshot()
+        payload = {} if snapshot is None else snapshot.to_dict()
+        self._status_publisher.publish(String(data=json.dumps(payload, ensure_ascii=False)))
+        if snapshot is not None:
+            self._maybe_log_runtime_summary(snapshot)
 
     def _on_control_topic(self, msg: Any) -> None:
         payload = getattr(msg, "data", "")
@@ -488,18 +441,21 @@ class RosAdapter:
             if self._shutdown_callback is not None:
                 self._shutdown_callback()
 
-    def _handle_status_service(self, _request: Any):
-        _Trigger, TriggerResponse = import_std_srvs_trigger()
-        return TriggerResponse(success=True, message=self.publish_status())
+    def _handle_status_service(self, _request: Any, response: Any) -> Any:
+        response.success = True
+        response.message = self.publish_status()
+        return response
 
-    def _handle_stop_service(self, _request: Any):
-        _Trigger, TriggerResponse = import_std_srvs_trigger()
+    def _handle_stop_service(self, _request: Any, response: Any) -> Any:
         if self._stop_callback is not None:
             self._stop_callback()
-        return TriggerResponse(success=True, message="stopping")
+        response.success = True
+        response.message = "stopping"
+        return response
 
-    def _handle_start_service(self, _request: Any):
-        _Trigger, TriggerResponse = import_std_srvs_trigger()
+    def _handle_start_service(self, _request: Any, response: Any) -> Any:
         if self._start_callback is not None:
             self._start_callback("")
-        return TriggerResponse(success=True, message="starting")
+        response.success = True
+        response.message = "starting"
+        return response

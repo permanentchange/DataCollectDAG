@@ -13,8 +13,8 @@ import pytest
 
 
 ROOT = Path(__file__).resolve().parents[2]
-TORCH = "torch-2.1.0a0+41361538.nv23.06-cp38-cp38-linux_aarch64.whl"
-TORCHVISION = "torchvision-0.16.2+c6f3977-cp38-cp38-linux_aarch64.whl"
+TORCH = "torch-2.1.0a0+41361538.nv23.06-py3-none-any.whl"
+TORCHVISION = "torchvision-0.16.2+c6f3977-py3-none-any.whl"
 
 
 def _prepare_installer(tmp_path, monkeypatch):
@@ -154,9 +154,9 @@ def test_arm_installs_local_wheels_before_yolo_with_file_constraints(tmp_path, m
 
 def test_arm_requires_explicit_selection_if_multiple_nondefault_wheels(tmp_path, monkeypatch):
     wheels, log = _prepare_installer(tmp_path, monkeypatch)
-    torch_1 = wheels / "torch-1.0-cp38-cp38-linux_aarch64.whl"
-    torch_2 = wheels / "torch-2.0-cp38-cp38-linux_aarch64.whl"
-    vision = wheels / "torchvision-0.1-cp38-cp38-linux_aarch64.whl"
+    torch_1 = wheels / "torch-1.0-py3-none-any.whl"
+    torch_2 = wheels / "torch-2.0-py3-none-any.whl"
+    vision = wheels / "torchvision-0.1-py3-none-any.whl"
     for item in (torch_1, torch_2, vision):
         item.write_bytes(b"placeholder")
     result = _run(tmp_path, "yolo-arm")
@@ -248,3 +248,11 @@ def test_real_pip_uses_psutil_source_and_selected_torch_wheels(tmp_path, monkeyp
         assert sources["torch"] == torch.as_uri()
         assert sources["torchvision"] == vision.as_uri()
         assert sources["psutil"] == psutil.as_uri()
+
+def test_incompatible_wheel_is_rejected_before_uninstall(tmp_path, monkeypatch):
+    wheels, log = _prepare_installer(tmp_path, monkeypatch)
+    (wheels / "torch-1.0-cp38-cp38-linux_aarch64.whl").touch()
+    (wheels / TORCHVISION).touch()
+    result = _run(tmp_path, "yolo-arm")
+    assert result.returncode != 0 and "Incompatible torch wheel" in result.stderr
+    assert not _calls(log)

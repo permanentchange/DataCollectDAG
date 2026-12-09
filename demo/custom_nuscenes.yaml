@@ -15,83 +15,90 @@ ros:
   topics:
     front_ext_camera:
       topic: /miivii_gmsl_camera_node/miivii_gmsl/image2
-      msg_type: sensor_msgs/Image
+      msg_type: sensor_msgs/msg/Image
       role: image
       sensor_name: CAM_FRONT_WIDE
-      subscriber_queue_size: 1
-      subscriber_buff_size_bytes: 67108864
+      qos:
+        depth: 1
+        reliability: reliable
     front_camera:
       topic: /miivii_gmsl_camera_node/miivii_gmsl/image7
-      msg_type: sensor_msgs/Image
+      msg_type: sensor_msgs/msg/Image
       role: image
       sensor_name: CAM_FRONT_FISHEYE
-      subscriber_queue_size: 1
-      subscriber_buff_size_bytes: 67108864
+      qos:
+        depth: 1
+        reliability: reliable
     rear_camera:
       topic: /miivii_gmsl_camera_node/miivii_gmsl/image6
-      msg_type: sensor_msgs/Image
+      msg_type: sensor_msgs/msg/Image
       role: image
       sensor_name: CAM_REAR_FISHEYE
-      subscriber_queue_size: 1
-      subscriber_buff_size_bytes: 67108864
+      qos:
+        depth: 1
+        reliability: reliable
     left_camera:
       topic: /miivii_gmsl_camera_node/miivii_gmsl/image5
-      msg_type: sensor_msgs/Image
+      msg_type: sensor_msgs/msg/Image
       role: image
       sensor_name: CAM_LEFT_FISHEYE
-      subscriber_queue_size: 1
-      subscriber_buff_size_bytes: 67108864
+      qos:
+        depth: 1
+        reliability: reliable
     right_camera:
       topic: /miivii_gmsl_camera_node/miivii_gmsl/image4
-      msg_type: sensor_msgs/Image
+      msg_type: sensor_msgs/msg/Image
       role: image
       sensor_name: CAM_RIGHT_FISHEYE
-      subscriber_queue_size: 1
-      subscriber_buff_size_bytes: 67108864
+      qos:
+        depth: 1
+        reliability: reliable
     top_lidar:
       topic: /rslidar_points
-      msg_type: sensor_msgs/PointCloud2
+      msg_type: sensor_msgs/msg/PointCloud2
       role: pointcloud
       sensor_name: LIDAR_FRONT
-      subscriber_queue_size: 1
-      subscriber_buff_size_bytes: 67108864
+      qos:
+        depth: 1
     front_left_lidar:
       topic: /livox/lidar_lf
-      msg_type: sensor_msgs/PointCloud2
+      msg_type: sensor_msgs/msg/PointCloud2
       role: pointcloud
       sensor_name: LIDAR_FRONT_LEFT
-      subscriber_queue_size: 1
-      subscriber_buff_size_bytes: 67108864
+      qos:
+        depth: 1
     front_right_lidar:
       topic: /livox/lidar_rf
-      msg_type: sensor_msgs/PointCloud2
+      msg_type: sensor_msgs/msg/PointCloud2
       role: pointcloud
       sensor_name: LIDAR_FRONT_RIGHT
-      subscriber_queue_size: 1
-      subscriber_buff_size_bytes: 67108864
+      qos:
+        depth: 1
     rear_left_lidar:
       topic: /livox/lidar_lb
-      msg_type: sensor_msgs/PointCloud2
+      msg_type: sensor_msgs/msg/PointCloud2
       role: pointcloud
       sensor_name: LIDAR_REAR_LEFT
-      subscriber_queue_size: 1
-      subscriber_buff_size_bytes: 67108864
+      qos:
+        depth: 1
     rear_right_lidar:
       topic: /livox/lidar_rb
-      msg_type: sensor_msgs/PointCloud2
+      msg_type: sensor_msgs/msg/PointCloud2
       role: pointcloud
       sensor_name: LIDAR_REAR_RIGHT
-      subscriber_queue_size: 1
-      subscriber_buff_size_bytes: 67108864
+      qos:
+        depth: 1
     localization:
       topic: /localization
-      msg_type: igv_msgs/location
+      msg_type: nav_msgs/msg/Odometry
       role: localization
       sensor_name: GLOBALIZATION_POSSE
     iccp_status:
       topic: /iccp_status
-      msg_type: vcu_msgs/ICCPStatus
+      msg_type: nav_msgs/msg/Odometry
       role: vehicle_status
+      speed_field: twist.twist.linear.x
+      speed_unit: m/s
       sensor_name: ICCP_STATUS
 cache:
   defaults_by_role:

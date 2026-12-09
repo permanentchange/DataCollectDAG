@@ -94,13 +94,13 @@ def test_sdist_wheel_and_offline_demo_export(tmp_path):
         metadata = Parser().parsestr(distribution.read(metadata_file).decode("utf-8"))
         assert metadata["Name"] == "data-collect-dag"
         assert metadata["Version"] == version
-        assert set(metadata["Requires-Python"].split(",")) == {">=3.8", "<3.9"}
+        assert set(metadata["Requires-Python"].split(",")) == {">=3.10", "<3.11"}
         assert {extra.replace("_", "-") for extra in metadata.get_all("Provides-Extra")} == {"base", "opencv", "yolo", "yolo-arm", "dev", "yolo-dev"}
         entry_points = next(name for name in distribution.namelist() if name.endswith(".dist-info/entry_points.txt"))
         assert "data_collect_dag = data_collect_dag.cli:main" in distribution.read(entry_points).decode("utf-8")
         requirements = [Requirement(line) for line in metadata.get_all("Requires-Dist") or []]
         base = {req.name.lower() for req in requirements if req.marker is None}
-        assert base == {"numpy", "pyyaml", "pillow", "rospkg"}
+        assert base == {"numpy", "pyyaml", "pillow"}
         opencv = [req for req in requirements if req.name == "opencv-python"]
         assert opencv and all(req.marker is not None for req in opencv)
         assert all("4.2.0" in req.specifier and "4.12.0" not in req.specifier for req in opencv)
@@ -156,7 +156,7 @@ import os
 import sys
 from pathlib import Path
 
-blocked = {"rospy", "torch", "torchvision", "ultralytics", "onnx", "onnxruntime"}
+blocked = {"rclpy", "torch", "torchvision", "ultralytics", "onnx", "onnxruntime"}
 original_import = builtins.__import__
 def no_external_import(name, *args, **kwargs):
     if name.split(".", 1)[0] in blocked:
@@ -245,7 +245,7 @@ def test_vcs_install_replaces_lower_version_without_upgrade_flag(tmp_path):
     fixtures = tmp_path / "fixtures"
     fixtures.mkdir()
     for name, release in [("numpy", "1.23.5"), ("PyYAML", "5.3.1"), ("Pillow", "9.3.0"),
-                          ("rospkg", "1.6.0"), ("UNKNOWN", "0.0.0")]:
+                          ("UNKNOWN", "0.0.0")]:
         wheel_path = fixtures / "{}-{}-py3-none-any.whl".format(name, release)
         info = "{}-{}.dist-info".format(name, release)
         with ZipFile(wheel_path, "w") as bundle:

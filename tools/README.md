@@ -1,16 +1,17 @@
 # 仓库工具指南
 
-工具从源码 checkout 运行，使用 Python 3.8 和项目基础依赖；安装步骤见 [README](../README.md#安装)。工具入口不随 whl 安装，也不由 `data_collect_dag init` 导出。
+工具从源码 checkout 运行。按 [README 的安装步骤](../README.md#安装) 准备 `~/venvs/dcd`，并在运行以下示例前激活环境。工具入口不随 whl 安装，也不由 `data_collect_dag init` 导出。
 
 ```bash
+source "$HOME/venvs/dcd/bin/activate"
 python3 tools/toolkit.py --help
 python3 tools/toolkit.py cloud --help
 python3 tools/toolkit.py dataset split --help
 ```
 
-通用入口为 `tools/toolkit.py`，共享实现位于 `tools/lib/`；Custom nuScenes 使用独立入口。参数放在叶子命令之后。帮助不加载 ROS、Plotly、Open3D 或 Ultralytics 后端；运行时按需加载：`cloud view` 需要 Plotly，压缩 PCD 需要 Open3D，YOLO 需要推理环境及本地模型，ROS 工具需要 source Noetic，Jetson 采样需要 `tegrastats`。基础安装不增加这些依赖。
+通用入口为 `tools/toolkit.py`，共享实现位于 `tools/lib/`。Custom nuScenes 使用独立入口。参数放在叶子命令之后。帮助按基础环境运行，ROS、Plotly、Open3D 和 Ultralytics 后端在使用时加载。`cloud view` 需要 Plotly，读取压缩 PCD 需要 Open3D，YOLO 需要推理环境及本地模型，ROS 工具需要加载 Humble，Jetson 采样需要 `tegrastats`。
 
-可在选定解释器中用 `python3 -m pip install plotly` 安装点云 HTML 依赖，压缩 PCD 另装 `open3d`；使用适合 Python 3.8 和目标平台的发行包。Custom nuScenes 预览使用 NumPy、Pillow、OpenCV 及浏览器原生 Canvas，不需要 Plotly。
+在已激活的环境中，使用 `python3 -m pip install --index-url https://pypi.tuna.tsinghua.edu.cn/simple plotly` 按需安装点云 HTML 依赖。压缩 PCD 另装 `open3d`。Custom nuScenes 预览使用 NumPy、Pillow、OpenCV 及浏览器原生 Canvas，不需要 Plotly。
 
 ## 命令索引
 
@@ -25,7 +26,6 @@ python3 tools/toolkit.py dataset split --help
 | `yolo filter`、`yolo frames` | `yolo_filter.py`、`xtreme1/yolo_filter2frame_list.py` | 检测筛选、汇总帧计数 |
 | `calibration convert` | `cali_parser.py` | 单车标定转换 |
 | `ros sync`、`ros record` | `sync_check.py`、`rosrecord_topic_needed.sh` | 时间戳检查、录包 |
-| `ros camera-reset` | `reset_camera.sh` | 重启相机节点 |
 | `monitor jetson`、`monitor report` | `orin_monitor.py`、`toolkit.py` | 性能采样、离线汇总 |
 
 共 16 个通用叶子命令。另有 `batch_cali_parser.sh` 批量转换，以及下文两个 Custom nuScenes 入口。各入口支持 `--help`；Python 脚本与通用命令参数相同，shell 包装使用 PATH 上的 `python3`。
@@ -195,7 +195,7 @@ JSON 为图片记录列表，含 `image/width/height/passed/objects`，object �
 
 ```bash
 python3 tools/toolkit.py calibration convert VEHICLE_DIR -o calibration.json
-bash tools/batch_cali_parser.sh --input-root /path/to/argus --output-root /tmp/calibration --python /usr/bin/python3 sa4 SA5
+bash tools/batch_cali_parser.sh --input-root /path/to/argus --output-root /tmp/calibration --python "$HOME/venvs/dcd/bin/python3" sa4 SA5
 ```
 
 单车输入包含 `camera/*.yaml`、`freespace/freespace.yaml` 及 `lidar.aux_lidar_calib_file` 指定的雷达文件。`-o/--output` 默认 `VEHICLE_DIR/cali.json`，`--indent` 默认 2；创建父目录，覆盖同名 JSON，保留 `images/pointclouds` 结构，浮点保留八位小数，打印相机／雷达数。
@@ -220,7 +220,7 @@ bash tools/batch_cali_parser.sh --input-root /path/to/argus --output-root /tmp/c
 
 ```bash
 python3 tools/toolkit.py ros sync --config demo/cfg.yaml --duration 5 --json sync.json
-python3 tools/toolkit.py ros sync --bag sensors.bag --max-offset-ms 50
+python3 tools/toolkit.py ros sync --bag sensors --max-offset-ms 50
 ```
 
 | 参数 | 默认／行为 |
@@ -228,7 +228,7 @@ python3 tools/toolkit.py ros sync --bag sensors.bag --max-offset-ms 50
 | `--config PATH` | 验证配置，即使传入 topic 覆盖也读取 |
 | `--img-topics TOPIC ...`、`--pcd-topics TOPIC ...` | 分别替换对应 role 的完整列表 |
 | `--main-topic TOPIC` | 参考 topic，默认 `/rslidar_points` |
-| `--bag PATH` | 单遍读 bag，需要 rosbag 和消息定义，无需在线 Master |
+| `--bag PATH` | 单遍读取 Humble SQLite3/CDR bag 目录及其分段，需要 `rosbag2_py` 和消息类型支持 |
 | `--duration SEC` | 在线时长，默认 5，须正有限数；不限制 bag 读取 |
 | `--json PATH` | 另存 JSON |
 | `--max-offset-ms N` | 非负有限阈值；偏移超限或缺少比较数据时失败 |
@@ -238,18 +238,20 @@ python3 tools/toolkit.py ros sync --bag sensors.bag --max-offset-ms 50
 ### ros record
 
 ```bash
-python3 tools/toolkit.py ros record --config demo/cfg.yaml -o sensors.bag --dry-run
+python3 tools/toolkit.py ros record --config demo/cfg.yaml -o sensors --dry-run
 ```
 
-默认录制配置中全部 topic（demo 包含 `/iccp_status`）；`--topics TOPIC ...` 覆盖列表。`-o/--output` 默认 `sensor_data.bag`，传给 `rosbag record -O`；`--split-duration` 默认 60 秒，须正有限数，分段文件名由 rosbag 生成。`--dry-run` 只打印命令；实际执行前台等待，Ctrl+C 结束并返回子进程结果。
+默认录制配置中的全部 topic，`--topics TOPIC ...` 可覆盖列表。`-o/--output` 指定新建的 bag 目录，默认 `sensor_data`。`--split-duration` 为正整数秒，默认 60。`--dry-run` 只打印命令；实际录制使用 `ros2 bag record`，接到 SIGINT 或 SIGTERM 后请求录制器正常收尾，退出后检查是否生成 `metadata.yaml`。
 
-### ros camera-reset
+### 模拟数据源
+
+在单独终端启动标准 ROS2 消息发布，用同一配置和 DDS 域启动采集。完整 DAG 示例需要 `ros-humble-nmea-msgs`。
 
 ```bash
-python3 tools/toolkit.py ros camera-reset --dry-run
+source /opt/ros/humble/setup.bash
+source "$HOME/venvs/dcd/bin/activate"
+python3 tools/publish_demo.py --config demo/custom_nuscenes_test.yaml
 ```
-
-`--nodes NODE ...` 默认 `/plan3a_stream_node`、`/miivii_gmsl_camera_node`；不存在的节点跳过，停止超时则不启动替代进程。`--launch-package/--launch-file` 默认 `miivii_gmsl_camera/data_collect.launch`；`--log-file` 默认 `/tmp/data_collect.launch.log`，追加写入。launch 使用独立会话，打印 PID 和日志路径，仍需检查 topic 确认就绪。`--dry-run` 不操作节点。
 
 ## Jetson 性能监测
 
@@ -267,8 +269,9 @@ CSV 包含 CPU/GPU/EMC、内存、温度、功耗、磁盘及网络指标，单�
 ## 验证
 
 ```bash
-PYTHONPATH=src /usr/bin/python3 -m pytest tests/unit/test_toolkit.py tests/unit/test_projection_diagnostics.py tests/unit/test_cali_parser.py tests/unit/test_sync_check.py -q
-PYTHONPATH=src /usr/bin/python3 -m pytest tests/unit/test_nuscenes_viewer.py tests/unit/test_raw_data.py tests/functional/test_nuscenes_collection.py -q
+source "$HOME/venvs/dcd/bin/activate"
+PYTHONPATH=src python3 -m pytest tests/unit/test_toolkit.py tests/unit/test_projection_diagnostics.py tests/unit/test_cali_parser.py tests/unit/test_sync_check.py -q
+PYTHONPATH=src python3 -m pytest tests/unit/test_nuscenes_viewer.py tests/unit/test_raw_data.py tests/functional/test_nuscenes_collection.py -q
 ```
 
 测试使用小型数据集、假推理结果、时间戳和模拟生产者，不执行实车相机重启或录包，也不证明 Jetson 硬件测量精度。完整测试方式见 [README](../README.md#工具与开发)。

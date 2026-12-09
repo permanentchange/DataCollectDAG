@@ -165,7 +165,7 @@ def test_stalled_monitor_producer_is_bounded():
 def test_help_and_operational_dry_runs(tmp_path):
     for args in [('cloud','view'),('yolo','filter'),('monitor','jetson'),('ros','sync'),('calibration','convert')]:
         result=invoke(*args,'--help',cwd='/tmp');assert result.returncode==0,result.stderr
-    assert invoke('ros','camera-reset','--dry-run').returncode==0
+    assert invoke('ros','record','--split-duration','0.5','--dry-run').returncode==2
     result=invoke('ros','record','--dry-run')
     assert result.returncode==0 and '/iccp_status' in result.stdout
 
@@ -192,20 +192,11 @@ def test_yolo_uses_presets_and_reports_failures(tmp_path, monkeypatch, shape, bo
     else: assert records==[]
 
 
-def test_bag_is_read_once(monkeypatch):
-    from types import SimpleNamespace
+def test_sync_rejects_path_without_bag_metadata(tmp_path):
     from tools.lib.ros import read_bag
-    calls=[]
-    class Bag:
-        def __init__(self,path): pass
-        def __enter__(self): return self
-        def __exit__(self,*args): pass
-        def read_messages(self,topics):
-            calls.append(topics)
-            yield '/a',SimpleNamespace(header=SimpleNamespace(stamp=SimpleNamespace(to_sec=lambda:1.))),None
-    monkeypatch.setitem(sys.modules,'rosbag',SimpleNamespace(Bag=Bag))
-    assert read_bag('test.bag',['/a','/b'])=={'/a':[1.],'/b':[]}
-    assert len(calls)==1
+
+    with pytest.raises(ValueError, match="metadata.yaml"):
+        read_bag(str(tmp_path), ["/a", "/b"])
 
 
 def test_monitor_duration_even_without_first_sample(tmp_path, monkeypatch):
@@ -228,7 +219,7 @@ def test_help_blocks_optional_imports():
 import importlib.abc, sys
 class Block(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
-        if fullname.split('.')[0] in {'rospy','rosbag','ultralytics','torch','open3d','plotly'}:
+        if fullname.split('.')[0] in {'rclpy','rosbag2_py','ultralytics','torch','open3d','plotly'}:
             raise AssertionError(fullname)
 sys.meta_path.insert(0,Block())
 from tools.lib.cli import main
@@ -238,20 +229,6 @@ for args in [[],['cloud','view','--help'],['yolo','filter','--help'],['ros','syn
 '''
     result=subprocess.run([sys.executable,'-c',code],cwd=ROOT,capture_output=True,text=True)
     assert result.returncode==0,result.stderr
-
-
-def test_camera_timeout_does_not_launch(monkeypatch):
-    from tools.lib import ros
-    calls=[]
-    monkeypatch.setattr(sys,'argv',['camera-reset','--nodes','/camera'])
-    monkeypatch.setattr(ros.subprocess,'check_output',lambda *a,**k:'/camera\n')
-    monkeypatch.setattr(ros.subprocess,'run',lambda *a,**k:calls.append(a[0]))
-    def forbidden(*args,**kwargs): raise AssertionError('replacement must not launch')
-    monkeypatch.setattr(ros.subprocess,'Popen',forbidden)
-    clock=iter([0.,11.])
-    monkeypatch.setattr(ros.time,'monotonic',lambda:next(clock))
-    with pytest.raises(RuntimeError,match='did not stop'): ros.camera_reset()
-    assert calls==[['rosnode','kill','/camera']]
 
 
 def test_tegrastats_parsing_keeps_missing_fields_empty():

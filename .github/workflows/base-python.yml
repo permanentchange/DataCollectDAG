@@ -1,43 +1,64 @@
-name: Base Python installation
+name: Humble and Python 3.10
 
 on:
   pull_request:
   push:
-    branches: [master]
+    branches: [feat/ros2-py310, ros2/humble]
 
 jobs:
   base-without-inference:
     runs-on: ubuntu-22.04
-    strategy:
-      matrix:
-        include:
-          - pip: '20.0.2'
-            setuptools: '45.2.0'
-            wheel: '0.34.2'
-          - pip: '25.0.1'
-            setuptools: '68.0.0'
-            wheel: '0.45.1'
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.8'
-      - name: Install development mode without inference
+      - name: Install Python dependencies
         run: |
-          python -m pip install 'pip==${{ matrix.pip }}' 'setuptools==${{ matrix.setuptools }}' 'wheel==${{ matrix.wheel }}'
-          python -m pip install --no-build-isolation -e '.[dev]'
-          python -m pip check
-      - name: Confirm inference packages were not installed
+          sudo apt-get update
+          sudo apt-get install -y python3-opencv python3-venv
+          /usr/bin/python3 -m venv --system-site-packages .venv
+          .venv/bin/python -m pip install "pip>=23,<26" "setuptools>=64,<80" "packaging>=22" wheel
+          .venv/bin/python -m pip install --no-build-isolation -e '.[dev]' plotly tqdm
+          .venv/bin/python -m pip check
+      - name: Verify offline operation and inference isolation
         run: |
-          python - <<'PY'
+          .venv/bin/python - <<'PY'
           import importlib.util
-          for name in ("ultralytics", "torch", "torchvision", "onnx", "onnxruntime"):
+          for name in ("ultralytics", "torch", "torchvision", "onnx", "onnxruntime", "rclpy"):
               assert importlib.util.find_spec(name) is None, name
           PY
-      - name: Test base DAG and inference isolation
+          .venv/bin/python -m pytest tests/unit tests/functional -q
+
+  humble-dds:
+    runs-on: ubuntu-22.04
+    container: ros:humble-ros-base-jammy
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Humble test dependencies
         run: |
-          # Projection visualization tests currently fail against an unchanged
-          # older tool API. Keep that independent issue out of the base-only
-          # installation regression job.
-          python -m pytest tests/unit -q --ignore=tests/unit/test_projection_diagnostics.py
-          python -m pytest tests/functional -q
+          apt-get update
+          apt-get install -y python3-venv python3-opencv python3-pip python3-wheel \
+            ros-humble-rmw-cyclonedds-cpp ros-humble-nmea-msgs ros-humble-rosbag2
+          /usr/bin/python3 -m venv --system-site-packages .venv
+          .venv/bin/python -m pip install "setuptools>=64,<80" "packaging>=22" wheel
+          .venv/bin/python -m pip install --no-build-isolation -e '.[dev]'
+      - name: Run real DDS and recording tests
+        run: |
+          source /opt/ros/humble/setup.bash
+          DCD_TEST_REAL_ROS=1 .venv/bin/python -m pytest tests/functional/test_ros_cli_integration.py -q
+
+  yolo-cpu:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install CPU inference dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y python3-venv
+          /usr/bin/python3 -m venv .venv
+          .venv/bin/python -m pip install "setuptools>=64,<80" wheel
+          .venv/bin/python -m pip install --index-url https://download.pytorch.org/whl/cpu torch torchvision
+          .venv/bin/python -m pip install --no-build-isolation -e '.[yolo-dev]'
+      - name: Exercise real CPU inference
+        run: DCD_TEST_YOLO_CPU=1 .venv/bin/python -m pytest tests/functional/test_yolo_cpu_integration.py -q

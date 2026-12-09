@@ -49,10 +49,6 @@ def format_config(config: AppConfig, pipeline_name: Optional[str] = None) -> str
         if not pipeline.topics:
             rows.append("  not configured")
         rows.append(f"Precheck wait: {display(pipeline.time_delay_ms)} ms")
-        rows.append("ROS subscriber queues (messages / read buffer bytes):")
-        for key in pipeline.topics or list(config.topics):
-            topic = config.topics[key]
-            rows.append(f"  {key}: {topic.subscriber_queue_size} / {topic.subscriber_buff_size_bytes}")
         stop = pipeline.stop_conditions
         if pipeline.raw_recording is not None:
             rows.append("Raw recording: v2 complete groups / JPEG / PointCloud2 NPZ / local odom CSV")
@@ -78,6 +74,10 @@ def format_config(config: AppConfig, pipeline_name: Optional[str] = None) -> str
         rows.append("Edges:")
         for source, targets in pipeline.successors.items():
             rows.extend(f"  {source} -> {target}" for target in targets)
+    rows.append("ROS input QoS (keep_last):")
+    for key, topic in config.topics.items():
+        qos = topic.qos
+        rows.append(f"  {key}: {topic.msg_type}, depth={qos.depth}, {qos.reliability}, {qos.durability}")
     rows.extend([
         "",
         "Runtime environment: not checked",

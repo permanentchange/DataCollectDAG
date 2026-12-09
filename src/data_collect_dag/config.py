@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections import defaultdict, deque
 from dataclasses import dataclass
 import math
+import re
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
 
@@ -18,6 +19,7 @@ from data_collect_dag.models import (
     RuntimeConfig,
     StopConditions,
     TopicConfig,
+    TopicQoS,
 )
 
 
@@ -202,19 +204,42 @@ def _parse_topics(raw_topics: Dict[str, Any]) -> Dict[str, TopicConfig]:
         sensor_name = payload.get("sensor_name", topic_key)
         if not isinstance(sensor_name, str) or not sensor_name.strip():
             raise ConfigError(f"ros.topics.{topic_key}.sensor_name must be a non-empty string")
-        transport = {}
-        for field, default in (("subscriber_queue_size", 50), ("subscriber_buff_size_bytes", 16 * 1024 * 1024)):
-            value = payload.get(field, default)
-            if isinstance(value, bool) or not isinstance(value, int) or value < 1:
-                raise ConfigError(f"ros.topics.{topic_key}.{field} must be a positive integer")
-            transport[field] = value
+        location = f"ros.topics.{topic_key}"
+        obsolete = {"subscriber_queue_size", "subscriber_buff_size_bytes"} & payload.keys()
+        if obsolete:
+            raise ConfigError(f"{location}: replace {', '.join(sorted(obsolete))} with qos settings")
+        msg_type = payload["msg_type"]
+        if not re.fullmatch(r"[a-z][a-z0-9_]*/msg/[A-Z][A-Za-z0-9]*", msg_type):
+            raise ConfigError(f"{location}.msg_type must use ROS2 package/msg/Type format")
+        role = payload["role"]
+        if role not in ("image", "pointcloud", "imu", "odometry", "localization", "vehicle_status", "nmea"):
+            raise ConfigError(f"{location}.role is unsupported: {role}")
+        qos = _mapping(payload.get("qos"), f"{location}.qos")
+        unknown = qos.keys() - {"depth", "reliability", "durability"}
+        if unknown:
+            raise ConfigError(f"{location}.qos: unknown keys {', '.join(sorted(unknown))}")
+        depth = qos.get("depth", 50)
+        reliability = qos.get("reliability", "best_effort")
+        durability = qos.get("durability", "volatile")
+        if type(depth) is not int or depth < 1:
+            raise ConfigError(f"{location}.qos.depth must be a positive integer")
+        if reliability not in ("best_effort", "reliable"):
+            raise ConfigError(f"{location}.qos.reliability must be best_effort or reliable")
+        if durability not in ("volatile", "transient_local"):
+            raise ConfigError(f"{location}.qos.durability must be volatile or transient_local")
+        speed_field = payload.get("speed_field")
+        speed_unit = payload.get("speed_unit")
+        if role == "vehicle_status":
+            if not isinstance(speed_field, str) or not re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", speed_field, re.ASCII):
+                raise ConfigError(f"{location}.speed_field must be a dotted field path")
+            if speed_unit not in ("m/s", "km/h"):
+                raise ConfigError(f"{location}.speed_unit must be m/s or km/h")
+        elif "speed_field" in payload or "speed_unit" in payload:
+            raise ConfigError(f"{location}: speed_field and speed_unit require the vehicle_status role")
         topics[topic_key] = TopicConfig(
-            topic_key=topic_key,
-            topic=str(payload["topic"]),
-            msg_type=str(payload["msg_type"]),
-            role=str(payload["role"]),
-            sensor_name=sensor_name,
-            **transport,
+            topic_key=topic_key, topic=payload["topic"], msg_type=msg_type, role=role,
+            sensor_name=sensor_name, qos=TopicQoS(depth, reliability, durability),
+            speed_field=speed_field, speed_unit=speed_unit,
         )
     return topics
 

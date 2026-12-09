@@ -9,32 +9,39 @@ from data_collect_dag.ros_messages import ensure_image_frame_decoded, ensure_poi
 
 class Stamp:
     def __init__(self, ns):
-        self._ns = ns
-
-    def to_nsec(self):
-        return self._ns
+        self.sec, self.nanosec = divmod(ns, 1_000_000_000)
 
 
-@pytest.mark.parametrize("speed", [0.0, -1.25, float(np.float32(0.01)), float("nan"), float("inf")])
-def test_frame_from_ros_vehicle_status_message(speed):
-    msg = SimpleNamespace(header=SimpleNamespace(stamp=Stamp(1000), frame_id="/iccp_status"), Current_Speed=speed)
-    frame = frame_from_ros_message("iccp_status", "/iccp_status", "vehicle_status", "vcu", msg)
+@pytest.mark.parametrize("speed,unit,expected", [(0., "m/s", 0.), (-1.25, "m/s", -1.25), (36., "km/h", 10.)])
+def test_frame_from_ros_vehicle_status_message(speed, unit, expected):
+    msg = SimpleNamespace(header=SimpleNamespace(stamp=Stamp(1000), frame_id="base"), twist=SimpleNamespace(speed=speed))
+    frame = frame_from_ros_message("speed", "/speed", "vehicle_status", "vcu", msg, "twist.speed", unit)
     assert isinstance(frame, VehicleStatusFrame)
     assert frame.meta.source_timestamp_ns == 1000
-    assert frame.meta.frame_id == "/iccp_status"
+    assert frame.meta.frame_id == "base"
     assert frame.raw_msg_ref is msg
-    if np.isnan(speed):
-        assert np.isnan(frame.speed_mps)
-    else:
-        assert frame.speed_mps == speed
+    assert frame.speed_mps == expected
+
+
+@pytest.mark.parametrize("speed", [float("inf"), float("nan")])
+def test_nonfinite_speed_reaches_the_speed_gate(speed):
+    msg = SimpleNamespace(header=SimpleNamespace(stamp=Stamp(1), frame_id="base"), speed=speed)
+    frame = frame_from_ros_message("speed", "/speed", "vehicle_status", "vcu", msg, "speed", "m/s")
+    assert not np.isfinite(frame.speed_mps)
+
+
+def test_nonnumeric_speed_is_rejected():
+    msg = SimpleNamespace(header=SimpleNamespace(stamp=Stamp(1), frame_id="base"), speed=True)
+    with pytest.raises(ValueError, match="numeric speed"):
+        frame_from_ros_message("speed", "/speed", "vehicle_status", "vcu", msg, "speed", "m/s")
 
 
 @pytest.mark.parametrize("stamp", [0, -1, None])
 def test_vehicle_status_requires_positive_header_stamp(stamp):
     header = None if stamp is None else SimpleNamespace(stamp=Stamp(stamp), frame_id="")
-    msg = SimpleNamespace(header=header, Current_Speed=1.0)
+    msg = SimpleNamespace(header=header, speed=1.0)
     with pytest.raises(ValueError, match="header.stamp"):
-        frame_from_ros_message("iccp_status", "/iccp_status", "vehicle_status", "vcu", msg)
+        frame_from_ros_message("iccp_status", "/iccp_status", "vehicle_status", "vcu", msg, "speed", "m/s")
 
 
 def test_frame_from_ros_image_message():
@@ -108,20 +115,18 @@ def test_frame_from_ros_pointcloud_message_preserves_intensity_and_availability(
 
 
 def test_frame_from_ros_localization_message():
-    msg = SimpleNamespace(
-        timestamp=1782380245486758,
-        status=1,
-        state="ok",
-        car_pose=SimpleNamespace(
-            position=SimpleNamespace(x=1.0, y=2.0, z=3.0),
-            orientation=SimpleNamespace(x=0.0, y=0.0, z=0.0, w=1.0),
-        ),
-        vel=SimpleNamespace(x=4.0, y=5.0, z=6.0),
-        gyr=SimpleNamespace(x=7.0, y=8.0, z=9.0),
+    pose = SimpleNamespace(
+        position=SimpleNamespace(x=1.0, y=2.0, z=3.0),
+        orientation=SimpleNamespace(x=0.0, y=0.0, z=0.0, w=2.0),
     )
+    twist = SimpleNamespace(linear=SimpleNamespace(x=4.0, y=5.0, z=6.0),
+                            angular=SimpleNamespace(x=7.0, y=8.0, z=9.0))
+    stamp = 1_782_380_245_486_758_123
+    msg = SimpleNamespace(header=SimpleNamespace(stamp=Stamp(stamp), frame_id="world"),
+                          pose=SimpleNamespace(pose=pose), twist=SimpleNamespace(twist=twist))
     frame = frame_from_ros_message("localization", "/localization", "localization", "localization", msg)
-    assert frame.meta.source_timestamp_ns > 10**15
-    assert frame.status == 1
+    assert frame.meta.source_timestamp_ns == stamp
+    np.testing.assert_allclose(frame.quaternion_xyzw, [0, 0, 0, 1])
 
 
 def test_frame_from_ros_nmea_message():

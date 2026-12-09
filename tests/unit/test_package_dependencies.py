@@ -29,7 +29,7 @@ def test_source_version_matches_project_metadata():
 def test_runtime_dependencies_are_declared():
     requirements = metadata.requires("data-collect-dag") or []
     names = {item.split(";")[0].split(" ")[0].split("[")[0].split(">")[0].split("<")[0].split("=")[0].strip().lower() for item in requirements if "extra ==" not in item}
-    assert names == {"numpy", "pyyaml", "pillow", "rospkg"}
+    assert names == {"numpy", "pyyaml", "pillow"}
 
 
 def test_optional_dependency_groups_are_declared():

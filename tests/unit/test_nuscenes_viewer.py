@@ -305,7 +305,7 @@ def test_new_commands_help_is_lightweight_and_old_entry_is_removed():
 import importlib.abc, runpy, sys
 class Block(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
-        if fullname.split('.')[0] in {'rospy','rosbag','cv2','plotly','open3d','torch','ultralytics'}:
+        if fullname.split('.')[0] in {'rclpy','rosbag2_py','cv2','plotly','open3d','torch','ultralytics'}:
             raise AssertionError(fullname)
 sys.meta_path.insert(0, Block())
 sys.argv=[sys.argv[1], '--help']

@@ -33,7 +33,7 @@ def test_export_rewrites_paths_and_loads_config_and_calibrations(tmp_path, monke
     config = load_app_config(destination / "cfg.yaml")
     assert "fps_undist" in config.pipelines
     assert "fps_undist_nomotion" in config.pipelines
-    assert config.topics["iccp_status"].msg_type == "vcu_msgs/ICCPStatus"
+    assert config.topics["iccp_status"].msg_type == "nav_msgs/msg/Odometry"
     assert config.topics["iccp_status"].role == "vehicle_status"
     for name, pipeline in config.pipelines.items():
         assert "iccp_status" in pipeline.topics

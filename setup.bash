@@ -10,28 +10,18 @@ cd "$(dirname -- "${BASH_SOURCE[0]}")"
 MODE="${1:-base}"
 WHEEL_DIR="${DCD_WHEEL_DIR:-$HOME/wheels}"
 
-# Choose a wheel deterministically. Prefer the known Jetson build when
-# available; otherwise accept exactly one local wheel for the package.
-# Override explicitly with DCD_TORCH_WHEEL / DCD_TORCHVISION_WHEEL if
-# ~/wheels contains multiple JetPack variants.
+# Require a unique local wheel unless an explicit file is selected.
 pick_arm_wheel() {
     local package="$1"
-    local preferred="$2"
-    local override="${3:-}"
-    local selected=""
-
-    if [[ -n "$override" ]]; then
-        selected="$override"
-    elif [[ -f "$WHEEL_DIR/$preferred" ]]; then
-        selected="$WHEEL_DIR/$preferred"
-    else
+    local selected="${2:-}"
+    if [[ -z "$selected" ]]; then
         local candidates=()
         shopt -s nullglob
         candidates=( "$WHEEL_DIR"/"$package"-*.whl )
         shopt -u nullglob
         if (( ${#candidates[@]} != 1 )); then
             echo "Expected exactly one $package wheel in $WHEEL_DIR, found ${#candidates[@]}." >&2
-            echo "Provide the wheel or choose explicitly with DCD_${package^^}_WHEEL." >&2
+            echo "Provide a wheel explicitly with DCD_${package^^}_WHEEL." >&2
             return 1
         fi
         selected="${candidates[0]}"
@@ -67,14 +57,8 @@ case "$MODE" in
             exit 1
         fi
         # Resolve *both* wheels before uninstalling existing packages.
-        torch_wheel=$(pick_arm_wheel \
-            torch \
-            'torch-2.1.0a0+41361538.nv23.06-cp38-cp38-linux_aarch64.whl' \
-            "${DCD_TORCH_WHEEL:-}")
-        torchvision_wheel=$(pick_arm_wheel \
-            torchvision \
-            'torchvision-0.16.2+c6f3977-cp38-cp38-linux_aarch64.whl' \
-            "${DCD_TORCHVISION_WHEEL:-}")
+        torch_wheel=$(pick_arm_wheel torch "${DCD_TORCH_WHEEL:-}")
+        torchvision_wheel=$(pick_arm_wheel torchvision "${DCD_TORCHVISION_WHEEL:-}")
 
         echo "Using torch wheel: $torch_wheel"
         echo "Using torchvision wheel: $torchvision_wheel"
@@ -86,10 +70,22 @@ case "$MODE" in
 from pathlib import Path
 import sys
 
-constraints = [
-    "{} @ {}".format(package, Path(wheel).resolve().as_uri())
-    for package, wheel in zip(("torch", "torchvision"), sys.argv[2:])
-]
+from pip._vendor.packaging.tags import sys_tags
+from pip._vendor.packaging.utils import InvalidWheelFilename, parse_wheel_filename
+
+if sys.version_info[:2] != (3, 10):
+    sys.exit("The installer requires Python 3.10")
+supported = set(sys_tags())
+constraints = []
+for package, filename in zip(("torch", "torchvision"), sys.argv[2:]):
+    wheel = Path(filename).resolve()
+    try:
+        name, _, _, tags = parse_wheel_filename(wheel.name)
+    except InvalidWheelFilename as exc:
+        sys.exit(str(exc))
+    if name != package or tags.isdisjoint(supported):
+        sys.exit(f"Incompatible {package} wheel for this Python and platform: {wheel}")
+    constraints.append(f"{package} @ {wheel.as_uri()}")
 Path(sys.argv[1]).write_text("\n".join(constraints) + "\n", encoding="utf-8")
 PY
         python -m pip uninstall -y torch torchvision

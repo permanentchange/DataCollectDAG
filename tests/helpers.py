@@ -16,7 +16,7 @@ def minimal_config(root: Path) -> Dict[str, Any]:
         "calibration": {"path": str(calibration)},
         "output": {"root_dir": str(root / "output")},
         "ros": {"topics": {"camera": {
-            "topic": "/camera", "msg_type": "sensor_msgs/Image", "role": "image",
+            "topic": "/camera", "msg_type": "sensor_msgs/msg/Image", "role": "image",
         }}},
         "cache": {"defaults_by_role": {"image": {"max_frames": 2, "max_age_sec": 1}}},
         "pipelines": {"init": {

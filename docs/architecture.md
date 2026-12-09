@@ -27,7 +27,7 @@
 
 `run launch` 创建采集系统进程，要求 `--config`，省略 `--pipeline` 时使用 `init`；`run start NAME` 仅控制已有进程中的 pipeline，无目标实例时返回失败。单独执行 `run` 显示该命令组帮助，返回 0。`run pause`、`run resume` 和 `run stop` 控制当前 pipeline，`status` 和 `shutdown` 保留在根级。参数须放在叶子命令之后；`--config`、`--pipeline`、`--background` 属于 `run launch`。
 
-启动时 CLI 先读取 `ros.node_name`：相对名称使用 `ROS_NAMESPACE`，绝对名称指定完整命名空间；未设置 `ROS_NAMESPACE` 时默认完整名称为 `/data_collect_dag`。初始化 ROS、加载标定和构造运行时之前，以完整名的 SHA256 获取非阻塞独占 `fcntl.flock`，锁路径为 `/tmp/data_collect_dag-<SHA256>.lock`。配置路径、输出路径及用户目录不影响锁的身份。
+启动时 CLI 先读取 `ros.node_name`：相对名称使用 `ROS_NAMESPACE`，绝对名称指定完整命名空间；未设置 `ROS_NAMESPACE` 时默认完整名称为 `/data_collect_dag`。初始化 ROS、加载标定和构造运行时之前，以 `ROS_DOMAIN_ID`（默认 0）和完整名的 SHA256 获取非阻塞独占 `fcntl.flock`，锁路径为 `/tmp/data_collect_dag-<SHA256>.lock`。配置路径、输出路径及用户目录不影响锁的身份。
 
 锁在 `IDLE`、`RUNNING` 和 `PAUSED` 时都被持有。重复启动返回非零并报告 `ROS node <完整名称> is already running.`。不同完整节点名可以并存；分别控制时须配置不同的 control/status topic。本机锁在进程退出后释放；保留锁文件以维持后续启动使用同一 inode。互斥范围为本机。
 
@@ -41,7 +41,7 @@
 
 退出请求入队时同时设置 topic 预检查取消标记；预检查每至多 100 ms 检查一次，因此缺少 topic 时也无需等待 `time_delay_ms` 到期。外部 ROS 关闭走同一路径。启动等待被取消后，控制线程先释放已创建的 session 资源，在会话目录写入 `STOPPED` 摘要，`end_reason` 使用退出原因（如 `signal_2`），不写 `saved_samples.json`，随后处理退出命令。取消本身不设置 `last_error`；清理或摘要写入失败仍报告 `FAILED`。该取消机制不强行中断已提交的磁盘写入或节点初始化。
 
-`RosAdapter` 在 ROS 初始化前注册 `rospy.on_shutdown()`，将外部 ROS 关闭通知转入同一控制队列，主循环也检查 ROS 关闭状态。`rosnode kill` 或其他主机向同一 Master 注册同名节点触发关闭后，程序停止活动 session（`end_reason: ros_shutdown`）并退出释放本机锁。关闭回调不等待 session 清理；启动期间收到关闭请求会跳过初始 pipeline，重复请求不会重复收尾。Master 失联检测及自动重连不在此流程内。
+ROS2 节点使用独立 Context 和 Executor。应用处理信号，Context 关闭或 Executor 失败进入应用控制队列（`end_reason: ros_shutdown`）。会话收尾后退出 Executor，再销毁节点和 Context。同名 ROS2 节点可在图中并存，采集进程互斥由本机锁保证。
 
 命令使用标准库 `queue.Queue` 传递，控制线程串行执行。会话目录创建后的 setup 失败与正常停止共用资源释放及摘要构造方法：请求取消、停止存储监控、解绑 session、限时等待工作线程及持续时间监控线程、逆序节点 teardown，最后等待节点线程池退出。单步清理失败继续执行后续步骤并聚合错误。目录创建前的容量检查失败直接报告 `IDLE` / `FAILED`，不创建该会话目录；目录创建失败也不会写摘要。目录创建后的 setup 失败尝试写入原因为 `setup_failed` 的失败摘要，不写 `saved_samples.json`；正常停止尝试写入样本索引和摘要，清理失败时记录 `FAILED` 及对应原因。文件写入失败通过日志和 `last_error` 报告，不能保证索引或摘要存在。
 
@@ -75,11 +75,11 @@
 | `output.disk_storage_limit_GB` | root_dir 内普通文件总大小上限；达到上限拒绝启动，运行中达到上限则停止新样本 |
 | `output.disk_storage_need_GB` | 每次新任务开始时要求所在文件系统的最小空闲空间；暂停恢复不复查 |
 | `calibration.path` | 启动运行时必须存在的标定 JSON 文件路径 |
-| `ros.node_name` | ROS 节点名，默认 `data_collect_dag`；相对名使用 `ROS_NAMESPACE`，绝对名指定完整命名空间；本机按完整名互斥 |
+| `ros.node_name` | ROS 节点名，默认 `data_collect_dag`；相对名使用 `ROS_NAMESPACE`，绝对名指定完整命名空间；本机按 DDS 域和完整名互斥 |
 | `ros.control` | 可选 `control_topic`、`status_topic`、`start_service`、`stop_service`、`status_service`；省略的接口不注册 |
-| `ros.topics.<key>` | 非空 topic 集合；每项定义 `topic`、`msg_type`、`role`；`sensor_name` 默认使用 key |
-| `ros.topics.<key>.subscriber_queue_size` | 正整数，默认 50；ROS 接收消息队列容量，与媒体组写盘队列独立 |
-| `ros.topics.<key>.subscriber_buff_size_bytes` | 正整数，默认 16777216（16 MiB）；ROS 接收读缓冲字节数 |
+| `ros.topics.<key>` | 非空 topic 集合；每项定义 `topic`、`msg_type`（`包/msg/类型`）、`role`；`sensor_name` 默认使用 key |
+| `ros.topics.<key>.qos` | 固定 `keep_last`，`depth` 默认 50，`reliability` 为 `best_effort`（默认）或 `reliable`，`durability` 为 `volatile`（默认）或 `transient_local` |
+| `ros.topics.<key>.speed_field` / `speed_unit` | `vehicle_status` 必填。点分隔字段路径，单位为 `m/s` 或 `km/h` |
 | `cache.defaults_by_role` / `cache.topic_overrides` | 按 role 定义每个 topic 的 `max_frames`、`max_age_sec`，再按 topic 覆盖 |
 | `runtime` | 线程、队列、延时、超时配置 |
 | `pipelines.<name>` | `main_source`、`nodes`、`edges`，以及可选 `description`、前置检查和结束条件 |
@@ -105,7 +105,7 @@
 
 `clean --config CONFIG --keep-days N` 仅加载输出配置并清理后退出，不启动运行时；不提供配置会明确报错，不自动选择清理目录。只删除 root_dir 的直接普通会话子目录，完整格式为 `YYYYMMDD_HHMMSS_八位小写十六进制后缀`，按目录名中的有效本地日期判断。N=0 删除全部会话目录；N>0 删除早于今天减去 N−1 天的目录，未来日期保留。其他目录、文件及符号链接保留；root_dir 不存在时成功退出，删除失败返回非零。清理命令不接受 `--pipeline`。清理应在采集停止时执行。
 
-最小配置示例：先准备标定文件、运行 ROS master，并发布相应 topic；通过 `run launch --config CONFIG --pipeline example` 启动。此 DAG 仅接收样本，不保存传感器文件。
+最小配置示例：先准备标定文件、加载 Humble，并发布相应 topic；通过 `run launch --config CONFIG --pipeline example` 启动。此 DAG 仅接收样本，不保存传感器文件。
 
 ```yaml
 output:
@@ -120,7 +120,7 @@ ros:
   topics:
     camera:
       topic: /camera/image_raw
-      msg_type: sensor_msgs/Image
+      msg_type: sensor_msgs/msg/Image
       role: image
 cache:
   defaults_by_role:
@@ -191,7 +191,7 @@ pipelines:
 
 `pointcloud_motion_compensation` 需要点级时间戳、参考帧，以及覆盖点云时间范围和参考时刻的至少两帧定位数据；`pose_wait_timeout_ms` 默认 `0`，可配置等待覆盖，`localization_margin_ms` 默认 `200`，用于扩大定位查询范围。`required` 默认 `true`，缺少时间戳或定位覆盖时跳过样本；设为 `false` 时可返回 warning 并继续，但不会生成补偿后的输出。`use_base_frame` 默认 `false`；demo 显式设为 `true`，供保存节点使用。`pointcloud_transform` 只使用 `sensor_topic` 对应的静态外参转换到 `base`，不需要点级时间戳或定位数据。
 
-`speed_gate` 要求 `inputs.reference_frame` 指向参考帧，`config.source` 引用 `role: vehicle_status` 的 topic。该 role 从 `vcu_msgs/ICCPStatus` 的 `Current_Speed` 提取 m/s 速度，使用正数 `header.stamp` 作为源时间戳，并保留原始消息。demo 的车速缓存保留 100 帧、2 秒。节点按源时间戳选取不晚于参考帧的最近状态，忽略到达顺序，不额外等待消息；两者必须使用同一时间基准。
+`speed_gate` 要求 `inputs.reference_frame` 指向参考帧，`config.source` 引用 `role: vehicle_status` 的 topic。该 role 按 `speed_field` 从消息读取数值，按 `speed_unit` 转为 m/s，并使用正数 `header.stamp`。demo 使用 `Odometry` 的 `twist.twist.linear.x`。定位 role 使用 `Odometry` 结构，位姿须对应采集使用的父子坐标系。demo 的车速缓存保留 100 帧、2 秒。节点按源时间戳选取不晚于参考帧的最近状态，忽略到达顺序，不额外等待消息；两者必须使用同一时间基准。
 
 ```yaml
 - node_id: speed_gate
@@ -288,7 +288,7 @@ raw_recording:
 
 `speed_source: null` 显式关闭车速门控，不等待车速消息，不检查速度门槛或车速新鲜度；`min_abs_speed_mps` 此时不生效。指定 vehicle_status 来源时，阈值为 0 仍需有效状态。关闭门控后媒体同步、源时钟周期跟踪、写入队列和定位记录继续工作；输入恢复不使用车速流参与周期和双控制流判定，`speed_max_age_ms` 仍作为输入新鲜度判断的时间参数。manifest 保存该 null 设置。
 
-[回放测试配置](../demo/custom_nuscenes_test.yaml) 只声明五相机、五雷达和 `/localization`，关闭车速门控，预检查窗口为 5000 ms，输出到 `~/DATA_COLLECT_TEST`；其相机映射、同步窗口、标定及存储限制沿用正式 custom 配置。使用时需提供 ROS Noetic 和 `igv_msgs/location` 消息定义，不读取 bag 文件或修改 ROS 消息环境。
+[回放测试配置](../demo/custom_nuscenes_test.yaml) 只声明五相机、五雷达和 `/localization`，关闭车速门控，预检查窗口为 5000 ms，输出到 `~/DATA_COLLECT_TEST`；其相机映射、同步窗口、标定及存储限制沿用正式 custom 配置。使用时向采集端发布 Humble 消息，可使用标准数据源或 `ros2 bag play`。普通 DAG 在快退或循环重播前结束当前会话，随后另起会话，避免时间戳文件名重复。
 
 `max_fps` 默认 `null`，跟随输入频率；正有限值限制选中的媒体组频率，限频只依据主参考源时间和上一已接纳组的时间间隔。`min_abs_speed_mps` 默认 0.01，要求非负有限且可用 float32 表示；相等时通过。示例选择 0，停车也可采集。车速选择主参考源时间之前最近的消息，所选状态与主参考的源时间差须在 `speed_max_age_ms`（默认 500，正有限数）内，同时主参考到达前后该时限内须收到车速流消息；所选历史状态的接收时间不单独限制，以支持延迟相机和慢速回放；缺失状态允许等到组帧期限，低速/非有限速度直接跳过。媒体与车速须使用同一源时钟。
 
@@ -296,11 +296,11 @@ raw_recording:
 
 ROS 回调只维护有界缓存和主参考候选，不做编码或阻塞等待。`runtime.main_frame_queue_size` 限制候选数量（示例 32），媒体缓存仍受配置的 `max_frames/max_age_sec` 约束。`raw_recording.queue_size` 默认 **32 个完整组，含正在写入的组**，必须为正整数；写盘协调线程按组提交，`runtime.node_workers` 个媒体线程处理一组内的图像和雷达（示例 4），不跨组堆积线程池任务。
 
-ROS 接收参数在每路 `ros.topics.<key>` 配置，适用于所有 pipeline；省略时保留 50 条消息、16 MiB 读缓冲的默认值。custom 示例的全部相机/雷达选择 `subscriber_queue_size: 1`、`subscriber_buff_size_bytes: 67108864`（64 MiB）；定位/车速保留默认值。读缓冲应容纳单条大消息。消息队列只能裁减已读入的完整消息，不能单独消除 TCP 已积压的数据。
+连续采集 demo 的相机和雷达使用 `qos.depth: 1`，定位和车速使用默认值。随包 demo 的相机显式配置 `reliable`，用于模拟数据源。DDS 历史深度由订阅配置控制，媒体组写盘队列独立计数。
 
 `input_recovery.enabled` 默认 true（布尔值），`confirm_ms` 默认 500、`retry_interval_ms` 默认 2000，后两者为正有限毫秒数。开启后，若新鲜输入缓存的最早源时间已超过候选允许的最晚时间，或车速历史已整体越过主参考，立即跳过这个不可能匹配的候选，计入 `skip_reasons.raw_input_expired` 并以 `input_expired` 切段。判定使用保留历史而不是仅比较最新帧，正常乱序到达仍可等待共享组帧期限。
 
-独立监测线程检查最新输入头和各级参考的累计窗口，只有输入仍在新鲜接收、源时间证明存在滞后，而且持续达到 `confirm_ms` 且同期无新完整组接纳时，才以 `input_lag` 结束片段并停止接纳。低速过滤或写队列排空期间跳过积压监测；主动限频产生的正常间隔本身不构成源时间滞后的证据。全部已接纳组及定位写完后，内部命令通过应用命令队列提交；独立 ROS 管理线程仅重建受影响的输入订阅。同一实际 ROS topic 的所有内部 key 一起重建，清理这些 key 的缓存，保留其他路的新周期缓存。回调代次检查拒绝旧连接迟到的数据，订阅管理不阻塞控制线程或持有录制锁执行 ROS 操作。
+独立监测线程检查最新输入头和各级参考的累计窗口，只有输入仍在新鲜接收、源时间证明存在滞后，而且持续达到 `confirm_ms` 且同期无新完整组接纳时，才以 `input_lag` 结束片段并停止接纳。低速过滤或写队列排空期间跳过积压监测；主动限频产生的正常间隔本身不构成源时间滞后的证据。全部已接纳组及定位写完后，内部命令通过应用命令队列提交；ROS Executor 重建受影响的输入订阅。同一实际 ROS topic 的所有内部 key 一起重建，清理这些 key 的缓存，保留其他路的新周期缓存。回调代次检查拒绝旧连接迟到的数据，订阅管理不阻塞控制线程或持有录制锁执行 ROS 操作。
 
 恢复任务最多一个在途；失败或再次证实积压时，按 `retry_interval_ms` 的最小间隔持续重试，不因次数耗尽而结束 session。状态保持 RUNNING，日志记录受影响 key、源时间、接收年龄和周期；`last_error` 以 `input_recovery:` 报警，warnings 计数累加，session 的 warnings 列表仅保留最新一条尚未解除的恢复报警。接纳下一完整组时，从列表移除恢复报警，并仅在 last_error 仍为该报警时清空它；其他错误和累计 warning 计数保留。手动 pause 取消待恢复请求；stop、session 替换和 shutdown 使旧请求失效，进行中的订阅操作不会恢复已暂停/停止的采集。永久时钟偏移或上游持续过慢可能保持 RUNNING 并反复报警，需检查计数和日志；该机制不保证无缺帧。`enabled: false` 关闭提前过期跳过和自动重建，保留正常同步等待及周期隔离。
 
@@ -335,7 +335,7 @@ JPEG 质量为 95，保留源尺寸、方向和畸变。NPZ 的 `data` 为原始
 
 ## 5. 资源与打包
 
-ROS 安装、Master、自定义消息包、传感器 topic、标定源文件和模型权重由运行环境提供。节点类型使用源码中的固定注册表。
+ROS2 安装、自定义消息包、传感器 topic、标定源文件和模型权重由运行环境提供。节点类型使用源码中的固定注册表。
 
 构建后端在 wheel 中生成 `data_collect_dag/_demo.zip`，收录 demo YAML 和 `calibration/` 下的 JSON；源码包通过 `MANIFEST.in` 收录同一组模板。模型权重、ROS bag 和采集输出不打包。`init` 会创建 `models/` 目录并将配置中的模型路径改为其中的绝对路径，但不会提供模型权重；运行 `fps_with_yolo` 前需自行放入兼容的 `yolo26m.pt`。`init` 从可编辑 checkout 或安装包资源导出模板；安装及升级不修改已导出的配置。
 

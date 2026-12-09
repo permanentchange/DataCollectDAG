@@ -1,4 +1,4 @@
-"""Raw session lifecycle and actual delivery production, without a ROS master."""
+"""Raw session lifecycle and actual delivery production, without an online ROS graph."""
 import csv
 import json
 import os
@@ -44,7 +44,7 @@ def make_app(root, seven=False, queue_size=32, min_speed=0.01,
         raw["input_recovery"] = input_recovery
     if seven:
         for key in ("camera_six", "camera_seven"):
-            payload["ros"]["topics"][key] = {"topic": "/"+key, "msg_type": "sensor_msgs/Image", "role": "image"}
+            payload["ros"]["topics"][key] = {"topic": "/"+key, "msg_type": "sensor_msgs/msg/Image", "role": "image"}
             raw["cameras"].append(key)
             raw["sync"]["rules"][key] = {"reference_key": "front_ext_camera", "min_offset_ms": -20, "max_offset_ms": 20}
     if not storage_names:
@@ -208,8 +208,10 @@ def test_sync_timeout_splits_without_publishing_partial_groups(tmp_path):
         speed(s,EPOCH,0); poses(s)
         observations(s,EPOCH+100_000_000)
         wait_until(lambda:s.metrics.metrics.samples_saved == 1)
+        speed(s, EPOCH + 200_000_000, 0)
         observations(s,EPOCH+200_000_000,missing_camera=True)
         wait_until(lambda:s.metrics.metrics.skip_reasons.get('raw_sync_timeout',0) == 1)
+        speed(s, EPOCH + 300_000_000, 0)
         observations(s,EPOCH+300_000_000)
         wait_until(lambda:s.metrics.metrics.samples_saved == 2)
     finally:
