@@ -13,6 +13,14 @@ sys.path.insert(0, str(ROOT / "src"))
 
 def sensor_message(role, message_type, stamp_ns, elapsed, image_size):
     message = message_type()
+    if role == "localization" and hasattr(message, "car_pose"):
+        message.timestamp = stamp_ns
+        message.status = 1
+        message.state = "ok"
+        message.car_pose.position.x = elapsed
+        message.car_pose.orientation.w = 1.0
+        message.vel.x = 1.0
+        return message
     message.header.stamp.sec, message.header.stamp.nanosec = divmod(stamp_ns, 1_000_000_000)
     message.header.frame_id = "demo_world" if role in {"localization", "odometry"} else "demo_sensor"
     if role == "image":
@@ -36,6 +44,8 @@ def sensor_message(role, message_type, stamp_ns, elapsed, image_size):
         message.data = b"".join(struct.pack("<fffd", x, y, z, stamp_ns / 1e9)
                                 for x, y, z in [(5, 0, 0), (6, 0.5, 0), (7, -0.5, 0)])
         message.is_dense = True
+    elif role == "vehicle_status" and hasattr(message, "current_speed"):
+        message.current_speed = 1.0
     elif role in {"localization", "odometry", "vehicle_status"}:
         message.header.frame_id = "demo_world"
         message.child_frame_id = "base_link"

@@ -245,7 +245,7 @@ python3 tools/toolkit.py ros record --config demo/cfg.yaml -o sensors --dry-run
 
 ### 模拟数据源
 
-在单独终端启动标准 ROS2 消息发布，用同一配置和 DDS 域启动采集。完整 DAG 示例需要 `ros-humble-nmea-msgs`。
+在单独终端启动模拟 ROS2 消息发布，用同一配置和 DDS 域启动采集。实车 demo 使用车辆自定义消息，运行前须加载车辆工作空间；如仅有标准 Humble 消息，可在测试配置中将 NMEA 改为 `nmea_msgs/msg/Sentence`（需安装 `ros-humble-nmea-msgs`）、定位改为 `nav_msgs/msg/Odometry`、车速改为 `nav_msgs/msg/Odometry`（`speed_field: twist.twist.linear.x`、`speed_unit: m/s`）。
 
 ```bash
 source /opt/ros/humble/setup.bash

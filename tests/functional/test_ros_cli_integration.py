@@ -236,12 +236,25 @@ def _replay_bag_at_double_speed(bag, ros_env):
             executor.shutdown(timeout_sec=1)
 
 
+def use_standard_demo_messages(raw):
+    # CI has stock Humble interfaces, not the vehicle's custom packages.
+    topics = raw["ros"]["topics"]
+    if "bdstar_nmea" in topics:
+        topics["bdstar_nmea"]["msg_type"] = "nmea_msgs/msg/Sentence"
+    if "localization" in topics:
+        topics["localization"]["msg_type"] = "nav_msgs/msg/Odometry"
+    if "iccp_status" in topics:
+        topics["iccp_status"].update(msg_type="nav_msgs/msg/Odometry",
+                                     speed_field="twist.twist.linear.x", speed_unit="m/s")
+
+
 def test_raw_demo_collects_and_exports_standard_messages(tmp_path, ros_env):
     import yaml
     from tools.nuscenes.export import export_dataset
     from tools.nuscenes.preview import generate_preview
 
     raw = yaml.safe_load(Path("demo/custom_nuscenes_test.yaml").read_text())
+    use_standard_demo_messages(raw)
     raw["output"] = {"root_dir": str(tmp_path / "output")}
     config = write_payload(tmp_path, raw)
     producer = subprocess.Popen([sys.executable, "tools/publish_demo.py", "--config", str(config)], env=ros_env)
@@ -302,6 +315,7 @@ def test_standard_demo_dag_saves_samples(tmp_path, ros_env):
     import yaml
 
     raw = yaml.safe_load(Path("demo/cfg.yaml").read_text())
+    use_standard_demo_messages(raw)
     raw["output"] = {"root_dir": str(tmp_path / "output")}
     raw["runtime"]["debug"] = False
     raw["pipelines"]["fps_undist_nomotion"]["time_delay_ms"] = 5000

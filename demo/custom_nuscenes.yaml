@@ -97,7 +97,7 @@ ros:
       topic: /iccp_status
       msg_type: vcu_msgs/msg/ICCPStatus
       role: vehicle_status
-      speed_field: Current_Speed
+      speed_field: current_speed
       speed_unit: m/s
       sensor_name: ICCP_STATUS
 cache:

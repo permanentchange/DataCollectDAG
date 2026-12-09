@@ -7,7 +7,7 @@
 ## 环境要求
 
 - Ubuntu 22.04 x86_64 和系统 Python 3.10。使用 `venv` 创建 `~/venvs/dcd`，安装和运行均使用该环境。
-- 启动及控制需要 ROS2 Humble。应用启动加载配置中所有 topic 的消息类型，自定义消息须先构建并加载工作空间。运行 `demo/cfg.yaml` 还需安装 `ros-humble-nmea-msgs`。
+- 启动及控制需要 ROS2 Humble。应用启动加载配置中所有 topic 的消息类型，自定义消息须先构建并加载工作空间。实车 `demo/cfg.yaml` 需要 `bdstar/msg/String`、`vcu_msgs/msg/ICCPStatus` 和 `igv_msgs/msg/Location`；请加载车辆工作空间。
 - 基础 pip 依赖为 NumPy、PyYAML、Pillow。图像处理可复用系统 OpenCV 4.2 或更新版本。缺少 `cv2` 时可通过 apt 安装 `python3-opencv`，也可选择 `opencv` extra。
 - 源码安装和构建使用 `--no-build-isolation`，复用已有的 `setuptools>=45.2.0` 和 `wheel>=0.34.2`。采用 PEP 660 的 pip 可编辑安装需要 setuptools 64 或更高版本。
 
@@ -192,7 +192,7 @@ data_collect_dag clean --config CFG --keep-days N
 | `fps_with_yolo` | YOLO 筛选后保存去畸变图像及运动补偿点云 | YOLO |
 | `compare_motion` | 去畸变图像，补偿／未补偿点云分别写入两个数据集 | 无 |
 
-五个保存 pipeline 的活动时长上限为 6000 秒，均先按车速筛选再限频：绝对速度低于 0.01 m/s，或主帧前 500 ms 内无有效状态时跳过。`init` 预检查车速 topic，但停车仍同步。预检查窗口为 600000 ms；`fps_undist_nomotion` 检查五相机、五雷达和 `/iccp_status`，其他 pipeline 共检查 15 路。demo 的车速与定位使用 `nav_msgs/msg/Odometry`。用仓库中的 [模拟数据源](tools/README.md#模拟数据源) 可运行示例。
+五个保存 pipeline 的活动时长上限为 6000 秒，均先按车速筛选再限频：绝对速度低于 0.01 m/s，或主帧前 500 ms 内无有效状态时跳过。`init` 预检查车速 topic，但停车仍同步。预检查窗口为 600000 ms；`fps_undist_nomotion` 检查五相机、五雷达和 `/iccp_status`，其他 pipeline 共检查 15 路。demo 的车速与定位使用 `vcu_msgs/msg/ICCPStatus` 的 `current_speed` 和 `igv_msgs/msg/Location`；运行时仍支持标准 Odometry。用仓库中的 [模拟数据源](tools/README.md#模拟数据源) 可运行示例。
 
 默认标定为 `demo/calibration/sa4/cali.json`。`fps_with_yolo` 另需 `demo/models/yolo26m.pt` 和 YOLO extra，示例 `device: gpu` 需要 CUDA。配置不会热加载；修改后重启。仓库内相对路径以当前工作目录为准，通常从仓库根目录启动。
 

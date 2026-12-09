@@ -57,6 +57,24 @@ def require_positive_stamp_ns(msg: Any) -> int:
     return value
 
 
+def resolve_localization_time_ns(msg: Any) -> int:
+    raw_value = getattr(msg, "timestamp", None)
+    if raw_value is not None:
+        value = int(raw_value)
+        # Match the ROS1 localization timestamp convention: epoch s/ms/us/ns.
+        if value >= 10**17:
+            return value
+        if value >= 10**14:
+            return value * 1_000
+        if value >= 10**11:
+            return value * 1_000_000
+        if value >= 10**8:
+            return value * 1_000_000_000
+    if getattr(getattr(msg, "header", None), "stamp", None) is not None:
+        return require_positive_stamp_ns(msg)
+    raise ValueError("localization requires a valid epoch timestamp")
+
+
 def frame_from_ros_message(
     topic_key: str, ros_topic: str, role: str, sensor_name: str, msg: Any,
     speed_field: Optional[str] = None, speed_unit: Optional[str] = None,
@@ -85,6 +103,23 @@ def frame_from_ros_message(
             linear_acceleration_xyz=np.array([msg.linear_acceleration.x, msg.linear_acceleration.y, msg.linear_acceleration.z], dtype=np.float64),
             angular_velocity_xyz=np.array([msg.angular_velocity.x, msg.angular_velocity.y, msg.angular_velocity.z], dtype=np.float64),
             quaternion_xyzw=np.array([msg.orientation.x, msg.orientation.y, msg.orientation.z, msg.orientation.w], dtype=np.float64),
+            raw_msg_ref=msg,
+        )
+    if role == "localization" and hasattr(msg, "car_pose"):
+        source_ns = resolve_localization_time_ns(msg)
+        meta = FrameMeta(topic_key, ros_topic, sensor_name, role, source_ns, receive_ns,
+                         getattr(getattr(msg, "header", None), "frame_id", ""))
+        pose = msg.car_pose
+        return LocalizationFrame(
+            meta=meta,
+            position_xyz=np.array([pose.position.x, pose.position.y, pose.position.z], dtype=np.float64),
+            quaternion_xyzw=normalize_quaternion_xyzw(
+                np.array([pose.orientation.x, pose.orientation.y, pose.orientation.z, pose.orientation.w], dtype=np.float64)
+            ),
+            linear_velocity_xyz=np.array([msg.vel.x, msg.vel.y, msg.vel.z], dtype=np.float64),
+            angular_velocity_xyz=np.array([msg.gyr.x, msg.gyr.y, msg.gyr.z], dtype=np.float64),
+            status=int(getattr(msg, "status", 0)),
+            state=str(getattr(msg, "state", "")),
             raw_msg_ref=msg,
         )
     if role in ("odometry", "localization"):

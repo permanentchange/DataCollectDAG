@@ -191,7 +191,7 @@ pipelines:
 
 `pointcloud_motion_compensation` 需要点级时间戳、参考帧，以及覆盖点云时间范围和参考时刻的至少两帧定位数据；`pose_wait_timeout_ms` 默认 `0`，可配置等待覆盖，`localization_margin_ms` 默认 `200`，用于扩大定位查询范围。`required` 默认 `true`，缺少时间戳或定位覆盖时跳过样本；设为 `false` 时可返回 warning 并继续，但不会生成补偿后的输出。`use_base_frame` 默认 `false`；demo 显式设为 `true`，供保存节点使用。`pointcloud_transform` 只使用 `sensor_topic` 对应的静态外参转换到 `base`，不需要点级时间戳或定位数据。
 
-`speed_gate` 要求 `inputs.reference_frame` 指向参考帧，`config.source` 引用 `role: vehicle_status` 的 topic。该 role 按 `speed_field` 从消息读取数值，按 `speed_unit` 转为 m/s，并使用正数 `header.stamp`。demo 使用 `Odometry` 的 `twist.twist.linear.x`。定位 role 使用 `Odometry` 结构，位姿须对应采集使用的父子坐标系。demo 的车速缓存保留 100 帧、2 秒。节点按源时间戳选取不晚于参考帧的最近状态，忽略到达顺序，不额外等待消息；两者必须使用同一时间基准。
+`speed_gate` 要求 `inputs.reference_frame` 指向参考帧，`config.source` 引用 `role: vehicle_status` 的 topic。该 role 按 `speed_field` 从消息读取数值，按 `speed_unit` 转为 m/s，并使用正数 `header.stamp`。实车 demo 使用 `vcu_msgs/msg/ICCPStatus` 的 `current_speed`（m/s）。定位 role 支持 `igv_msgs/msg/Location` 的 `car_pose`、`vel`、`gyr`、`status`、`state` 和 `timestamp`（沿用 ROS1 的 epoch 秒／毫秒／微秒／纳秒量级转换），也支持标准 `Odometry` 结构及其 `header.stamp`；位姿须对应采集使用的父子坐标系。demo 的车速缓存保留 100 帧、2 秒。节点按源时间戳选取不晚于参考帧的最近状态，忽略到达顺序，不额外等待消息；两者必须使用同一时间基准。
 
 ```yaml
 - node_id: speed_gate

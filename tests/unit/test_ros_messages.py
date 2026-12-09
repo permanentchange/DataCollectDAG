@@ -129,6 +129,48 @@ def test_frame_from_ros_localization_message():
     np.testing.assert_allclose(frame.quaternion_xyzw, [0, 0, 0, 1])
 
 
+def test_frame_from_ros_iccp_status_message():
+    msg = SimpleNamespace(header=SimpleNamespace(stamp=Stamp(1000), frame_id="base"), current_speed=1.25)
+    frame = frame_from_ros_message("iccp_status", "/iccp_status", "vehicle_status", "vcu", msg, "current_speed", "m/s")
+    assert frame.speed_mps == 1.25
+    assert frame.meta.source_timestamp_ns == 1000
+
+
+@pytest.mark.parametrize("timestamp, expected_ns", [
+    (1_782_380_245, 1_782_380_245_000_000_000),
+    (1_782_380_245_486, 1_782_380_245_486_000_000),
+    (1_782_380_245_486_758, 1_782_380_245_486_758_000),
+    (1_782_380_245_486_758_123, 1_782_380_245_486_758_123),
+])
+def test_frame_from_ros_igv_location_message(timestamp, expected_ns):
+    msg = SimpleNamespace(
+        timestamp=timestamp, status=1, state="ok",
+        car_pose=SimpleNamespace(
+            position=SimpleNamespace(x=1.0, y=2.0, z=3.0),
+            orientation=SimpleNamespace(x=0.0, y=0.0, z=0.0, w=2.0),
+        ),
+        vel=SimpleNamespace(x=4.0, y=5.0, z=6.0),
+        gyr=SimpleNamespace(x=7.0, y=8.0, z=9.0),
+    )
+    frame = frame_from_ros_message("localization", "/localization", "localization", "localization", msg)
+    assert frame.meta.source_timestamp_ns == expected_ns
+    assert frame.meta.frame_id == ""
+    assert frame.status == 1
+    assert frame.state == "ok"
+    assert frame.raw_msg_ref is msg
+    np.testing.assert_allclose(frame.position_xyz, [1, 2, 3])
+    np.testing.assert_allclose(frame.quaternion_xyzw, [0, 0, 0, 1])
+    np.testing.assert_allclose(frame.linear_velocity_xyz, [4, 5, 6])
+    np.testing.assert_allclose(frame.angular_velocity_xyz, [7, 8, 9])
+
+
+@pytest.mark.parametrize("timestamp", [None, 0, 1, -1])
+def test_headerless_location_requires_valid_epoch_timestamp(timestamp):
+    msg = SimpleNamespace(timestamp=timestamp, car_pose=None)
+    with pytest.raises(ValueError, match="valid epoch timestamp"):
+        frame_from_ros_message("localization", "/localization", "localization", "localization", msg)
+
+
 def test_frame_from_ros_nmea_message():
     msg = SimpleNamespace(
         header=SimpleNamespace(stamp=Stamp(1000), frame_id="gps"),
