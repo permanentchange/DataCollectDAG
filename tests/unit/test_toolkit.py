@@ -17,7 +17,6 @@ from tools.lib.bev import height_grid
 from tools.lib.cloud_io import load_point_cloud
 from tools.lib.geometry import project_camera_points
 from tools.lib.projection import render
-from tools.lib.ros import offsets, summarize
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -140,9 +139,7 @@ def test_offline_viewer(tmp_path):
     assert path.with_suffix('.html').read_text()==first
 
 
-def test_sync_and_monitor_reports(tmp_path):
-    assert offsets([2.,1.],[2.01,1.01])==pytest.approx([10,10])
-    assert summarize('/main',[],{'/sensor':[]})['topics']['/sensor']['abs_max_ms'] is None
+def test_monitor_reports(tmp_path):
     csv=tmp_path/'monitor.csv';csv.write_text('timestamp,elapsed_s,gpu_pct\nt,0,10\nt,1,\nt,2,30\n')
     out=tmp_path/'summary.json'
     assert invoke('monitor','report',csv,'--json',out).returncode==0
@@ -163,11 +160,9 @@ def test_stalled_monitor_producer_is_bounded():
 
 
 def test_help_and_operational_dry_runs(tmp_path):
-    for args in [('cloud','view'),('yolo','filter'),('monitor','jetson'),('ros','sync'),('calibration','convert')]:
+    for args in [('cloud','view'),('yolo','filter'),('monitor','jetson'),('calibration','convert')]:
         result=invoke(*args,'--help',cwd='/tmp');assert result.returncode==0,result.stderr
-    assert invoke('ros','record','--split-duration','0.5','--dry-run').returncode==2
-    result=invoke('ros','record','--dry-run')
-    assert result.returncode==0 and '/iccp_status' in result.stdout
+    assert invoke('ros', 'record', '--help').returncode == 2
 
 
 @pytest.mark.parametrize('shape,boxes,failed,code', [((768,960),True,False,0),((360,640),True,False,0),((10,10),True,False,1),((768,960),False,False,0),((768,960),True,True,1)])
@@ -190,13 +185,6 @@ def test_yolo_uses_presets_and_reports_failures(tmp_path, monkeypatch, shape, bo
     if boxes and not failed and shape in ((768,960),(360,640)):
         assert records[0]['passed'] and records[0]['objects'][0]['class']=='person'
     else: assert records==[]
-
-
-def test_sync_rejects_path_without_bag_metadata(tmp_path):
-    from tools.lib.ros import read_bag
-
-    with pytest.raises(ValueError, match="metadata.yaml"):
-        read_bag(str(tmp_path), ["/a", "/b"])
 
 
 def test_monitor_duration_even_without_first_sample(tmp_path, monkeypatch):
@@ -223,7 +211,7 @@ class Block(importlib.abc.MetaPathFinder):
             raise AssertionError(fullname)
 sys.meta_path.insert(0,Block())
 from tools.lib.cli import main
-for args in [[],['cloud','view','--help'],['yolo','filter','--help'],['ros','sync','--help']]:
+for args in [[],['cloud','view','--help'],['yolo','filter','--help']]:
     try: main(args)
     except SystemExit as exc: assert exc.code==0
 '''

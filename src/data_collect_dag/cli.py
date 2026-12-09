@@ -100,6 +100,8 @@ def main() -> int:
         print(f"Error: {exc}", file=sys.stderr)
     except Exception as exc:
         command = args.run_command if args.command == "run" else args.command
+        if args.command == "tools":
+            command = f"tools ros {args.ros_tool}"
         action = {
             "launch": "background launch" if getattr(args, "background", False) else "collection startup",
             "init": "configuration export",
@@ -161,6 +163,9 @@ def build_parser() -> argparse.ArgumentParser:
             help="ROS connection timeout (default: 5 seconds)",
         )
         command.set_defaults(handler=_control)
+    from data_collect_dag.ros_tools import add_ros_tools
+
+    add_ros_tools(commands)
     return parser
 
 

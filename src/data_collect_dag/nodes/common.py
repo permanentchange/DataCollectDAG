@@ -10,6 +10,7 @@ from data_collect_dag.models import LocalizationFrame, NodeOutcome, NodeResult, 
 from data_collect_dag.nodes.base import BaseNode
 from data_collect_dag.ros_messages import ensure_pointcloud_frame_parsed
 from data_collect_dag.sample_context import MissingContextKeyError
+from data_collect_dag.sync_window import offset_bounds
 from data_collect_dag.transforms import (
     build_transform_matrix,
     invert_transform,
@@ -127,8 +128,7 @@ class TimeSyncNode(BaseNode):
             stamp = reference_frame.meta.source_timestamp_ns
             deadline = sample.metadata.get("received_monotonic", time.monotonic()) + wait_timeout_ms / 1000
             frame, detail = self.session.cache.wait_window(
-                source, stamp, math.ceil(self.config["min_offset_ms"] * 1e6),
-                math.floor(self.config["max_offset_ms"] * 1e6), deadline,
+                source, stamp, *offset_bounds(self.config), deadline,
                 sample.metadata.get("input_generation", self.session.cache.generation),
             )
         elif strategy == "nearest":

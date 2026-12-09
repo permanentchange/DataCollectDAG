@@ -8,6 +8,7 @@
 - [运行参考](docs/architecture.md)：配置、节点、执行、存储和输出契约。
 - [ROS 控制接口](docs/ros_external_system_architecture.md)：命令、状态、生命周期和外部结果确认。
 - [工具指南](tools/README.md)：仓库工具参数及工作流。
+- [ROS 工具使用说明](docs/ros_tools.md)：安装后的时间诊断及原始消息录包。
 
 行为变更须同步相关参考，区分静态验证、应用启动和会话 setup，说明何时写入文件及失败残留。依据实际 demo 图描述行为，不从 pipeline 名称推断；每项规则尽量在一个文档完整说明，其他位置链接引用。
 
@@ -22,6 +23,7 @@
 | 配置与类型 | `config.py`、`models.py`、`status.py`；`config_summary.py` 生成离线摘要 |
 | 节点 | `nodes/`；新增类型注册到轻量 `node_registry.py::NODE_TYPES` |
 | ROS | `ros_adapter.py`、`ros_messages.py`、`ros_env.py` |
+| 已安装 ROS 工具 | `ros_tools.py`、`ros_observe.py`、`timing_report.py`、`sync_report.py` |
 | 图像依赖 | `camera_calibration.py` 共享畸变校验，`opencv_compat.py` 延迟加载 OpenCV |
 | 连续采集 | `recording.py`、`recording_files.py`、`nodes/recording.py`、`raw_data.py`、`input_recovery.py` |
 | 输出 | `storage.py` 容量及清理，`summary.py` 摘要 |
@@ -84,7 +86,7 @@ PYTHONPATH=src python3 -m data_collect_dag inspect --config demo/cfg.yaml --pipe
 
 ### 工具
 
-- 工具只在仓库运行，不增加安装入口或基础推理依赖。根／组帮助保持轻量，叶子帮助也不加载可选 ROS、Plotly、Open3D、Ultralytics。
+- ROS 时间诊断及录包通过已安装 CLI 运行，其他工具通过源码仓库运行。根／组帮助保持轻量，叶子帮助也不加载可选 ROS、Plotly、Open3D、Ultralytics。
 - 数据集导出仅硬链接，不静默复制；dry-run 完成索引／预检而不创建输出。保持两个 YOLO 分辨率预设、标定输出及脚本参数兼容。
 - 点云 HTML 嵌入本地 Plotly；Custom nuScenes 使用原生 Canvas/JS/DecompressionStream，相对引用交付 JPEG，原图为不透明底层，不能描述为 Plotly 页面或包含复制图片的独立包。
 - Custom nuScenes 投影按双方观测位姿对齐；CLI 范围／点径为 HTML 初始设置，可在页内调整，颜色和 BEV 为生成时预设。

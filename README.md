@@ -52,7 +52,7 @@ python3 -m pip install --no-build-isolation \
   /path/to/data_collect_dag-0.7.0-py3-none-any.whl
 ```
 
-whl 包含程序、demo YAML 和车辆标定模板，不包含 ROS、模型权重、采集数据或仓库工具。安装 whl 本身不编译项目源码，但其依赖仍需满足；这不是包含全部依赖的离线安装包。
+whl 包含采集程序、ROS 工具命令、demo YAML 和车辆标定模板。ROS、模型权重、采集数据和源码工具由各自环境提供。安装 whl 本身不编译项目源码，但其依赖仍需满足；这不是包含全部依赖的离线安装包。
 
 ### 3. git clone 后本地安装
 
@@ -238,7 +238,15 @@ data_collect_dag clean --config ~/data_collect_config/cfg.yaml --keep-days 2
 
 ## 工具与开发
 
-[工具指南](tools/README.md) 维护仓库专用的点云查看、投影、数据集处理、标定转换、ROS 诊断、Jetson 监测及 Custom nuScenes 工具；它们不属于安装后的 CLI，也不由 `init` 导出。
+pip 安装后可直接运行 ROS 时间诊断与录包。按 [ROS 工具使用说明](docs/ros_tools.md) 查看在线、离线和 SA9 排查示例。
+
+```bash
+data_collect_dag tools ros timing --config ~/data_collect_config/cfg.yaml --pipeline raw --duration 30
+data_collect_dag tools ros sync --config ~/data_collect_config/cfg.yaml --pipeline raw --duration 30
+data_collect_dag tools ros record --config ~/data_collect_config/cfg.yaml --pipeline raw --output sa9_test
+```
+
+点云查看、投影、数据集处理、标定转换、Jetson 监测及 Custom nuScenes 通过源码仓库的现有入口运行。参数见 [仓库工具指南](tools/README.md)。
 
 ```bash
 source "$HOME/venvs/dcd/bin/activate"

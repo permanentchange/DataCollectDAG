@@ -75,13 +75,20 @@ def resolve_localization_time_ns(msg: Any) -> int:
     raise ValueError("localization requires a valid epoch timestamp")
 
 
+def source_timestamp_ns(msg: Any, role: str) -> int:
+    """Return the source time used by acquisition without converting payloads."""
+    if role == "localization" and hasattr(msg, "car_pose"):
+        return resolve_localization_time_ns(msg)
+    return require_positive_stamp_ns(msg)
+
+
 def frame_from_ros_message(
     topic_key: str, ros_topic: str, role: str, sensor_name: str, msg: Any,
     speed_field: Optional[str] = None, speed_unit: Optional[str] = None,
 ) -> Any:
     receive_ns = time.time_ns()
+    source_ns = source_timestamp_ns(msg, role)
     if role == "image":
-        source_ns = require_positive_stamp_ns(msg)
         meta = FrameMeta(topic_key, ros_topic, sensor_name, role, source_ns, receive_ns, getattr(msg.header, "frame_id", ""))
         return ImageFrame(
             meta=meta,
@@ -92,11 +99,9 @@ def frame_from_ros_message(
             raw_msg_ref=msg,
         )
     if role == "pointcloud":
-        source_ns = require_positive_stamp_ns(msg)
         meta = FrameMeta(topic_key, ros_topic, sensor_name, role, source_ns, receive_ns, getattr(msg.header, "frame_id", ""))
         return PointCloudFrame(meta=meta, points_xyz=None, point_timestamps_ns=None, frame_name=topic_key, raw_msg_ref=msg)
     if role == "imu":
-        source_ns = require_positive_stamp_ns(msg)
         meta = FrameMeta(topic_key, ros_topic, sensor_name, role, source_ns, receive_ns, getattr(msg.header, "frame_id", ""))
         return ImuFrame(
             meta=meta,
@@ -106,7 +111,6 @@ def frame_from_ros_message(
             raw_msg_ref=msg,
         )
     if role == "localization" and hasattr(msg, "car_pose"):
-        source_ns = resolve_localization_time_ns(msg)
         meta = FrameMeta(topic_key, ros_topic, sensor_name, role, source_ns, receive_ns,
                          getattr(getattr(msg, "header", None), "frame_id", ""))
         pose = msg.car_pose
@@ -123,7 +127,6 @@ def frame_from_ros_message(
             raw_msg_ref=msg,
         )
     if role in ("odometry", "localization"):
-        source_ns = require_positive_stamp_ns(msg)
         meta = FrameMeta(topic_key, ros_topic, sensor_name, role, source_ns, receive_ns, msg.header.frame_id)
         pose = msg.pose.pose
         twist = msg.twist.twist
@@ -138,7 +141,6 @@ def frame_from_ros_message(
             raw_msg_ref=msg,
         )
     if role == "vehicle_status":
-        source_ns = require_positive_stamp_ns(msg)
         meta = FrameMeta(topic_key, ros_topic, sensor_name, role, source_ns, receive_ns, msg.header.frame_id)
         if speed_field is None:
             raise ValueError("vehicle_status requires speed_field")
@@ -149,7 +151,6 @@ def frame_from_ros_message(
             raise ValueError(f"{speed_field} must contain a numeric speed")
         return VehicleStatusFrame(meta=meta, speed_mps=float(value) / (3.6 if speed_unit == "km/h" else 1), raw_msg_ref=msg)
     if role == "nmea":
-        source_ns = require_positive_stamp_ns(msg)
         meta = FrameMeta(topic_key, ros_topic, sensor_name, role, source_ns, receive_ns, getattr(msg.header, "frame_id", ""))
         text = getattr(msg, "sentence", None)
         if text is None:

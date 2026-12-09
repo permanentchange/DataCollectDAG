@@ -171,6 +171,19 @@ from data_collect_dag.cli import main
 from data_collect_dag.config_templates import available_car_ids, read_templates
 sys.argv = ["data_collect_dag", "init", "exported"]
 assert main() == 0
+for words in (["tools"], ["tools", "ros"], *(
+        ["tools", "ros", name] for name in ("timing", "sync", "record"))):
+    sys.argv = ["data_collect_dag", *words, "--help"]
+    try:
+        main()
+    except SystemExit as exc:
+        assert exc.code == 0
+    else:
+        raise AssertionError("help did not terminate parsing")
+sys.argv = ["data_collect_dag", "tools", "ros", "record", "--config", "exported/cfg.yaml",
+            "--pipeline", "raw", "--dry-run"]
+assert main() == 0
+assert not Path("sensor_data").exists()
 for selection in ([], ["--pipeline", "fps_undist_nomotion"]):
     sys.argv = ["data_collect_dag", "inspect", "--config", "exported/cfg.yaml"] + selection
     assert main() == 0

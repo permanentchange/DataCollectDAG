@@ -310,6 +310,7 @@ raw_recordings/
 1. 用系统 Python 3.10 的 venv 安装，加载 Humble 及车辆消息工作空间，再执行 `data_collect_dag init data_collect_config --car-id SA9`。根据 `ros2 topic list -t`、`ros2 topic info -v TOPIC`、`ros2 interface show TYPE` 核对模板的实车相机接线、雷达和消息 QoS、车速字段及单位。核对定位和雷达所用时钟基准、点时间单位、坐标系、标定 topic 与相机方向；尤其检查 `image4` 至 `image7` 的物理位置。
 2. 将 `output.root_dir` 设到实际采集盘，按可用磁盘调整容量参数。ROS QoS 以发布端为准，使用 `inspect --config CONFIG --pipeline raw` 校验配置；测试时可缩短预检查窗口，并用真实录包或 [全尺寸模拟数据源](../tools/README.md#模拟数据源) 运行独立 DDS 域。
 3. 运行 `raw`，用 [Jetson 性能监测](../tools/README.md#jetson-性能监测) 同时记录 CPU、内存与磁盘。在输入约 10 Hz／140 Hz 时持续采集数分钟，再测试暂停、恢复和停止。在有积压的负载下对照多个 Recording 的 `duration_sec` 和 `end_reason`，用 `index.jsonl` 验证首末跨度 ≥10 秒、相邻主帧不超过 150 ms，并检查各组十路文件和 CSV 覆盖。用成功保存组数除以测试窗口内实际输入主帧数得到有效数据比例。
+   需要排查定位断层或同步偏差时，使用 [ROS 时间诊断与录包](ros_tools.md)。
 4. 以实测单组媒体字节、磁盘余量和 Jetson 可用内存选取保存预算。10 Hz、完全停写 10 秒时至少需容纳 101 组；按四张 1920×1080、一张 1920×1536 的 BGR8 及约 4.8 MB 点云，101 组约 3.6 GiB。为 DDS、同步缓存、编码、系统和同机任务另留余量。先用队列峰值、同步失败和编码／写入计时定位瓶颈，再改 DDS 深度、DAG／媒体线程或磁盘，保持同步和连续阈值。
 5. 停止并确认状态收尾，运行 [离线导出的 dry-run](../tools/README.md#custom-nuscenes-导出) 验证逐点时间与定位覆盖，通过后再导出并查看标定投影。
 
@@ -319,6 +320,6 @@ ROS2 安装、自定义消息包、传感器 topic、标定源文件和模型权
 
 构建后端在 wheel 中生成 `data_collect_dag/_demo.zip`，收录 demo YAML 和 `calibration/` 下的 JSON；源码包通过 `MANIFEST.in` 收录同一组模板。模型权重、ROS bag 和采集输出不打包。`init` 会创建 `models/` 目录并将配置中的模型路径改为其中的绝对路径，但不会提供模型权重；运行 `fps_with_yolo` 前需自行放入兼容的 `yolo26m.pt`。`init` 从可编辑 checkout 或安装包资源导出模板；安装及升级不修改已导出的配置。
 
-`tools/` 需要源码 checkout，不属于安装包入口或配置模板。通用点云 `cloud view` 把本地 Plotly JavaScript 嵌入 HTML；Custom nuScenes 查看器使用浏览器原生 Canvas 和 gzip 解压，不依赖 Plotly。压缩 PCD 与 YOLO 分别按需加载 Open3D 和 Ultralytics，不增加基础安装的推理依赖。Xtreme1 投影工具支持 pinhole/equidistant；Custom nuScenes 查看器按交付参数支持 opencv_pinhole、opencv_rational、opencv_fisheye。
+采集相关的 ROS 工具随 Python 包安装。仓库 `tools/` 下的其他工具通过源码 checkout 使用。通用点云 `cloud view` 把本地 Plotly JavaScript 嵌入 HTML；Custom nuScenes 查看器使用浏览器原生 Canvas 和 gzip 解压，不依赖 Plotly。压缩 PCD 与 YOLO 分别按需加载 Open3D 和 Ultralytics，不增加基础安装的推理依赖。Xtreme1 投影工具支持 pinhole/equidistant；Custom nuScenes 查看器按交付参数支持 opencv_pinhole、opencv_rational、opencv_fisheye。
 
 模板读取和导出实现在 `config_templates.py`。Python 接口为 `export_config_templates(destination: Path, force: bool = False, car_id: Optional[str] = None) -> Path`，返回展开用户目录并解析后的目标路径。不指定车辆时导出全部标定并选择 SA4；指定车辆时只导出对应标定，配置和模型引用改为绝对路径。覆盖前检查目标路径，每个模板文件以原子替换方式更新；无关文件、未选择车辆的标定及模型权重保留。CLI 初始化成功后使用实际导出的配置显示路径、车辆和 pipeline 名称。

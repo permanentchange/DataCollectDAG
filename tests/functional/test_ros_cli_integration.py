@@ -168,26 +168,85 @@ def test_qos_precheck_reports_incompatible_publisher(tmp_path, ros_env):
             wait_status(ros_env, "IDLE", error="incompatible QoS")
 
 
+def test_live_timing_reports_source_gaps_in_callback_order(tmp_path, ros_env):
+    from data_collect_dag.ros_env import qos_profile, ros_node
+    from sensor_msgs.msg import Image
+
+    config = write_payload(tmp_path, minimal_config(tmp_path))
+    report_path = tmp_path / "live.json"
+    with ros_node("dcd_timing_publisher") as node:
+        publisher = node.create_publisher(Image, "/camera", qos_profile(10, "reliable", "volatile"))
+        command = [sys.executable, "-m", "data_collect_dag", "tools", "ros", "timing",
+                   "--config", str(config), "--topic", "/camera", "--duration", "2",
+                   "--gap-ms", "30", "60", "100", "--json", str(report_path)]
+        child = subprocess.Popen(command, env=ros_env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        try:
+            wait_until(lambda: publisher.get_subscription_count() > 0, timeout=6)
+            for offset_ms in (0, 7, 14, 45, 106, 207, None):
+                message = Image()
+                if offset_ms is not None:
+                    message.header.stamp.sec = 1_700_000_000
+                    message.header.stamp.nanosec = offset_ms * 1_000_000
+                publisher.publish(message)
+                time.sleep(.025)
+            output, _ = child.communicate(timeout=6)
+            assert child.returncode == 3, output
+        finally:
+            terminate_process(child.pid)
+            child.wait(timeout=3)
+    report = json.loads(report_path.read_text())
+    stream = report["topics"]["camera"]
+    assert report["receive_interval_basis"] == "callback_monotonic_clock"
+    assert stream["messages"] == 7 and stream["invalid_source_timestamps"] == 1
+    assert [entry["count"] for entry in stream["source_thresholds"]] == [3, 2, 1]
+    assert stream["receive_interval_count"] == 6 and stream["source_interval_count"] == 5
+
+
+def test_live_timing_explains_incompatible_qos(tmp_path, ros_env):
+    from data_collect_dag.ros_env import qos_profile, ros_node
+    from sensor_msgs.msg import Image
+
+    raw = minimal_config(tmp_path)
+    raw["ros"]["topics"]["camera"]["qos"] = {"reliability": "reliable"}
+    config = write_payload(tmp_path, raw)
+    with ros_node("dcd_incompatible_timing") as node:
+        node.create_publisher(Image, "/camera", qos_profile(1, "best_effort", "volatile"))
+        result = cli(ros_env, "tools", "ros", "timing", "--config", str(config), "--duration", "1.5")
+    assert result.returncode == 3
+    assert "incompatible QoS" in result.stdout
+
+
 def test_record_split_and_read_rosbag(tmp_path, ros_env):
     from data_collect_dag.ros_env import qos_profile, ros_node
-    from sensor_msgs.msg import PointCloud2
-    from tools.lib.ros import read_bag
+    from sensor_msgs.msg import Image, PointCloud2
 
+    raw = minimal_config(tmp_path)
+    raw["ros"]["topics"]["cloud"] = {"topic": "/cloud", "msg_type": "sensor_msgs/msg/PointCloud2", "role": "pointcloud"}
+    raw["cache"]["defaults_by_role"]["pointcloud"] = {"max_frames": 10, "max_age_sec": 1.0}
+    raw["pipelines"]["init"].update(topics=["camera", "cloud"], time_delay_ms=1000)
+    config = write_payload(tmp_path, raw)
     bag = tmp_path / "sensor_data"
     with ros_node("dcd_bag_source") as node:
         publisher = node.create_publisher(PointCloud2, "/cloud", qos_profile(3, "best_effort", "volatile"))
+        camera = node.create_publisher(Image, "/camera", qos_profile(3, "best_effort", "volatile"))
         child = subprocess.Popen(
-            [sys.executable, "tools/toolkit.py", "ros", "record", "--topics", "/cloud",
-             "--output", str(bag), "--split-duration", "1"], env=ros_env,
+            [sys.executable, "-m", "data_collect_dag", "tools", "ros", "record", "--config", str(config),
+             "--pipeline", "init", "--output", str(bag), "--split-duration", "1"], env=ros_env,
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
         )
         try:
-            wait_until(lambda: publisher.get_subscription_count() > 0, timeout=8)
-            end = time.monotonic() + 1.5
+            def recording_ready():
+                if child.poll() is not None:
+                    pytest.fail(child.stdout.read())
+                return publisher.get_subscription_count() > 0 and camera.get_subscription_count() > 0
+
+            wait_until(recording_ready, timeout=8)
+            end = time.monotonic() + 1.8
             while time.monotonic() < end:
                 message = PointCloud2()
                 message.header.stamp = node.get_clock().now().to_msg()
                 publisher.publish(message)
+                camera.publish(Image(header=message.header))
                 time.sleep(0.05)
             child.send_signal(signal.SIGINT)
             output, _ = child.communicate(timeout=12)
@@ -196,7 +255,18 @@ def test_record_split_and_read_rosbag(tmp_path, ros_env):
             terminate_process(child.pid)
             child.wait(timeout=5)
     assert len(list(bag.glob("*.db3"))) >= 2
-    assert len(read_bag(str(bag), ["/cloud"])["/cloud"]) > 10
+    timing_path, sync_path = tmp_path / "timing.json", tmp_path / "sync.json"
+    timing = cli(ros_env, "tools", "ros", "timing", "--config", str(config), "--bag", str(bag),
+                 "--pipeline", "init", "--compare-clock", "--json", str(timing_path))
+    assert timing.returncode == 0, timing.stdout + timing.stderr
+    timing_report = json.loads(timing_path.read_text())
+    assert timing_report["receive_interval_basis"] == "bag_record_timestamp"
+    for stream in timing_report["topics"].values():
+        assert stream["messages"] > 10 and stream["receive_minus_source"]["count"] > 10
+    sync = cli(ros_env, "tools", "ros", "sync", "--config", str(config), "--bag", str(bag),
+               "--main-topic", "camera", "--topic", "/cloud", "--json", str(sync_path))
+    assert sync.returncode == 0, sync.stdout + sync.stderr
+    assert json.loads(sync_path.read_text())["relations"][0]["absolute_offset_ms"]["max"] == 0
     _replay_bag_at_double_speed(bag, ros_env)
 
 

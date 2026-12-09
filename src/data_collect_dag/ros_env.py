@@ -4,7 +4,10 @@ from contextlib import contextmanager
 import importlib
 import os
 import re
-from typing import Iterator
+from typing import Any, Iterator, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from data_collect_dag.models import TopicConfig
 
 
 def import_ros_module(name: str):
@@ -68,3 +71,20 @@ def control_qos():
 
 def status_qos():
     return qos_profile(1, "reliable", "transient_local")
+
+
+def missing_topic_reason(node: Any, topic: TopicConfig) -> str:
+    from rclpy.qos import QoSCompatibility, qos_check_compatible
+
+    endpoints = node.get_publishers_info_by_topic(node.resolve_topic_name(topic.topic))
+    if not endpoints:
+        return "no publisher discovered"
+    matching = [ep for ep in endpoints if ep.topic_type == topic.msg_type]
+    if not matching:
+        offered = ", ".join(sorted({ep.topic_type for ep in endpoints}))
+        return f"message type mismatch: expected {topic.msg_type}, discovered {offered}"
+    requested = qos_profile(topic.qos.depth, topic.qos.reliability, topic.qos.durability)
+    results = [qos_check_compatible(ep.qos_profile, requested) for ep in matching]
+    if all(level == QoSCompatibility.ERROR for level, _ in results):
+        return "incompatible QoS: " + ", ".join(sorted({reason for _, reason in results}))
+    return "no new message"

@@ -10,7 +10,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 from data_collect_dag.instance_guard import resolve_node_name
 from data_collect_dag.media_cdr import STANDARD_MEDIA, read_standard_media
 from data_collect_dag.models import FrameLike, StatusSnapshot, TopicConfig
-from data_collect_dag.ros_env import control_qos, create_context, import_ros_module, qos_profile, resolve_domain_id, status_qos
+from data_collect_dag.ros_env import control_qos, create_context, import_ros_module, missing_topic_reason, qos_profile, resolve_domain_id, status_qos
 from data_collect_dag.ros_messages import deserialize_message, frame_from_ros_message, resolve_message_class
 
 
@@ -147,21 +147,7 @@ class RosAdapter:
                 self._enqueue_executor_action(stop_probes)
 
     def _precheck_diagnosis(self, key: str) -> str:
-        from rclpy.qos import QoSCompatibility, qos_check_compatible
-
-        topic = self._topics[key]
-        endpoints = self._node.get_publishers_info_by_topic(self._node.resolve_topic_name(topic.topic))
-        if not endpoints:
-            return "no publisher discovered"
-        matching = [ep for ep in endpoints if ep.topic_type == topic.msg_type]
-        if not matching:
-            offered = ", ".join(sorted({ep.topic_type for ep in endpoints}))
-            return f"message type mismatch: expected {topic.msg_type}, discovered {offered}"
-        requested = qos_profile(topic.qos.depth, topic.qos.reliability, topic.qos.durability)
-        results = [qos_check_compatible(ep.qos_profile, requested) for ep in matching]
-        if all(level == QoSCompatibility.ERROR for level, _ in results):
-            return "incompatible QoS: " + ", ".join(sorted({reason for _, reason in results}))
-        return "no new message"
+        return missing_topic_reason(self._node, self._topics[key])
 
     def start(self) -> None:
         rclpy = import_ros_module("rclpy")

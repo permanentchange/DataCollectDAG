@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from typing import Any, Deque, Dict, List, Optional
 
 from data_collect_dag.models import CachePolicy, FrameLike
+from data_collect_dag.sync_window import offset_distance
 
 
 @dataclass
@@ -51,8 +52,8 @@ class SessionInputCache:
             best_abs = None
             limit_ns = int(max_time_diff_ms * 1_000_000)
             for item in self._buffers.get(topic_key, ()):
-                delta = abs(item.source_timestamp_ns - int(timestamp_ns))
-                if delta > limit_ns:
+                delta = offset_distance(item.source_timestamp_ns - int(timestamp_ns), -limit_ns, limit_ns)
+                if delta is None:
                     continue
                 if best is None or delta < best_abs:
                     best = item.frame
@@ -107,9 +108,9 @@ class SessionInputCache:
                 best = None
                 best_abs = float("inf")
                 for row in reversed(rows):
-                    offset = row.source_timestamp_ns - stamp
-                    if low_ns <= offset <= high_ns and abs(offset) <= best_abs:
-                        best, best_abs = row.frame, abs(offset)
+                    distance = offset_distance(row.source_timestamp_ns - stamp, low_ns, high_ns)
+                    if distance is not None and distance <= best_abs:
+                        best, best_abs = row.frame, distance
                 if best is not None:
                     return best, ""
                 if rows and rows[-1].source_timestamp_ns >= stamp + high_ns:

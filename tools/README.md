@@ -1,6 +1,6 @@
 # 仓库工具指南
 
-工具从源码 checkout 运行。按 [README 的安装步骤](../README.md#安装) 准备 `~/venvs/dcd`，并在运行以下示例前激活环境。工具入口不随 whl 安装，也不由 `data_collect_dag init` 导出。
+工具从源码 checkout 运行。按 [README 的安装步骤](../README.md#安装) 准备 `~/venvs/dcd`，并在运行以下示例前激活环境。本页的源码工具入口通过 checkout 使用。已安装的 ROS 命令见 [ROS 工具使用说明](../docs/ros_tools.md)。
 
 ```bash
 source "$HOME/venvs/dcd/bin/activate"
@@ -25,12 +25,11 @@ python3 tools/toolkit.py dataset split --help
 | `dataset archive` | `create_data_for_labeling.sh` | 标注 ZIP |
 | `yolo filter`、`yolo frames` | `yolo_filter.py`、`xtreme1/yolo_filter2frame_list.py` | 检测筛选、汇总帧计数 |
 | `calibration convert` | `cali_parser.py` | 单车标定转换 |
-| `ros sync`、`ros record` | `sync_check.py`、`rosrecord_topic_needed.sh` | 时间戳检查、录包 |
 | `monitor jetson`、`monitor report` | `orin_monitor.py`、`toolkit.py` | 性能采样、离线汇总 |
 
-共 16 个通用叶子命令。另有 `batch_cali_parser.sh` 批量转换，以及下文两个 Custom nuScenes 入口。各入口支持 `--help`；Python 脚本与通用命令参数相同，shell 包装使用 PATH 上的 `python3`。
+共 13 个通用叶子命令。另有 `batch_cali_parser.sh` 批量转换，以及下文两个 Custom nuScenes 入口。各入口支持 `--help`；Python 脚本与通用命令参数相同，shell 包装使用 PATH 上的 `python3`。
 
-成功返回 0，参数错误通常返回 2，通用入口捕获的操作错误返回 1；`ros record` 透传录包子进程结果。下文大写路径和 `TIMESTAMP` 为占位符，后者为不含扩展名的帧文件名。
+成功返回 0，参数错误通常返回 2，通用入口捕获的操作错误返回 1。下文大写路径和 `TIMESTAMP` 为占位符，后者为不含扩展名的帧文件名。
 
 ## Custom nuScenes 导出
 
@@ -213,34 +212,7 @@ bash tools/batch_cali_parser.sh --input-root /path/to/argus --output-root /tmp/c
 
 ## ROS 工具
 
-须 source ROS；默认配置为 checkout 的 `demo/cfg.yaml`。这些工具不发送 pipeline 控制命令。
-
-### ros sync
-
-```bash
-python3 tools/toolkit.py ros sync --config demo/cfg.yaml --duration 5 --json sync.json
-python3 tools/toolkit.py ros sync --bag sensors --max-offset-ms 50
-```
-
-| 参数 | 默认／行为 |
-| --- | --- |
-| `--config PATH` | 验证配置，即使传入 topic 覆盖也读取 |
-| `--img-topics TOPIC ...`、`--pcd-topics TOPIC ...` | 分别替换对应 role 的完整列表 |
-| `--main-topic TOPIC` | 参考 topic，默认 `/rslidar_points` |
-| `--bag PATH` | 单遍读取 Humble SQLite3/CDR bag 目录及其分段，需要 `rosbag2_py` 和消息类型支持 |
-| `--duration SEC` | 在线时长，默认 5，须正有限数；不限制 bag 读取 |
-| `--json PATH` | 另存 JSON |
-| `--max-offset-ms N` | 非负有限阈值；偏移超限或缺少比较数据时失败 |
-
-对每个参考 header.stamp 选择各传感器最近时间戳，报告计数、估算频率、绝对偏移 min/median/nearest-rank P95/max 及有符号均值，符号为传感器减参考；缺数据为 n/a。文件、依赖及 ROS 错误也可导致非零退出。
-
-### ros record
-
-```bash
-python3 tools/toolkit.py ros record --config demo/cfg.yaml -o sensors --dry-run
-```
-
-默认录制配置中的全部 topic，`--topics TOPIC ...` 可覆盖列表。`-o/--output` 指定新建的 bag 目录，默认 `sensor_data`。`--split-duration` 为正整数秒，默认 60。`--dry-run` 只打印命令；实际录制使用 `ros2 bag record`，接到 SIGINT 或 SIGTERM 后请求录制器正常收尾，退出后检查是否生成 `metadata.yaml`。
+安装后使用 `data_collect_dag tools ros timing`、`sync` 和 `record`。参数、报告和 SA9 验收步骤见 [ROS 工具使用说明](../docs/ros_tools.md)。
 
 ### 模拟数据源
 
@@ -271,7 +243,7 @@ CSV 包含 CPU/GPU/EMC、内存、温度、功耗、磁盘及网络指标，单�
 
 ```bash
 source "$HOME/venvs/dcd/bin/activate"
-PYTHONPATH=src python3 -m pytest tests/unit/test_toolkit.py tests/unit/test_projection_diagnostics.py tests/unit/test_cali_parser.py tests/unit/test_sync_check.py -q
+PYTHONPATH=src python3 -m pytest tests/unit/test_toolkit.py tests/unit/test_projection_diagnostics.py tests/unit/test_cali_parser.py -q
 PYTHONPATH=src python3 -m pytest tests/unit/test_nuscenes_viewer.py tests/unit/test_raw_data.py tests/functional/test_nuscenes_collection.py -q
 ```
 
