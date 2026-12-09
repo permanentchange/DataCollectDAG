@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-import concurrent.futures
+import json
 import logging
 import queue
 import threading
@@ -9,6 +9,8 @@ from typing import Any, Callable, Dict, List, Optional
 
 from data_collect_dag.cache import SessionInputCache
 from data_collect_dag.control import ControlCommand
+from data_collect_dag.input_recovery import InputClocks
+from data_collect_dag.workers import WorkerPool
 from data_collect_dag.dag import DagExecutor
 from data_collect_dag.io_utils import write_json
 from data_collect_dag.logging_utils import BACKGROUND_LOG_FILENAME, attach_session_log_file, configure_logging, detach_handler
@@ -47,6 +49,7 @@ class SessionRuntime:
     ) -> None:
         self.app_config = app_config
         self.pipeline = pipeline
+        self.runtime = pipeline.runtime or app_config.runtime
         self.calibration = calibration
         self.ros_adapter = ros_adapter
         self.status_manager = status_manager
@@ -54,13 +57,21 @@ class SessionRuntime:
         self.session_id = make_session_id()
         self.session_root = app_config.output_root_dir / self.session_id
         self.cache = SessionInputCache(app_config.cache_policies)
-        self.metrics = MetricsRecorder()
+        self.metrics = MetricsRecorder(self.session_root / ".save_outputs.jsonl")
         self.summary_writer = SummaryWriter()
         self.cancel_event = threading.Event()
-        self.main_frame_queue: "queue.Queue[MainFrameEvent]" = queue.Queue(maxsize=app_config.runtime.main_frame_queue_size)
+        self.main_frame_queue: "queue.Queue[MainFrameEvent]" = queue.Queue(maxsize=self.runtime.main_frame_queue_size)
         self._workers = []
         self._nodes = {}
-        self._raw_recorder = None
+        self.recording = None
+        self._sources = set(pipeline.topics) if pipeline.continuity is not None else None
+        self._clocks = InputClocks()
+        self._next_sequence = self._next_commit = 0
+        self._last_arrival = {}
+        self._bound_at = 0.0
+        self._recovery_thread = None
+        self._recovery_keys = ()
+        self._recovery_due = 0.0
         self._dag = None
         self._node_pool = None
         self._warnings = []
@@ -68,7 +79,7 @@ class SessionRuntime:
         self._fps_gate_lock = threading.Lock()
         self._fps_gate_last_timestamp_ns: Dict[str, int] = {}
         self._last_error = None
-        self._sample_records = []
+        self._sample_records = self.session_root / ".saved_samples.jsonl"
         self._sample_records_lock = threading.Lock()
         self._start_time = utc_now_iso()
         self._end_status = RecentSessionStatus.STOPPED
@@ -95,7 +106,7 @@ class SessionRuntime:
         self.logger = logging.getLogger("data_collect_dag.session")
 
     def start(self) -> None:
-        configure_logging("DEBUG" if self.app_config.runtime.debug else None)
+        configure_logging("DEBUG" if self.runtime.debug else None)
         try:
             self._publish_storage()
             if self.storage_tracker is not None:
@@ -120,24 +131,18 @@ class SessionRuntime:
             self.status_manager.set_running(self.session_id, self.pipeline.name, self._start_time)
             self.ros_adapter.bind_session(self)
             self._workers = []
-            configured_workers = self.app_config.runtime.sample_workers
-            effective_workers = 0 if self._raw_recorder is not None else max(1, configured_workers)
-            if self._raw_recorder is None and configured_workers != effective_workers:
-                self.logger.warning(
-                    "sample_workers=%s is coerced to %s; update the config to avoid misleading runtime behavior",
-                    configured_workers,
-                    effective_workers,
-                )
+            effective_workers = self.runtime.sample_workers
+            self._bound_at = time.monotonic()
             self._log_risky_runtime_configuration()
             self.logger.info(
                 "session started session_id=%s pipeline=%s debug=%s sample_workers=%s node_workers=%s queue_size=%s delay_ms=%s",
                 self.session_id,
                 self.pipeline.name,
-                self.app_config.runtime.debug,
+                self.runtime.debug,
                 effective_workers,
-                self.app_config.runtime.node_workers,
-                self.app_config.runtime.main_frame_queue_size,
-                self.app_config.runtime.main_frame_delay_ms,
+                self.runtime.node_workers,
+                self.runtime.main_frame_queue_size,
+                self.runtime.main_frame_delay_ms,
             )
             for worker_idx in range(effective_workers):
                 worker = threading.Thread(
@@ -147,6 +152,9 @@ class SessionRuntime:
                 )
                 worker.start()
                 self._workers.append(worker)
+            if self.recording is not None and self.pipeline.continuity.recover_after_sec:
+                self._recovery_thread = threading.Thread(target=self._monitor_inputs, name="input-monitor", daemon=True)
+                self._recovery_thread.start()
             if self.pipeline.stop_conditions and self.pipeline.stop_conditions.max_duration_sec is not None:
                 self._duration_thread = threading.Thread(
                     target=self._duration_monitor_loop,
@@ -260,37 +268,38 @@ class SessionRuntime:
             raise RuntimeError(self._last_error)
 
     def _release_runtime_resources(self, cleanup_errors: List[str]) -> None:
-        self.cancel_event.set()
-        self._run_cleanup_step(cleanup_errors, "storage_monitor_shutdown", self._stop_storage_monitor)
+        started = time.monotonic()
+        deadline = started + self.runtime.stop_timeout_sec
+        with self._state_condition:
+            if self.recording is None:
+                self.cancel_event.set()
+            self._state_condition.notify_all()
         self._run_cleanup_step(cleanup_errors, "unbind_session", lambda: self.ros_adapter.unbind_session(self))
-        if self._raw_recorder is not None:
-            self._run_cleanup_step(cleanup_errors, "raw_recorder_close", self._raw_recorder.close)
-        for _ in self._workers:
-            try:
-                self.main_frame_queue.put_nowait(MainFrameEvent(main_frame=None))
-            except queue.Full:
-                pass
-        for index, worker in enumerate(self._workers):
-            self._run_cleanup_step(
-                cleanup_errors,
-                f"worker_join[{index}]",
-                lambda worker=worker: worker.join(timeout=self.app_config.runtime.stop_timeout_sec),
-            )
-        self._workers = []
-        if self._duration_thread is not None:
-            duration_thread = self._duration_thread
-            self._run_cleanup_step(
-                cleanup_errors,
-                "duration_thread_join",
-                lambda: duration_thread.join(timeout=self.app_config.runtime.stop_timeout_sec),
-            )
-            self._duration_thread = None
-        for node_id, node in reversed(list(self._nodes.items())):
-            self._run_cleanup_step(cleanup_errors, f"node_teardown[{node_id}]", node.teardown)
+        self._run_cleanup_step(cleanup_errors, "storage_monitor_shutdown", lambda: self._stop_storage_monitor(deadline))
+        for worker in self._workers:
+            remaining = max(0, deadline - time.monotonic())
+            if worker.ident is not None:
+                worker.join(remaining)
+        running = any(worker.is_alive() for worker in self._workers)
+        if running:
+            cleanup_errors.append("sample workers did not drain within stop_timeout_sec")
+        with self._state_condition:
+            self.cancel_event.set()
+            if running:
+                self.reset_inputs("stop_timeout")
+            self._state_condition.notify_all()
+        if self.recording is not None:
+            self._run_cleanup_step(cleanup_errors, "recording_close",
+                                   lambda: self.recording.close(self._end_reason, deadline))
+        for thread in (self._duration_thread, self._recovery_thread):
+            if thread is not None and thread.ident is not None:
+                thread.join(max(0, deadline - time.monotonic()))
+        if not running:
+            for node_id, node in reversed(list(self._nodes.items())):
+                self._run_cleanup_step(cleanup_errors, f"node_teardown[{node_id}]", node.teardown)
         if self._node_pool is not None:
-            node_pool = self._node_pool
-            self._run_cleanup_step(cleanup_errors, "node_pool_shutdown", lambda: node_pool.shutdown(wait=True))
-            self._node_pool = None
+            self._node_pool.shutdown(wait=False, cancel_futures=running)
+        self.metrics.duration("stop_drain", time.monotonic() - started)
 
     def _build_summary(self, status: RecentSessionStatus, reason: str) -> SessionSummary:
         return SessionSummary(
@@ -303,10 +312,11 @@ class SessionRuntime:
             config_path=str(self.app_config.config_path),
             session_root=str(self.session_root),
             pipeline_params={},
-            metrics=self.metrics.metrics.to_dict(),
+            metrics=self.metrics.report(),
             save_outputs=list(self.metrics.metrics.save_outputs),
             last_error=self._last_error,
             warnings=list(self._warnings),
+            save_outputs_log=self.metrics.save_outputs_log,
         )
 
     def _run_cleanup_step(self, errors: List[str], stage: str, operation: Callable[[], None]) -> None:
@@ -316,24 +326,105 @@ class SessionRuntime:
             self.logger.exception("session cleanup failed session_id=%s stage=%s", self.session_id, stage)
             errors.append(f"{stage}: {exc}")
 
+    def wants_frame(self, topic_key: str) -> bool:
+        return self._accepting_frames and (self._sources is None or topic_key in self._sources)
+
     def accept_frame(self, topic_key: str, frame: Any) -> None:
+        if not self.wants_frame(topic_key):
+            return
+        now = time.monotonic()
+        with self._state_condition:
+            if not self.wants_frame(topic_key):
+                return
+            self.metrics.received_message(topic_key, now)
+            if self.recording is not None:
+                stamp = frame.meta.source_timestamp_ns
+                previous = self._clocks.heads.get(topic_key)
+                if previous and previous.timestamp_ns is not None:
+                    delta = stamp - previous.timestamp_ns
+                    gap_ms = self.pipeline.continuity.max_gap_ms
+                    if -gap_ms * 1e6 <= delta <= 0:
+                        self.metrics.cache_dropped(topic_key, "duplicate_or_reordered")
+                        return
+                    limit = self.recording.pose_gap_ns if topic_key == self.recording.pose_source else gap_ms * 1e6
+                    if delta > limit:
+                        self.metrics.count(f"source_gap/{topic_key}")
+                advanced, current = self._clocks.update(topic_key, stamp, now)
+                self._last_arrival[topic_key] = now
+                if advanced:
+                    self.recording.boundary("timestamp_reset", reset_clock=True)
+                    self.reset_inputs("timestamp_reset")
+                if not current or self.recording.draining or self._recovery_keys:
+                    self.metrics.cache_dropped(topic_key, "old_epoch" if not current else "admission_paused")
+                    return
+            for reason in self.cache.append(topic_key, frame, int(now * 1e9)):
+                self.metrics.cache_dropped(topic_key, reason)
+            if topic_key == self.pipeline.main_source:
+                event = MainFrameEvent(frame, now + max(0, self.runtime.main_frame_delay_ms / 1000),
+                                       now, self.cache.generation, self._next_sequence)
+                if self.recording is not None:
+                    try:
+                        self.main_frame_queue.put_nowait(event)
+                    except queue.Full:
+                        self.metrics.main_frame_event_dropped("main_frame_queue_full")
+                        self.recording.backpressure("main_frame_queue_full")
+                        return
+                    self._next_sequence += 1
+                    self.metrics.main_frame_event()
+                else:
+                    self._enqueue_main_frame_event(event)
+                self.metrics.queue_size("main_frames", self.main_frame_queue.qsize())
+                self._state_condition.notify_all()
+
+    def reset_inputs(self, reason: str) -> None:
+        self.cache.clear()
+        self._next_commit = self._next_sequence
+        while True:
+            try:
+                self.main_frame_queue.get_nowait()
+            except queue.Empty:
+                break
+            self.metrics.main_frame_event_dropped(reason)
+        self.metrics.queue_size("main_frames", 0)
+        self._state_condition.notify_all()
+
+    def _monitor_inputs(self) -> None:
+        config = self.pipeline.continuity
+        while not self.cancel_event.wait(0.25):
+            with self._state_condition:
+                now = time.monotonic()
+                if (not self._accepting_frames or self.recording.draining or self._recovery_keys
+                        or now < self._recovery_due or now - self._bound_at < config.recover_after_sec):
+                    continue
+                stale = tuple(key for key in self._sources
+                              if now - self._last_arrival.get(key, self._bound_at) >= config.recover_after_sec)
+                if stale and len(stale) == len(self._sources):
+                    self.recording.boundary("all_inputs_silent")
+                    continue
+                if not stale:
+                    continue
+                self._recovery_keys = stale
+                self._recovery_due = now + config.recovery_interval_sec
+                self.recording.boundary("input_silent")
+                self.reset_inputs("input_silent")
+                self.metrics.count("recovery_requested")
+            self._command_callback(ControlCommand(kind="recover_inputs", session_id=self.session_id,
+                                                  params={"topic_keys": stale}))
+
+    def recovery_ready(self) -> bool:
         with self._state_lock:
-            if not self._active or self.cancel_event.is_set() or not self._accepting_frames or self._paused or self._completion_requested:
-                return
-            if self._raw_recorder is not None:
-                self.metrics.received_message(topic_key)
-                self._raw_recorder.accept(topic_key, frame)
-                self.status_manager.update_metrics(self.metrics.metrics)
-                return
-        self.metrics.received_message(topic_key)
-        dropped = self.cache.append(topic_key, frame)
-        for reason in dropped:
-            self.metrics.cache_dropped(topic_key, reason)
-        self.status_manager.update_metrics(self.metrics.metrics)
-        if topic_key == self.pipeline.main_source:
-            ready_at = time.monotonic() + max(0.0, self.app_config.runtime.main_frame_delay_ms / 1000.0)
-            self._enqueue_main_frame_event(MainFrameEvent(main_frame=frame, ready_at_monotonic=ready_at))
-            self.status_manager.update_metrics(self.metrics.metrics)
+            return bool(self._recovery_keys and self._accepting_frames and not self.recording.draining)
+
+    def inputs_recovered(self, error: Optional[str]) -> None:
+        with self._state_condition:
+            if not error:
+                # Keep the previous source clocks to detect a restarted publisher.
+                self.metrics.count("recovery_completed")
+            else:
+                self.metrics.count("recovery_failed")
+                self.logger.warning("input recovery failed: %s", error)
+            self._recovery_keys = ()
+            self._bound_at = time.monotonic()
 
     def get_fps_gate_last_timestamp_ns(self, gate_id: str) -> Optional[int]:
         with self._fps_gate_lock:
@@ -347,23 +438,34 @@ class SessionRuntime:
 
     def _sample_loop(self) -> None:
         while not self.cancel_event.is_set():
-            event = self.main_frame_queue.get()
-            if event.main_frame is None:
-                break
+            with self._state_condition:
+                self._state_condition.wait_for(
+                    lambda: not self._active or not self.main_frame_queue.empty() or self.cancel_event.is_set())
+                if self.cancel_event.is_set() or self.main_frame_queue.empty():
+                    return
+                event = self.main_frame_queue.get_nowait()
+                self.metrics.queue_size("main_frames", self.main_frame_queue.qsize())
             remaining = event.ready_at_monotonic - time.monotonic()
-            if remaining > 0:
-                self.cancel_event.wait(timeout=remaining)
-                if self.cancel_event.is_set():
-                    break
-            if not self._wait_until_sample_can_run():
-                break
+            if remaining > 0 and self.cancel_event.wait(timeout=remaining):
+                return
+            if self.recording is None and not self._wait_until_sample_can_run():
+                return
             self._check_storage()
             with self._state_condition:
-                if self._completion_requested or self.cancel_event.is_set():
-                    break
+                if self.recording is None and self._completion_requested:
+                    return
+                if self.recording is not None and event.generation != self.cache.generation:
+                    self.metrics.main_frame_event_dropped("input_boundary")
+                    continue
                 self._inflight_samples += 1
             try:
                 self._process_sample(event)
+            except Exception as exc:
+                self.logger.exception("sample processing failed")
+                self.runtime_failed(exc, "sample_processing_failed")
+                if self.recording is not None:
+                    with self._state_condition:
+                        self.reset_inputs("sample_processing_failed")
             finally:
                 self._check_storage()
                 with self._state_condition:
@@ -372,25 +474,52 @@ class SessionRuntime:
 
     def _process_sample(self, event: MainFrameEvent) -> None:
         self.metrics.sample_started()
-        sample = SampleContext(sample_id=str(event.main_frame.meta.source_timestamp_ns), cancel_event=threading.Event())
+        stamp = event.main_frame.meta.source_timestamp_ns
+        sample = SampleContext(sample_id=str(stamp), cancel_event=threading.Event())
         sample.put("main_frame", event.main_frame, "main_source")
-        self.logger.debug(
-            "sample start session_id=%s sample_id=%s queue_size=%s",
-            self.session_id, sample.sample_id, self.main_frame_queue.qsize(),
-        )
+        sample.metadata.update(received_monotonic=event.received_monotonic, input_generation=event.generation)
+        started = time.monotonic()
+        if event.received_monotonic:
+            self.metrics.duration("dag_queue_wait", started - event.received_monotonic)
         outcome = self._dag.run_sample(sample)
+        self.metrics.duration("dag", time.monotonic() - started)
         self._record_sample_warnings(sample)
+        if self.recording is not None:
+            self._finish_ordered(event, sample, outcome)
         if sample.metadata.get("save_result", {}).get("saved"):
             self._append_sample_record(sample)
-            self.metrics.sample_saved()
-            self._check_saved_sample_limit()
+            self.media_saved()
         self.metrics.sample_finished(outcome.status, outcome.reason)
+        if outcome.status in {NodeResult.FAIL_SESSION, NodeResult.CANCEL_SESSION}:
+            self._request_completion(outcome.reason, RecentSessionStatus.FAILED if outcome.status == NodeResult.FAIL_SESSION
+                                     else RecentSessionStatus.STOPPED)
         self.status_manager.update_metrics(self.metrics.metrics)
-        self.logger.debug(
-            "sample finished session_id=%s sample_id=%s status=%s reason=%s saved=%s",
-            self.session_id, sample.sample_id, outcome.status.value, outcome.reason,
-            bool(sample.metadata.get("save_result", {}).get("saved")),
-        )
+
+    def _finish_ordered(self, event, sample, outcome) -> None:
+        with self._state_condition:
+            self._state_condition.wait_for(
+                lambda: event.sequence == self._next_commit or event.generation != self.cache.generation
+                or self.cancel_event.is_set())
+            if event.generation != self.cache.generation or self.cancel_event.is_set():
+                self.metrics.count("dag_results_discarded")
+                return
+            self._next_commit += 1
+            batch = sample.metadata.get("media_batch")
+            if outcome.status == NodeResult.OK and batch is not None:
+                self.metrics.count("groups_matched")
+                reason = self.recording.admit(event.main_frame.meta.source_timestamp_ns, batch)
+                if reason:
+                    self.metrics.sample_finished(NodeResult.SKIP_SAMPLE, reason)
+            else:
+                for key, detail in sample.metadata.get("missing_inputs", {}).items():
+                    self.metrics.count(f"sync_miss/{key}/{detail}")
+                self.recording.boundary(outcome.reason or "missing_media_batch")
+            self._state_condition.notify_all()
+
+    def media_saved(self) -> None:
+        self.metrics.sample_saved()
+        self._check_saved_sample_limit()
+        self.status_manager.update_metrics(self.metrics.metrics)
 
     def _publish_storage(self) -> None:
         self.status_manager.update_storage(
@@ -400,7 +529,8 @@ class SessionRuntime:
 
     def _refresh_storage_metadata(self) -> None:
         if self.storage_tracker is not None:
-            for name in ("debug.log", "saved_samples.json", "session_summary.json"):
+            for name in ("debug.log", "saved_samples.json", "session_summary.json",
+                         ".saved_samples.jsonl", ".save_outputs.jsonl"):
                 self.storage_tracker.refresh(self.session_root / name)
             self.storage_tracker.refresh(self.app_config.output_root_dir / BACKGROUND_LOG_FILENAME)
         self._publish_storage()
@@ -443,11 +573,13 @@ class SessionRuntime:
             if self._storage_stop.wait(STORAGE_LOG_INTERVAL_SEC):
                 break
 
-    def _stop_storage_monitor(self) -> None:
+    def _stop_storage_monitor(self, deadline: float) -> None:
         self._storage_stop.set()
         if self._storage_thread is not None:
             if self._storage_thread.is_alive():
-                self._storage_thread.join(timeout=self.app_config.runtime.stop_timeout_sec)
+                self._storage_thread.join(max(0, deadline - time.monotonic()))
+                if self._storage_thread.is_alive():
+                    raise TimeoutError("storage monitor did not stop")
             self._storage_thread = None
 
     def pause(self) -> None:
@@ -456,8 +588,10 @@ class SessionRuntime:
                 return
             self._paused = True
             self._accepting_frames = False
-            if self._raw_recorder is not None:
-                self._raw_recorder.boundary()
+            if self.recording is not None:
+                self.recording.boundary("manual_pause")
+                self.reset_inputs("manual_pause")
+                self._recovery_keys = ()
             if self._run_started_monotonic is not None:
                 self._active_elapsed_sec += max(0.0, time.monotonic() - self._run_started_monotonic)
                 self._run_started_monotonic = None
@@ -472,22 +606,26 @@ class SessionRuntime:
             self._paused = False
             self._accepting_frames = True
             self._run_started_monotonic = time.monotonic()
+            self._bound_at = self._run_started_monotonic
             self._state_condition.notify_all()
         self.status_manager.set_resumed()
         self.logger.info("session resumed session_id=%s", self.session_id)
 
     def _build_nodes(self) -> None:
-        if self.pipeline.raw_recording is not None:
-            from data_collect_dag.raw_recording import RawRecorder
-            self._raw_recorder = RawRecorder(self)
-            return
-        self._node_pool = concurrent.futures.ThreadPoolExecutor(max_workers=self.app_config.runtime.node_workers)
+        self._node_pool = WorkerPool(self.runtime.node_workers, "dag-node")
         for node_config in self.pipeline.nodes_by_id.values():
             node_cls = load_node_type(node_config.node_type)
             node = node_cls(node_config, self)
             self._nodes[node_config.node_id] = node
             node.setup()
         self._dag = DagExecutor(self.pipeline, self._nodes, self._node_pool)
+        if self.pipeline.continuity is not None:
+            from data_collect_dag.recording import RecordingRuntime
+
+            sink = next(node for node in self.pipeline.nodes_by_id.values() if node.node_type == "record_group")
+            if sink.config.get("pose_source"):
+                self._sources.add(sink.config["pose_source"])
+            self.recording = RecordingRuntime(self, self.pipeline.continuity, sink)
         self.logger.debug("built DAG nodes=%s", list(self._nodes))
 
     def _record_sample_warnings(self, sample: SampleContext) -> None:
@@ -495,7 +633,7 @@ class SessionRuntime:
         if not warnings:
             return
         with self._warnings_lock:
-            self._warnings.extend(warnings)
+            self._warnings.extend(warnings[:max(0, 100 - len(self._warnings))])
         for _warning in warnings:
             self.metrics.warning()
 
@@ -529,12 +667,25 @@ class SessionRuntime:
             "node_timings_ms": dict(sample.metadata.get("node_timings_ms") or {}),
         }
         with self._sample_records_lock:
-            self._sample_records.append(record)
+            with self._sample_records.open("a", encoding="utf-8") as stream:
+                stream.write(json.dumps(record, ensure_ascii=False) + "\n")
 
     def _write_sample_records(self) -> None:
-        with self._sample_records_lock:
-            records = list(self._sample_records)
-        write_json(self.session_root / "saved_samples.json", {"items": records})
+        path = self.session_root / "saved_samples.json"
+        if not self._sample_records.exists():
+            write_json(path, {"items": []})
+            return
+        temporary = path.with_suffix(".tmp")
+        with (temporary.open("w", encoding="utf-8") as output,
+              self._sample_records.open(encoding="utf-8") as source):
+            output.write('{"items": [')
+            for index, line in enumerate(source):
+                if index:
+                    output.write(",\n")
+                output.write(line.rstrip("\n"))
+            output.write("]}\n")
+        temporary.replace(path)
+        self._sample_records.unlink()
 
     def _enqueue_main_frame_event(self, event: MainFrameEvent) -> None:
         sample_id = getattr(getattr(event.main_frame, "meta", None), "source_timestamp_ns", "sentinel")
@@ -546,7 +697,7 @@ class SessionRuntime:
                 self.session_id,
                 sample_id,
                 self.main_frame_queue.qsize(),
-                self.app_config.runtime.main_frame_delay_ms,
+                self.runtime.main_frame_delay_ms,
             )
             return
         except queue.Full:
@@ -573,7 +724,7 @@ class SessionRuntime:
                     self.session_id,
                     sample_id,
                     self.main_frame_queue.qsize(),
-                    self.app_config.runtime.main_frame_delay_ms,
+                    self.runtime.main_frame_delay_ms,
                 )
                 return
             except queue.Full:
@@ -586,7 +737,7 @@ class SessionRuntime:
         )
 
     def _log_risky_runtime_configuration(self) -> None:
-        delay_sec = max(0.0, self.app_config.runtime.main_frame_delay_ms / 1000.0)
+        delay_sec = max(0.0, self.runtime.main_frame_delay_ms / 1000.0)
         image_ages = [
             self.app_config.cache_policies[topic_key].max_age_sec
             for topic_key, topic in self.app_config.topics.items()
@@ -595,7 +746,7 @@ class SessionRuntime:
         if image_ages and delay_sec > min(image_ages):
             self.logger.warning(
                 "main_frame_delay_ms=%s exceeds the smallest image cache max_age_sec=%s; delayed samples may miss synced images",
-                self.app_config.runtime.main_frame_delay_ms,
+                self.runtime.main_frame_delay_ms,
                 min(image_ages),
             )
 
@@ -639,15 +790,15 @@ class SessionRuntime:
         if self.metrics.metrics.samples_saved >= max_saved_samples:
             self._request_completion("max_saved_samples_reached")
 
-    def _raw_recording_failed(self, error: Exception) -> None:
+    def runtime_failed(self, error: Exception, reason: str) -> None:
         with self._state_lock:
             if self._completion_requested and self._last_error == str(error):
                 return
         self._last_error = str(error)
-        self.logger.error("raw recording failed: %s", error)
+        self.logger.error("%s: %s", reason, error)
         self.metrics.error()
         self.status_manager.set_last_error(self._last_error)
-        self._request_completion("raw_recording_failed", RecentSessionStatus.FAILED)
+        self._request_completion(reason, RecentSessionStatus.FAILED)
 
     def _request_completion(self, reason: str, status: RecentSessionStatus = RecentSessionStatus.COMPLETED) -> None:
         with self._state_condition:

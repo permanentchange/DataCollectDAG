@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import argparse
-from bisect import bisect_left
 import csv
 import json
 import os
@@ -18,7 +17,7 @@ if __package__ in (None, ""):
 
 import numpy as np
 
-from data_collect_dag.config import load_app_config, validate_storage_name
+from data_collect_dag.config import validate_storage_name
 from data_collect_dag.raw_data import interpolate_pose, load_raw_cloud, rotation_quaternion
 from data_collect_dag.ros_messages import _parse_pointcloud_message
 from data_collect_dag.storage import nearest_existing_path
@@ -34,15 +33,6 @@ def _json(path: Path) -> Any:
 
 def _token(recording: str, value: str) -> str:
     return uuid.uuid5(uuid.UUID(hex=recording), value).hex
-
-
-def _nearest(observations, times, timestamp, tolerance_ns):
-    index = bisect_left(times, timestamp)
-    candidates = range(max(0, index-1), min(len(times), index+1))
-    selected = min(candidates, key=lambda i: abs(times[i]-timestamp), default=None)
-    if selected is None or abs(times[selected]-timestamp) > tolerance_ns:
-        raise ValueError("sensor observation outside synchronization tolerance")
-    return observations[selected]
 
 
 def _poses(path: Path):
@@ -152,29 +142,20 @@ def _calibration(recording, key, sensor, params, dimensions):
             "camera_distortion": coefficients}
 
 
-def export_dataset(source: Path, config: Path, output: Path, dry_run: bool = False,
+def export_dataset(source: Path, output: Path, dry_run: bool = False,
                    camera_map: Optional[Dict[str, str]] = None, lidar_name: str = "LIDAR") -> Dict[str, Any]:
     source = source.expanduser().resolve()
     root = source / "raw_recordings" if (source / "raw_recordings").is_dir() else source
     manifest = _json(root / "manifest.json")
-    if manifest["format_version"] not in (1, 2):
+    if manifest["format_version"] != 2:
         raise ValueError("unsupported raw recording format")
-    app = load_app_config(config)
-    pipeline = app.pipelines.get(manifest["pipeline"])
-    if pipeline is None or pipeline.raw_recording is None:
-        raise ValueError("configuration must contain the recorded raw pipeline")
     capture = manifest["recording"]
     cameras, lidars = capture["cameras"], capture["lidars"]
     if len(cameras) not in (5, 7) or len(lidars) != 5:
         raise ValueError("expected five/seven cameras and five lidars")
-    captured = manifest.get("sensors", {})
-    names, topics = {}, {}
-    for key in cameras + lidars:
-        sensor = captured.get(key)
-        # Old recordings used topic-key directories. Current config names must
-        # not retroactively rename those files or change their default export.
-        names[key] = validate_storage_name(sensor["sensor_name"] if sensor is not None else key)
-        topics[key] = sensor["topic"] if sensor is not None else app.topics[key].topic
+    captured = manifest["sensors"]
+    names = {key: validate_storage_name(captured[key]["sensor_name"]) for key in cameras + lidars}
+    topics = {key: captured[key]["topic"] for key in cameras + lidars}
     camera_map = {} if camera_map is None else dict(camera_map)
     unknown = set(camera_map) - {names[key] for key in cameras}
     if unknown:
@@ -226,27 +207,18 @@ def _export_recording(directory, manifest, names, topics, calibration, tables, o
     with (directory / "index.jsonl").open(encoding="utf-8") as handle:
         for line in handle:
             entry = json.loads(line)
-            if manifest["format_version"] == 1:
-                if entry["topic_key"] in observations:
-                    observations[entry["topic_key"]].append(entry)
-            else:
-                path = directory / entry["filename"]
-                group = _json(path)
-                matched = group["observations"]
-                if set(matched) != set(keys):
-                    raise ValueError("committed group must contain exactly the configured media: " + str(path))
-                for key, row in matched.items():
-                    row["filename"] = (path.parent.relative_to(directory) / row["filename"]).as_posix()
-                    observations[key].append(row)
-                main.append({"token": group["token"], "frame_index": group["frame_index"],
-                             "timestamp_ns": group["reference_timestamp_ns"], "matched": matched})
-    if manifest["format_version"] == 1:
-        main = list(observations[manifest["main_source"]])
-    if main and "frame_index" in main[0]:
-        main.sort(key=lambda row: row["frame_index"])
-    for key in keys:
-        observations[key].sort(key=lambda row: int(row["timestamp_ns"]))
-    times = {key: [int(row["timestamp_ns"]) for row in rows] for key, rows in observations.items()}
+            path = directory / entry["filename"]
+            group = _json(path)
+            matched = group["observations"]
+            if set(matched) != set(keys):
+                raise ValueError("committed group must contain exactly the configured media: " + str(path))
+            if group["frame_index"] != len(main):
+                raise ValueError("recording index is out of order: " + str(path))
+            for key, row in matched.items():
+                row["filename"] = (path.parent.relative_to(directory) / row["filename"]).as_posix()
+                observations[key].append(row)
+            main.append({"token": group["token"], "frame_index": group["frame_index"],
+                         "timestamp_ns": group["reference_timestamp_ns"], "matched": matched})
     if not main:
         return
     try:
@@ -290,18 +262,8 @@ def _export_recording(directory, manifest, names, topics, calibration, tables, o
         try:
             if timestamp <= previous_timestamp:
                 raise ValueError("non-increasing reference timestamp")
-            if manifest["format_version"] == 2:
-                matched_cameras = {key: reference["matched"][key] for key in cameras}
-                matched_lidars = {key: reference["matched"][key] for key in lidars}
-            else:
-                matched_cameras = {key: (reference if key == manifest["main_source"] else
-                                    _nearest(observations[key], times[key], timestamp, 20_000_000))
-                               for key in cameras}
-                # Legacy v1 matching remains independent of the current YAML rules.
-                front = lidars[0]
-                primary = _nearest(observations[front], times[front], timestamp, 50_000_000)
-                matched_lidars = {key: (primary if key == front else _nearest(
-                    observations[key], times[key], int(primary["timestamp_ns"]), 20_000_000)) for key in lidars}
+            matched_cameras = {key: reference["matched"][key] for key in cameras}
+            matched_lidars = {key: reference["matched"][key] for key in lidars}
             clouds = []
             segments = []
             for key, row in matched_lidars.items():
@@ -321,7 +283,7 @@ def _export_recording(directory, manifest, names, topics, calibration, tables, o
             continue
         finally:
             previous_timestamp = max(previous_timestamp, timestamp)
-        sample = reference["token"] if manifest["format_version"] == 2 else _token(recording, "sample:" + reference["token"])
+        sample = reference["token"]
         fusion_path = Path("samples") / names[None] / (sample + ".pcd")
         if output is not None:
             _binary_pcd(output / fusion_path, np.vstack(clouds))
@@ -358,7 +320,6 @@ def _export_recording(directory, manifest, names, topics, calibration, tables, o
 def main() -> int:
     parser = argparse.ArgumentParser(description="Export raw recordings as a Custom nuScenes delivery")
     parser.add_argument("source", type=Path, help="session directory or its raw_recordings directory")
-    parser.add_argument("--config", type=Path, required=True, help="collection YAML (also supplies ROS topics for old recordings)")
     parser.add_argument("-o", "--output", type=Path, required=True)
     parser.add_argument("--dry-run", action="store_true", help="process candidates without creating output")
     parser.add_argument("--camera-map", action="append", default=[], metavar="OLD=NEW",
@@ -374,7 +335,7 @@ def main() -> int:
             parser.error("duplicate --camera-map source: " + old)
         camera_map[old] = new
     try:
-        report = export_dataset(args.source, args.config, args.output, args.dry_run,
+        report = export_dataset(args.source, args.output, args.dry_run,
                                 camera_map=camera_map, lidar_name=args.lidar_name)
     except (ValueError, OSError, ImportError, RuntimeError) as exc:
         print("error: " + str(exc), file=sys.stderr)

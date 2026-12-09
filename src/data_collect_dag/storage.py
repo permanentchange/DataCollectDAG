@@ -8,7 +8,7 @@ import re
 import shutil
 import stat
 import threading
-from typing import Callable, Dict, Iterator, Optional
+from typing import Callable, Dict, Iterable, Iterator, Optional
 
 
 GB = 1_000_000_000
@@ -88,6 +88,7 @@ class StorageTracker:
         self.limit_bytes = limit_gb * GB
         self.on_change = on_change
         self._lock = threading.Lock()
+        self._scan_lock = threading.Lock()
         self._sizes: Dict[Path, int] = {}
         self._versions: Dict[Path, int] = {}
         self._writing: Dict[Path, int] = {}
@@ -111,20 +112,25 @@ class StorageTracker:
                 )
 
     def reconcile(self) -> None:
-        with self._lock:
-            revision = self._revision
-            writing = set(self._writing)
-        try:
-            scanned = scan_files(self.root)
-        except OSError as exc:
-            self.fail(exc)
-            return
-        with self._lock:
-            for path in self._sizes.keys() | scanned.keys():
-                if path in writing or path in self._writing or self._versions.get(path, 0) > revision:
-                    continue
-                self._sizes[path] = scanned.get(path, 0)
-            self._size = sum(self._sizes.values())
+        with self._scan_lock:
+            with self._lock:
+                revision = self._revision
+                writing = set(self._writing)
+            try:
+                scanned = scan_files(self.root)
+            except OSError as exc:
+                self.fail(exc)
+                return
+            with self._lock:
+                for path in self._sizes.keys() | scanned.keys():
+                    if path in writing or path in self._writing or self._versions.get(path, 0) > revision:
+                        continue
+                    if path in scanned:
+                        self._sizes[path] = scanned[path]
+                    else:
+                        self._sizes.pop(path, None)
+                self._size = sum(self._sizes.values())
+                self._versions = {path: version for path, version in self._versions.items() if version > revision}
         self.on_change()
 
     def fail(self, exc: OSError) -> None:
@@ -148,21 +154,18 @@ class StorageTracker:
             self._sizes[path] = size
         self.on_change()
 
-    def rename_tree(self, source: Path, target: Path) -> None:
-        """Publish a staged directory without double-counting its tracked files."""
+    def rename_tree(self, source: Path, target: Path, paths: Optional[Iterable[Path]] = None) -> None:
+        """Publish a staged directory in time proportional to the files being moved."""
+        relatives = list(paths) if paths is not None else [p.relative_to(source) for p in source.rglob("*") if p.is_file()]
         with self._lock:
             source.rename(target)
             self._revision += 1
-            for path in list(self._sizes):
-                try:
-                    relative = path.relative_to(source)
-                except ValueError:
-                    continue
-                destination = target / relative
-                size = self._sizes[path]
-                self._size -= self._sizes.get(destination, 0)
-                self._sizes[path] = 0
-                self._sizes[destination] = size
+            for relative in relatives:
+                path, destination = source / relative, target / relative
+                if path in self._sizes:
+                    size = self._sizes.pop(path)
+                    self._size -= self._sizes.get(destination, 0)
+                    self._sizes[destination] = size
                 self._versions[path] = self._versions[destination] = self._revision
         self.on_change()
 

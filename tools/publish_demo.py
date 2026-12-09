@@ -4,8 +4,10 @@
 import argparse
 from math import gcd
 from pathlib import Path
+import struct
 import sys
 import time
+import threading
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -29,7 +31,6 @@ def sensor_message(role, message_type, stamp_ns, elapsed, image_size):
         message.step = message.width * 3
         message.data = bytes([25, 80, 180]) * (message.width * message.height)
     elif role == "pointcloud":
-        import struct
         from sensor_msgs.msg import PointField
 
         message.fields = [
@@ -59,10 +60,42 @@ def sensor_message(role, message_type, stamp_ns, elapsed, image_size):
     return message
 
 
+def serialized_media(message, point_data):
+    """Serialize once, then update only timestamps in this standard test message."""
+    import numpy as np
+    from rclpy.serialization import serialize_message
+
+    if point_data is not None:
+        message.data = point_data.tobytes()
+    packet = bytearray(serialize_message(message))
+    if packet[:2] != b"\x00\x01":
+        raise RuntimeError("full-size source requires little-endian ROS2 CDR")
+    points = None
+    if point_data is not None:
+        payload = message.data
+        offset = packet.find(bytes(payload[:64]))
+        if offset < 12 or memoryview(packet)[offset:offset + len(payload)] != memoryview(payload):
+            raise RuntimeError("cannot locate the synthetic PointCloud2 payload in CDR")
+        points = np.frombuffer(packet, dtype=point_data.dtype, count=len(point_data), offset=offset)
+
+    def update(stamp):
+        struct.pack_into("<iI", packet, 4, *divmod(stamp, 1_000_000_000))
+        if points is not None:
+            points["t"] = stamp / 1e9
+        return bytes(packet)
+
+    return update
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--pipeline", help="publish only the selected pipeline topics")
+    parser.add_argument("--full-size", action="store_true", help="use calibration image sizes and 80000/40000-point clouds")
+    parser.add_argument("--image-scale", type=float, default=1.0, help="scale full-size images while preserving aspect ratio")
     parser.add_argument("--config", type=Path, default=ROOT / "demo/cfg.yaml")
     args = parser.parse_args()
+    if not 0 < args.image_scale <= 1:
+        parser.error("--image-scale must be in (0, 1]")
 
     from data_collect_dag.app import load_calibration
     from data_collect_dag.config import load_app_config
@@ -71,27 +104,87 @@ def main():
 
     config = load_app_config(args.config)
     calibration = load_calibration(config.calibration_path)
+    import numpy as np
+
+    keys = config.pipelines[args.pipeline].topics if args.pipeline else config.topics
     with ros_node("dcd_demo_source") as node:
-        publishers = []
-        for topic in config.topics.values():
+        media, poses = [], []
+        for key in keys:
+            topic = config.topics[key]
             msg_type = resolve_message_class(topic.msg_type)
             qos = topic.qos
             publisher = node.create_publisher(msg_type, topic.topic, qos_profile(qos.depth, qos.reliability, qos.durability))
             width, height = calibration["images"].get(topic.topic, {}).get("resolution", (640, 480))
-            # Keep the aspect ratio exact and keep simultaneous demo images small.
             common = gcd(width, height)
-            scale = max(1, common * 160 // width)
+            scale = max(1, round(common * args.image_scale)) if args.full_size else max(1, common * 160 // width)
             image_size = (width // common * scale, height // common * scale)
-            publishers.append((topic.role, msg_type, publisher, image_size))
+            width, height = image_size
+            msg = sensor_message(topic.role, msg_type, 1_000_000_000, 0.0, image_size)
+            point_data = None
+            if args.full_size and topic.role == "image":
+                rng = np.random.default_rng(len(media))
+                # Texture at two spatial scales, with a fixed seed and realistic JPEG work.
+                coarse = rng.integers(0, 256, ((height + 7) // 8, (width + 7) // 8, 3), dtype=np.uint8)
+                coarse = coarse.repeat(8, axis=0).repeat(8, axis=1)[:height, :width]
+                fine = rng.integers(0, 40, (height, width, 3), dtype=np.uint8)
+                msg.data = (coarse // 2 + fine).tobytes()
+            elif args.full_size and topic.role == "pointcloud":
+                size = 80000 if "rslidar" in topic.topic else 40000
+                point_data = np.zeros(size, dtype=[("xyz", "<f4", 3), ("t", "<f8")])
+                point_data["xyz"] = np.random.default_rng(len(media)).uniform(-50, 50, (size, 3))
+                msg.width, msg.row_step = size, size * msg.point_step
+            encode = serialized_media(msg, point_data) if args.full_size and topic.role in {"image", "pointcloud"} else None
+            outputs = poses if topic.role == "localization" else media
+            outputs.append((publisher, msg if encode is None else None, topic.role, encode))
+
+        if args.pipeline:
+            while node.context.ok() and any(pub.get_subscription_count() == 0 for pub, *_ in media + poses):
+                time.sleep(0.05)
+
+        done = threading.Event()
+        failures = []
+        epoch_ns = time.time_ns()
         started = time.monotonic()
-        while node.context.ok():
-            stamp_ns = time.time_ns()
-            elapsed = time.monotonic() - started
-            for role, msg_type, publisher, image_size in publishers:
-                publisher.publish(sensor_message(role, msg_type, stamp_ns, elapsed, image_size))
-                if role == "image":
-                    time.sleep(0.008)
-            time.sleep(max(0, started + elapsed + 0.1 - time.monotonic()))
+
+        def publish(outputs, rate):
+            seq = 0
+            try:
+                while node.context.ok() and not done.is_set():
+                    seq = max(seq, int((time.monotonic() - started) * rate))
+                    elapsed = seq / rate
+                    stamp_ns = epoch_ns + round(elapsed * 1e9)
+                    for index, (publisher, msg, role, encode) in enumerate(outputs):
+                        if rate == 10 and done.wait(max(0, started + elapsed + index * 0.005 - time.monotonic())):
+                            return
+                        if encode is not None:
+                            publisher.publish(encode(stamp_ns))
+                            continue
+                        if role == "localization" and hasattr(msg, "car_pose"):
+                            msg.timestamp = stamp_ns
+                            msg.car_pose.position.x = elapsed
+                        else:
+                            msg.header.stamp.sec, msg.header.stamp.nanosec = divmod(stamp_ns, 1_000_000_000)
+                            if role == "localization":
+                                msg.pose.pose.position.x = elapsed
+                            elif role == "pointcloud":
+                                msg.data = b"".join(struct.pack("<fffd", x, y, z, stamp_ns / 1e9)
+                                                    for x, y, z in [(5, 0, 0), (6, 0.5, 0), (7, -0.5, 0)])
+                        publisher.publish(msg)
+                    seq += 1
+                    done.wait(max(0, started + seq / rate - time.monotonic()))
+            except Exception as exc:
+                failures.append(exc)
+                done.set()
+
+        pose_thread = threading.Thread(target=publish, args=(poses, 140), daemon=True)
+        pose_thread.start()
+        try:
+            publish(media, 10)
+        finally:
+            done.set()
+            pose_thread.join(2)
+        if failures:
+            raise failures[0]
     return 0
 
 

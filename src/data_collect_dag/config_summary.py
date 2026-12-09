@@ -50,21 +50,10 @@ def format_config(config: AppConfig, pipeline_name: Optional[str] = None) -> str
             rows.append("  not configured")
         rows.append(f"Precheck wait: {display(pipeline.time_delay_ms)} ms")
         stop = pipeline.stop_conditions
-        if pipeline.raw_recording is not None:
-            rows.append("Raw recording: v2 complete groups / JPEG / PointCloud2 NPZ / local odom CSV")
-            keys = pipeline.raw_recording["cameras"] + pipeline.raw_recording["lidars"]
-            rows.append("Storage names: " + str({key: config.topics[key].sensor_name for key in keys}))
-            if pipeline.raw_recording["speed_source"] is None:
-                rows.append("Raw speed gate: disabled (speed_source: null)")
-            else:
-                rows.append("Raw speed gate: min_abs_speed_mps={min_abs_speed_mps:g}, speed_max_age_ms={speed_max_age_ms:g}".format(**pipeline.raw_recording))
-            rows.append("Raw queue: size={queue_size} complete groups (including active write), overflow_policy={overflow_policy}".format(**pipeline.raw_recording))
-            rows.append("Raw max FPS: " + display(pipeline.raw_recording["max_fps"]))
-            rows.append("Input recovery: enabled={enabled}, confirm={confirm_ms:g} ms, retry={retry_interval_ms:g} ms (continuous retries)".format(**pipeline.raw_recording["input_recovery"]))
-            sync = pipeline.raw_recording["sync"]
-            rows.append("Sync root: {reference_key}, wait={wait_timeout_ms:g} ms, max_main_gap={max_main_gap_ms:g} ms".format(**sync))
-            for key, rule in sync["rules"].items():
-                rows.append("  {} <- {reference_key}: [{min_offset_ms:+g}, {max_offset_ms:+g}] ms".format(key, **rule))
+        if pipeline.continuity:
+            rows.append(f"Continuity: {vars(pipeline.continuity)}")
+        if pipeline.runtime:
+            rows.append(f"Effective runtime: {vars(pipeline.runtime)}")
         rows.extend([
             f"Max duration: {display(stop.max_duration_sec if stop else None)} sec",
             f"Max saved samples: {display(stop.max_saved_samples if stop else None)}",

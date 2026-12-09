@@ -1,19 +1,69 @@
 from __future__ import annotations
 
+import json
+from pathlib import Path
 import threading
+from typing import Optional
+from collections import Counter
+import time
 from typing import Any
 
 from data_collect_dag.models import NodeResult, SessionMetrics
 
 
 class MetricsRecorder:
-    def __init__(self) -> None:
+    def __init__(self, save_outputs_log: Optional[Path] = None) -> None:
         self._lock = threading.Lock()
+        self._output_lock = threading.Lock()
+        self.save_outputs_log = save_outputs_log
         self.metrics = SessionMetrics()
+        self._start = time.monotonic()
+        self._queues = {}
+        self._times = {}
+        self._counts = Counter()
+        self._receive_windows = {}
 
-    def received_message(self, topic_key: str) -> None:
+    def count(self, key: str, amount: int = 1) -> None:
+        with self._lock:
+            self._counts[key] += amount
+
+    def duration(self, key: str, seconds: float) -> None:
+        with self._lock:
+            row = self._times.setdefault(key, {"count": 0, "total_sec": 0.0, "max_sec": 0.0})
+            row["count"] += 1
+            row["total_sec"] += seconds
+            row["max_sec"] = max(row["max_sec"], seconds)
+
+    def queue_size(self, key: str, size: int) -> None:
+        with self._lock:
+            row = self._queues.setdefault(key, {"current": 0, "peak": 0})
+            row["current"] = size
+            row["peak"] = max(row["peak"], size)
+
+    def report(self) -> dict:
+        with self._lock:
+            elapsed = max(time.monotonic() - self._start, 1e-6)
+            return {
+                **self.metrics.to_dict(),
+                "performance": {
+                    "elapsed_sec": elapsed,
+                    "rates_hz": {
+                        key: round((self.metrics.received_messages[key] - 1) / (last - first), 3)
+                        if last > first else 0.0 for key, (first, last) in self._receive_windows.items()
+                    },
+                    "saved_per_sec": self.metrics.samples_saved / elapsed,
+                    "dag_per_sec": self._times.get("dag", {}).get("count", 0) / elapsed,
+                    "queues": {key: dict(row) for key, row in self._queues.items()},
+                    "timings": {key: dict(row) for key, row in self._times.items()},
+                    "counts": dict(self._counts),
+                },
+            }
+
+    def received_message(self, topic_key: str, received_at: float) -> None:
         with self._lock:
             self.metrics.received_messages[topic_key] += 1
+            first, _ = self._receive_windows.get(topic_key, (received_at, received_at))
+            self._receive_windows[topic_key] = first, received_at
 
     def cache_dropped(self, topic_key: str, reason: str) -> None:
         with self._lock:
@@ -65,6 +115,10 @@ class MetricsRecorder:
             self.metrics.errors += 1
 
     def save_output(self, path: str) -> None:
-        with self._lock:
-            self.metrics.save_outputs.append(path)
+        with self._output_lock:
+            if self.save_outputs_log is None:
+                self.metrics.save_outputs.append(path)
+            else:
+                with self.save_outputs_log.open("a", encoding="utf-8") as stream:
+                    stream.write(json.dumps(path, ensure_ascii=False) + "\n")
 

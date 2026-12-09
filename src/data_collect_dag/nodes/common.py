@@ -36,11 +36,20 @@ class SpeedGateNode(BaseNode):
         # same precision so a reported 0.01 m/s passes a 0.01 m/s threshold.
         self._min_abs_speed_mps = float(np.float32(self.config.get("min_abs_speed_mps", 0.01)))
         self._max_age_sec = float(self.config.get("max_age_ms", 500.0)) / 1000.0
+        self._wait_sec = float(self.config.get("wait_timeout_ms", 0)) / 1000.0
 
     def run(self, sample) -> NodeOutcome:
         reference = sample.get(self.inputs["reference_frame"])
         timestamp_ns = int(reference.meta.source_timestamp_ns)
         frame = self.session.cache.query_latest_before(self._source, timestamp_ns, self._max_age_sec)
+        if frame is None and self._wait_sec:
+            deadline = sample.metadata.get("received_monotonic", time.monotonic()) + self._wait_sec
+            frame, detail = self.session.cache.wait_window(
+                self._source, timestamp_ns, -int(self._max_age_sec * 1e9), 0, deadline,
+                sample.metadata.get("input_generation", self.session.cache.generation),
+            )
+            if detail:
+                sample.metadata.setdefault("missing_inputs", {})[self._source] = detail
         metadata = {"source": self._source, "min_abs_speed_mps": self._min_abs_speed_mps}
         reason = ""
         if frame is None:
@@ -113,7 +122,16 @@ class TimeSyncNode(BaseNode):
         required = bool(self.config.get("required", False))
         wait_timeout_ms = int(self.config.get("wait_timeout_ms", 0))
         max_time_diff_ms = float(self.config.get("max_time_diff_ms", 50.0))
-        if strategy == "nearest":
+        detail = None
+        if "min_offset_ms" in self.config:
+            stamp = reference_frame.meta.source_timestamp_ns
+            deadline = sample.metadata.get("received_monotonic", time.monotonic()) + wait_timeout_ms / 1000
+            frame, detail = self.session.cache.wait_window(
+                source, stamp, math.ceil(self.config["min_offset_ms"] * 1e6),
+                math.floor(self.config["max_offset_ms"] * 1e6), deadline,
+                sample.metadata.get("input_generation", self.session.cache.generation),
+            )
+        elif strategy == "nearest":
             frame = self.session.cache.wait_nearest(source, reference_frame.meta.source_timestamp_ns, max_time_diff_ms, wait_timeout_ms)
         elif strategy == "latest_before":
             frame = self.session.cache.query_latest_before(source, reference_frame.meta.source_timestamp_ns, max_time_diff_ms / 1000.0)
@@ -130,13 +148,14 @@ class TimeSyncNode(BaseNode):
                 max_time_diff_ms,
                 wait_timeout_ms,
             )
-            sample.metadata.setdefault("missing_inputs", {})[source] = reason
+            sample.metadata.setdefault("missing_inputs", {})[source] = detail or reason
             if required:
                 return NodeOutcome(status=NodeResult.SKIP_SAMPLE, reason=reason)
             return self.ok(warnings=[reason])
         sample.put(self.outputs["matched_frame"], frame, self.node_id)
         offset_ms = (frame.meta.source_timestamp_ns - reference_frame.meta.source_timestamp_ns) / 1_000_000.0
         sample.metadata.setdefault("time_offsets_ms", {})[source] = offset_ms
+        sample.metadata.setdefault("sync_references", {})[source] = reference_frame.meta.topic_key
         self.logger.debug(
             "sync match sample_id=%s node_id=%s source=%s ref_ts=%s matched_ts=%s offset_ms=%.3f",
             sample.sample_id,

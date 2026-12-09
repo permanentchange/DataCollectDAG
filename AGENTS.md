@@ -23,18 +23,18 @@
 | 节点 | `nodes/`；新增类型注册到轻量 `node_registry.py::NODE_TYPES` |
 | ROS | `ros_adapter.py`、`ros_messages.py`、`ros_env.py` |
 | 图像依赖 | `camera_calibration.py` 共享畸变校验，`opencv_compat.py` 延迟加载 OpenCV |
-| 原始采集 | `raw_recording.py`、`raw_sync.py`、`raw_writer.py`、`raw_data.py`、`input_recovery.py` |
+| 连续采集 | `recording.py`、`recording_files.py`、`nodes/recording.py`、`raw_data.py`、`input_recovery.py` |
 | 输出 | `storage.py` 容量及清理，`summary.py` 摘要 |
 | 模板打包 | `config_templates.py`、`setup.py`、`MANIFEST.in` |
 | 通用工具 | `tools/toolkit.py` 分发，`tools/lib/` 实现，`tools/lib/viewer.html` 模板 |
 | Custom nuScenes | 独立 `tools/nuscenes/export.py`、`viewer.py`；`preview.py` 生成 BEV 及点数组脚本，`projection_layer.js` 负责 Canvas 投影 |
 | 测试 | `tests/unit/`、`tests/functional/`；`tests/helpers.py` 共享配置及有界进程辅助，`tests/unit/config_cases.py` 存配置错误用例 |
 
-上述 Python 文件未标目录时均位于 `src/data_collect_dag/`。demo/cfg.yaml 提供 DAG 示例，车辆标定在 demo/calibration/<car-id>/cali.json；custom_nuscenes.yaml 为连续采集，custom_nuscenes_test.yaml 为五相机、五雷达及定位的回放配置，显式 null speed_source 禁用速度门控。批量标定脚本的默认转换车辆列表不等于已打包标定列表。
+上述 Python 文件未标目录时均位于 `src/data_collect_dag/`。demo/cfg.yaml 提供 DAG 示例，车辆标定在 demo/calibration/<car-id>/cali.json；同一 cfg.yaml 的 raw Pipeline 保存连续完整组和高频定位。批量标定脚本的默认转换车辆列表不等于已打包标定列表。
 
 ## 开发与验证
 
-目标 Ubuntu 22.04 x86_64、Python `>=3.10,<3.11` 和 ROS2 Humble。按 [README 的安装步骤](README.md#安装) 用系统 Python 创建可复用系统包的 `~/venvs/dcd`。本地安装、运行和验证均使用激活后的解释器。构建使用 `--no-build-isolation`，具体构建工具要求见 README。
+目标 Ubuntu 22.04（x86_64 / Jetson ARM64）、Python `>=3.10,<3.11` 和 ROS2 Humble。按 [README 的安装步骤](README.md#安装) 用系统 Python 创建可复用系统包的 `~/venvs/dcd`。本地安装、运行和验证均使用激活后的解释器。构建使用 `--no-build-isolation`，具体构建工具要求见 README。
 
 ```bash
 source "$HOME/venvs/dcd/bin/activate"
@@ -79,7 +79,7 @@ PYTHONPATH=src python3 -m data_collect_dag inspect --config demo/cfg.yaml --pipe
 ### Demo 与输出
 
 - demo 使用 SA4；init、fps、fps_undist、fps_undist_nomotion、compare_motion 不依赖推理。fps_with_yolo 需要 YOLO extra 及 demo/models/yolo26m.pt。
-- 五个保存 pipeline 先 speed_gate 再 FPS：绝对速度低于 0.01 m/s，或 500 ms 内无有效状态时跳过。init 预检查状态但停车仍同步。fps_undist_nomotion 保存原图及静态转换点云，预检查五相机、五雷达、/iccp_status（nav_msgs/msg/Odometry）。
+- 五个 Xtreme1 保存 pipeline 先 speed_gate 再 FPS：绝对速度低于 0.01 m/s，或 500 ms 内无有效状态时跳过。init 预检查状态但停车仍同步。fps_undist_nomotion 保存原图及静态转换点云，预检查五相机、五雷达、/iccp_status（vcu_msgs/msg/ICCPStatus）。
 - saved 计数按样本，不按保存节点。共享 save_result 保留最后成功节点的元数据，compare_motion 的 saved_samples.json 不枚举全部数据集；summary.save_outputs 汇总成功保存节点的相机 JSON、PCD 路径。
 
 ### 工具

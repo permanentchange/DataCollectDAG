@@ -34,7 +34,7 @@ def save_raw_cloud(path: Path, message: Any) -> None:
         "point_step": int(message.point_step), "row_step": int(message.row_step),
         "is_bigendian": bool(message.is_bigendian), "is_dense": bool(message.is_dense),
     }
-    np.savez(path, data=np.frombuffer(bytes(message.data), dtype=np.uint8),
+    np.savez(path, data=np.frombuffer(message.data, dtype=np.uint8),
              metadata=np.array(json.dumps(metadata)))
 
 

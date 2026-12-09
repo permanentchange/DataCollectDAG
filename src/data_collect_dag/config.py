@@ -12,6 +12,7 @@ import yaml
 from data_collect_dag.node_registry import NODE_TYPES
 from data_collect_dag.models import (
     AppConfig,
+    ContinuityConfig,
     CachePolicy,
     ControlConfig,
     NodeConfig,
@@ -141,16 +142,8 @@ def load_app_config(path: Path) -> AppConfig:
     calibration = raw.get("calibration") or {}
     topics = _parse_topics(ros.get("topics") or {})
     cache_policies = _parse_cache_policies(cache, topics)
-    compiled_pipelines = _parse_pipelines(pipelines, topics)
-    runtime_config = RuntimeConfig(
-        debug=bool(runtime.get("debug", False)),
-        sample_workers=_convert(int, runtime.get("sample_workers", 1), "runtime.sample_workers"),
-        node_workers=_convert(int, runtime.get("node_workers", 4), "runtime.node_workers"),
-        main_frame_queue_size=_convert(int, runtime.get("main_frame_queue_size", 20), "runtime.main_frame_queue_size"),
-        main_frame_delay_ms=_convert(int, runtime.get("main_frame_delay_ms", 0), "runtime.main_frame_delay_ms"),
-        stop_timeout_sec=_convert(float, runtime.get("stop_timeout_sec", 5.0), "runtime.stop_timeout_sec"),
-    )
-    _validate_runtime_config(runtime_config)
+    runtime_config = _parse_runtime(runtime)
+    compiled_pipelines = _parse_pipelines(pipelines, topics, runtime_config)
     return AppConfig(
         config_path=path.resolve(),
         output_root_dir=output_root,
@@ -166,6 +159,16 @@ def load_app_config(path: Path) -> AppConfig:
     )
 
 
+def _parse_runtime(values: Dict[str, Any], defaults: Optional[RuntimeConfig] = None) -> RuntimeConfig:
+    defaults = defaults or RuntimeConfig()
+    config = RuntimeConfig(**{
+        field: _convert(type(default), values.get(field, default), f"runtime.{field}")
+        for field, default in vars(defaults).items()
+    })
+    _validate_runtime_config(config)
+    return config
+
+
 def _validate_runtime_config(runtime: RuntimeConfig) -> None:
     if runtime.sample_workers < 1:
         raise ConfigError("runtime.sample_workers must be >= 1")
@@ -173,7 +176,7 @@ def _validate_runtime_config(runtime: RuntimeConfig) -> None:
         raise ConfigError("runtime.node_workers must be >= 1")
     if runtime.main_frame_queue_size < 1:
         raise ConfigError("runtime.main_frame_queue_size must be >= 1")
-    if runtime.stop_timeout_sec <= 0:
+    if not math.isfinite(runtime.stop_timeout_sec) or runtime.stop_timeout_sec <= 0:
         raise ConfigError("runtime.stop_timeout_sec must be > 0")
 
 
@@ -260,11 +263,16 @@ def _parse_cache_policies(raw_cache: Dict[str, Any], topics: Dict[str, TopicConf
     return result
 
 
-def _parse_pipelines(raw_pipelines: Dict[str, Any], topics: Dict[str, TopicConfig]) -> Dict[str, PipelineDefinition]:
+def _parse_pipelines(raw_pipelines: Dict[str, Any], topics: Dict[str, TopicConfig], runtime: RuntimeConfig) -> Dict[str, PipelineDefinition]:
     if not raw_pipelines:
         raise ConfigError("pipelines must not be empty")
     pipelines: Dict[str, PipelineDefinition] = {}
+    allowed = {"main_source", "description", "topics", "time_delay_ms", "runtime", "continuity",
+               "nodes", "edges", "stop_conditions"}
     for name, payload in raw_pipelines.items():
+        unknown = set(payload) - allowed
+        if unknown:
+            raise ConfigError(f"pipeline {name}: unknown fields {sorted(unknown)}")
         main_source = str(payload["main_source"])
         if main_source not in topics:
             raise ConfigError(f"pipeline {name} main_source not found in ros.topics: {main_source}")
@@ -304,9 +312,12 @@ def _parse_pipelines(raw_pipelines: Dict[str, Any], topics: Dict[str, TopicConfi
             raise ConfigError(f"pipeline {name} must contain exactly one end node")
         _validate_pipeline_graph(name, nodes_by_id, predecessors, successors, start_nodes[0], end_nodes[0])
         precheck_topics, time_delay_ms = _parse_pipeline_topic_precheck(name, payload, topics)
-        if payload.get("raw_recording") is not None and (
-                len(nodes_by_id) != 2 or {node.node_type for node in nodes_by_id.values()} != {"start", "end"}):
-            raise ConfigError(f"pipeline {name}: raw_recording uses only start/end placeholder nodes")
+        continuity = _parse_continuity(name, payload.get("continuity"))
+        sinks = [node for node in nodes_by_id.values() if node.node_type == "record_group"]
+        if (continuity is not None and len(sinks) != 1) or (sinks and continuity is None):
+            raise ConfigError(f"pipeline {name}: continuity requires exactly one record_group node")
+        if sinks and set(sinks[0].config["sources"]) - {main_source, *precheck_topics}:
+            raise ConfigError(f"pipeline {name}: list all record_group sources in topics")
         pipelines[name] = PipelineDefinition(
             name=name,
             description=payload.get("description", ""),
@@ -319,126 +330,29 @@ def _parse_pipelines(raw_pipelines: Dict[str, Any], topics: Dict[str, TopicConfi
             stop_conditions=_parse_stop_conditions(name, payload.get("stop_conditions") or {}),
             topics=precheck_topics,
             time_delay_ms=time_delay_ms,
-            raw_recording=_parse_raw_recording(name, payload.get("raw_recording"), topics, main_source),
+            continuity=continuity,
+            runtime=_parse_runtime(_mapping(payload["runtime"], f"pipeline {name}.runtime"), runtime)
+            if "runtime" in payload else None,
         )
     return pipelines
 
 
-def _parse_raw_recording(name: str, raw: Any, topics: Dict[str, TopicConfig],
-                         main_source: str) -> Optional[Dict[str, Any]]:
-    if raw is None:
+def _parse_continuity(name: str, value: Any) -> Optional[ContinuityConfig]:
+    if value is None:
         return None
-    location = f"pipeline {name} raw_recording"
-    raw = dict(_mapping(raw, location))
-    for field, role in (("cameras", "image"), ("lidars", "pointcloud")):
-        keys = _sequence(raw.get(field), f"{location}.{field}")
-        if not keys or any(not isinstance(key, str) for key in keys) or len(set(keys)) != len(keys):
-            raise ConfigError(f"{location}.{field} must be non-empty and unique")
-        for key in keys:
-            if key not in topics or topics[key].role != role:
-                raise ConfigError(f"{location}.{field}: {key!r} must have role {role}")
-        try:
-            names = [validate_storage_name(topics[key].sensor_name) for key in keys]
-        except ValueError as exc:
-            raise ConfigError(f"{location}.{field}: {exc}") from exc
-        if len(names) != len(set(names)):
-            raise ConfigError(f"{location}.{field}: sensor_name values must be unique")
-    media = raw["cameras"] + raw["lidars"]
-    if main_source not in media:
-        raise ConfigError(f"{location}: main_source must be a recorded camera or lidar")
-    sync = dict(_mapping(raw.get("sync"), location + ".sync"))
-    if sync.get("reference_key") != main_source:
-        raise ConfigError(f"{location}.sync.reference_key must equal main_source")
-    rules = _mapping(sync.get("rules"), location + ".sync.rules")
-    if set(rules) != set(media) - {main_source}:
-        raise ConfigError(f"{location}.sync.rules must contain exactly every non-reference media key")
-    ordered = {}
-    visiting = set()
-
-    def visit(key):
-        if key == main_source or key in ordered:
-            return
-        if key in visiting:
-            raise ConfigError(f"{location}.sync.rules contains a reference cycle")
-        visiting.add(key)
-        rule = dict(_mapping(rules[key], f"{location}.sync.rules.{key}"))
-        reference = rule.get("reference_key")
-        if not isinstance(reference, str) or reference not in media or reference == key:
-            raise ConfigError(f"{location}.sync.rules.{key}: invalid reference_key")
-        for field in ("min_offset_ms", "max_offset_ms"):
-            rule[field] = _raw_number(rule.get(field), f"{location}.sync.rules.{key}.{field}")
-        if rule["min_offset_ms"] > rule["max_offset_ms"]:
-            raise ConfigError(f"{location}.sync.rules.{key}: min_offset_ms exceeds max_offset_ms")
-        visit(reference)
-        ordered[key] = rule
-        visiting.remove(key)
-
-    for key in sorted(rules):
-        visit(key)
-    sync["rules"] = ordered
-    for field, default in (("wait_timeout_ms", 400), ("max_main_gap_ms", 150)):
-        sync[field] = _raw_number(sync.get(field, default), location + ".sync." + field)
-        if sync[field] <= 0:
-            raise ConfigError(f"{location}.sync.{field} must be positive")
-    raw["sync"] = sync
-    recovery = dict(_mapping(raw.get("input_recovery"), location + ".input_recovery"))
-    recovery.setdefault("enabled", True)
-    if not isinstance(recovery["enabled"], bool):
-        raise ConfigError(f"{location}.input_recovery.enabled must be a boolean")
-    for field, default in (("confirm_ms", 500), ("retry_interval_ms", 2000)):
-        recovery[field] = _raw_number(recovery.get(field, default), location + ".input_recovery." + field)
-        if recovery[field] <= 0:
-            raise ConfigError(f"{location}.input_recovery.{field} must be positive")
-    raw["input_recovery"] = recovery
-    fps = raw.get("max_fps")
-    if fps is not None:
-        fps = _raw_number(fps, location + ".max_fps")
-        if fps <= 0 or not math.isfinite(1e9 / fps):
-            raise ConfigError(f"{location}.max_fps must be positive and representable")
-    raw["max_fps"] = fps
-    for field, roles in (("pose_source", ("localization", "odometry")),
-                         ("speed_source", ("vehicle_status",))):
-        if field == "speed_source" and field in raw and raw[field] is None:
-            continue
-        key = _required(raw, field, location)
-        if key not in topics or topics[key].role not in roles:
-            raise ConfigError(f"{location}.{field}: invalid topic role")
-    size = raw.get("queue_size", 32)
-    if isinstance(size, bool) or not isinstance(size, int) or size < 1:
-        raise ConfigError(f"{location}.queue_size must be a positive integer")
-    raw["queue_size"] = size
-    for field, default in (("min_abs_speed_mps", 0.01), ("speed_max_age_ms", 500.0)):
-        value = raw.get(field, default)
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            raise ConfigError(f"{location}.{field} must be a finite number")
-        try:
-            value = float(value)
-        except OverflowError as exc:
-            raise ConfigError(f"{location}.{field} must be finite") from exc
-        if not math.isfinite(value) or value < 0 or (field == "speed_max_age_ms" and value == 0):
-            raise ConfigError(f"{location}.{field} must be finite and {'> 0' if field == 'speed_max_age_ms' else '>= 0'}")
-        if field == "min_abs_speed_mps" and value > 3.4028234663852886e38:
-            raise ConfigError(f"{location}.{field} exceeds float32 range")
-        raw[field] = value
-    policy = raw.get("overflow_policy", "stop")
-    if policy not in ("stop", "pause_until_empty"):
-        raise ConfigError(f"{location}.overflow_policy must be stop or pause_until_empty")
-    raw["overflow_policy"] = policy
-    # Legacy export-only aliases are accepted but no longer affect naming.
-    raw.pop("channels", None)
-    return raw
-
-
-def _raw_number(value: Any, location: str) -> float:
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ConfigError(f"{location} must be a finite number")
-    try:
-        number = float(value)
-    except OverflowError as exc:
-        raise ConfigError(f"{location} must be finite") from exc
-    if not math.isfinite(number) or abs(number) > 9e12:
-        raise ConfigError(f"{location} must be finite and within timestamp range")
-    return number
+    location = f"pipeline {name}.continuity"
+    values = _mapping(value, location)
+    defaults = vars(ContinuityConfig())
+    if set(values) - defaults.keys():
+        raise ConfigError(f"{location}: unknown fields {sorted(set(values) - defaults.keys())}")
+    for key, item in values.items():
+        if type(item) not in (int, float) or not math.isfinite(item) or item < 0:
+            raise ConfigError(f"{location}.{key} must be finite and positive")
+        if key != "recover_after_sec" and item == 0:
+            raise ConfigError(f"{location}.{key} must be positive")
+        if type(defaults[key]) is int and type(item) is not int:
+            raise ConfigError(f"{location}.{key} must be an integer")
+    return ContinuityConfig(**values)
 
 
 def _parse_pipeline_topic_precheck(
@@ -518,10 +432,38 @@ def _validate_pipeline_graph(
 
 
 def _validate_node_config(pipeline_name: str, node_config: NodeConfig, topics: Dict[str, TopicConfig]) -> None:
-    if node_config.node_type == "time_sync":
+    location = f"pipeline {pipeline_name} node {node_config.node_id}"
+    if node_config.node_type == "record_group":
+        sources = _sequence(node_config.config.get("sources"), f"{location}.sources")
+        if (not sources or any(not isinstance(key, str) for key in sources)
+                or len(set(sources)) != len(sources) or set(sources) != set(node_config.inputs)):
+            raise ConfigError(f"{location}: sources must be unique and correspond to inputs")
+        names = set()
+        for key in sources:
+            if key not in topics or topics[key].role not in {"image", "pointcloud"}:
+                raise ConfigError(f"{location}: invalid media source {key}")
+            topic = topics[key]
+            validate_storage_name(topic.sensor_name)
+            if (topic.role, topic.sensor_name) in names:
+                raise ConfigError(f"{location}: invalid or repeated sensor_name {topic.sensor_name}")
+            names.add((topic.role, topic.sensor_name))
+        pose = node_config.config.get("pose_source")
+        if pose is not None and (pose not in topics or topics[pose].role not in {"localization", "odometry"}):
+            raise ConfigError(f"{location}: invalid pose_source")
+        for key, default in (("pose_padding_ms", 80), ("pose_max_gap_ms", 30), ("wait_timeout_ms", 400)):
+            item = node_config.config.get(key, default)
+            if type(item) not in (int, float) or not math.isfinite(item) or item < 0 or (key != "pose_padding_ms" and item == 0):
+                raise ConfigError(f"{location}: invalid {key}")
+    elif node_config.node_type == "time_sync":
         source = str(node_config.config.get("source", ""))
         if source not in topics:
-            raise ConfigError(f"pipeline {pipeline_name} node {node_config.node_id} references unknown source topic_key: {source}")
+            raise ConfigError(f"{location} references unknown source topic_key: {source}")
+        config = node_config.config
+        if "min_offset_ms" in config or "max_offset_ms" in config:
+            bounds = [config.get(key) for key in ("min_offset_ms", "max_offset_ms")]
+            if (any(type(x) not in (int, float) or not math.isfinite(x) for x in bounds)
+                    or bounds[0] > bounds[1] or config.get("strategy", "nearest") != "nearest"):
+                raise ConfigError(f"{location}: invalid offset bounds")
     elif node_config.node_type == "speed_gate":
         location = f"pipeline {pipeline_name} node {node_config.node_id}"
         source = _required(node_config.config, "source", location)
@@ -530,7 +472,7 @@ def _validate_node_config(pipeline_name: str, node_config: NodeConfig, topics: D
         if topics[source].role != "vehicle_status":
             raise ConfigError(f"{location} source must have role vehicle_status")
         _required(node_config.inputs, "reference_frame", f"{location}.inputs")
-        for key, default in (("min_abs_speed_mps", 0.01), ("max_age_ms", 500.0)):
+        for key, default in (("min_abs_speed_mps", 0.01), ("max_age_ms", 500.0), ("wait_timeout_ms", 0.0)):
             value = node_config.config.get(key, default)
             if isinstance(value, bool) or not isinstance(value, (int, float)):
                 raise ConfigError(f"{location} {key} must be a finite number")

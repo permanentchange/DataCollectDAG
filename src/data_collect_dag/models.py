@@ -155,6 +155,9 @@ FrameLike = Any
 class MainFrameEvent:
     main_frame: FrameLike
     ready_at_monotonic: float = 0.0
+    received_monotonic: float = 0.0
+    generation: int = 0
+    sequence: int = 0
 
 
 @dataclass
@@ -212,7 +215,20 @@ class PipelineDefinition:
     topics: List[str] = field(default_factory=list)
     time_delay_ms: Optional[int] = None
     description: str = ""
-    raw_recording: Optional[Dict[str, Any]] = None
+    continuity: Optional["ContinuityConfig"] = None
+    runtime: Optional["RuntimeConfig"] = None
+
+
+@dataclass
+class ContinuityConfig:
+    max_gap_ms: float = 150
+    target_sec: float = 10
+    save_queue_size: int = 128
+    save_buffer_mib: int = 4096
+    media_workers: int = 6
+    pose_queue_size: int = 4096
+    recover_after_sec: float = 2
+    recovery_interval_sec: float = 5
 
 
 @dataclass
@@ -307,6 +323,7 @@ class SessionSummary:
     save_outputs: List[str]
     last_error: Optional[str]
     warnings: List[str]
+    save_outputs_log: Optional[Path] = None
 
 
 @dataclass

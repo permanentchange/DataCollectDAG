@@ -185,8 +185,8 @@ def test_runtime_summary_uses_main_source_count_and_logs_once_per_second(monkeyp
 @pytest.mark.parametrize("change", ["generation", "session", "stop"])
 def test_callback_drops_conversion_that_outlives_its_subscription_or_session(monkeypatch, change):
     adapter = _message_tracking_adapter()
-    session = SimpleNamespace(accept_frame=Mock())
-    replacement = SimpleNamespace(accept_frame=Mock())
+    session = SimpleNamespace(wants_frame=lambda key: True, accept_frame=Mock())
+    replacement = SimpleNamespace(wants_frame=lambda key: True, accept_frame=Mock())
     adapter.bind_session(session)
     entered, release = threading.Event(), threading.Event()
     errors = []

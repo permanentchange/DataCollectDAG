@@ -191,27 +191,36 @@ data_collect_dag clean --config CFG --keep-days N
 | `fps_undist_nomotion` | 1 FPS，五路原图、静态变换点云 | 无 |
 | `fps_with_yolo` | YOLO 筛选后保存去畸变图像及运动补偿点云 | YOLO |
 | `compare_motion` | 去畸变图像，补偿／未补偿点云分别写入两个数据集 | 无 |
+| `raw` | 全频五路原图、五路原始点云和高频定位，分段保存 | 无 |
 
-五个保存 pipeline 的活动时长上限为 6000 秒，均先按车速筛选再限频：绝对速度低于 0.01 m/s，或主帧前 500 ms 内无有效状态时跳过。`init` 预检查车速 topic，但停车仍同步。预检查窗口为 600000 ms；`fps_undist_nomotion` 检查五相机、五雷达和 `/iccp_status`，其他 pipeline 共检查 15 路。demo 的车速与定位使用 `vcu_msgs/msg/ICCPStatus` 的 `current_speed` 和 `igv_msgs/msg/Location`；运行时仍支持标准 Odometry。用仓库中的 [模拟数据源](tools/README.md#模拟数据源) 可运行示例。
+五个 Xtreme1 保存 pipeline 的活动时长上限为 6000 秒，均先按车速筛选再限频：绝对速度低于 0.01 m/s，或主帧前 500 ms 内无有效状态时跳过。`init` 预检查车速 topic，但停车仍同步。预检查窗口为 600000 ms；`fps_undist_nomotion` 检查五相机、五雷达和 `/iccp_status`，raw 检查 12 路，其余共检查 15 路。demo 的车速与定位使用 `vcu_msgs/msg/ICCPStatus` 的 `current_speed` 和 `igv_msgs/msg/Location`；运行时仍支持标准 Odometry。用仓库中的 [模拟数据源](tools/README.md#模拟数据源) 可运行示例。
 
 默认标定为 `demo/calibration/sa4/cali.json`。`fps_with_yolo` 另需 `demo/models/yolo26m.pt` 和 YOLO extra，示例 `device: gpu` 需要 CUDA。配置不会热加载；修改后重启。仓库内相对路径以当前工作目录为准，通常从仓库根目录启动。
 
 ### 连续采集与 Custom nuScenes
 
-[正式模板](demo/custom_nuscenes.yaml) 在线采集完整的五相机／五雷达组和连续定位，保存原始图像及雷达字段，离线导出时进行运动补偿与融合。其速度阈值为 0，允许停车，但仍需要有效车速。
-
-[回放模板](demo/custom_nuscenes_test.yaml) 使用 `speed_source: null` 关闭车速门控，只要求五相机、五雷达和 `/localization`，预检查 5 秒，输出到 `~/DATA_COLLECT_TEST`；仍保留 100 GB 容量上限和最低空闲空间要求。先启动 bag 播放，再运行采集。以下导出和查看命令需源码 checkout：
+在 [统一模板](demo/cfg.yaml) 中选择 `raw`。它按主相机触发 DAG，分别同步其他相机、主雷达和角雷达，然后提交完整媒体组及高频轨迹。车速阈值为 0，停车时仍采集，要求有效车速。实车配置和验收步骤见 [SA9 部署和验证](docs/architecture.md#sa9-部署和验证)。
 
 ```bash
-data_collect_dag run launch --config demo/custom_nuscenes_test.yaml --pipeline custom_nuscenes_raw
-# 另一个终端提交停止请求：
+data_collect_dag inspect --config data_collect_config/cfg.yaml --pipeline raw
+data_collect_dag run launch --config data_collect_config/cfg.yaml --pipeline raw
+# 在另一终端暂停、恢复或停止
+data_collect_dag run pause
+data_collect_dag run resume
 data_collect_dag run stop
-# 确认会话成功结束后，将 RAW_SESSION 替换为实际会话目录：
-python3 tools/nuscenes/export.py RAW_SESSION --config demo/custom_nuscenes_test.yaml -o DELIVERY_DIR
+data_collect_dag status
+```
+
+停止后检查 `session_summary.json` 和 `raw_recordings/recordings.jsonl`。资源不足时，以完整组为单位切段、排空和恢复。片段时长按首末已提交主帧的源时间计算。参数与文件结构见 [运行参考](docs/architecture.md#连续原始采集)。
+
+在源码 checkout 中可用片段随附的标定与元数据生成交付。在同一文件系统中选择新的交付目录，导出器会硬链接 JPEG，并生成补偿融合点云。
+
+```bash
+python3 tools/nuscenes/export.py RAW_SESSION -o DELIVERY_DIR
 python3 tools/nuscenes/viewer.py DELIVERY_DIR -o DELIVERY_DIR_viewer --open
 ```
 
-导出要求已关闭片段及新输出路径；图像仅硬链接，须与原始数据位于同一文件系统。预览直接打开 HTML，JPEG 通过相对路径引用，移动时保持交付与预览目录的相对位置。配置、同步和队列见 [运行参考](docs/architecture.md#连续原始采集)，导出和查看参数见 [工具指南](tools/README.md)。
+参数和预览交付说明见 [工具指南](tools/README.md#custom-nuscenes-导出)。
 
 ## 输出与清理
 

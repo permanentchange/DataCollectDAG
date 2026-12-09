@@ -34,17 +34,16 @@ python3 tools/toolkit.py dataset split --help
 
 ## Custom nuScenes 导出
 
-使用 [采集模板](../demo/custom_nuscenes.yaml) 或 [回放模板](../demo/custom_nuscenes_test.yaml) 完成并停止会话后，单独执行：
+使用 [统一模板](../demo/cfg.yaml) 的 `raw` Pipeline 完成并停止会话后，可使用会话保存的 manifest 和标定导出：
 
 ```bash
-python3 tools/nuscenes/export.py RAW_SESSION --config demo/custom_nuscenes.yaml -o DELIVERY_DIR
-python3 tools/nuscenes/export.py RAW_SESSION --config demo/custom_nuscenes.yaml -o DELIVERY_DIR --dry-run
+python3 tools/nuscenes/export.py RAW_SESSION -o DELIVERY_DIR
+python3 tools/nuscenes/export.py RAW_SESSION -o DELIVERY_DIR --dry-run
 ```
 
 | 参数 | 说明 |
 | --- | --- |
 | `source` | 会话目录或其 `raw_recordings` 目录，不是单个内部 recording |
-| `--config PATH` | 必填，须包含录制时的 raw pipeline；回放数据可使用回放模板 |
 | `-o`、`--output DIR` | 必填，新的交付目录 |
 | `--dry-run` | 读取、匹配并执行补偿检查，不创建输出 |
 | `--camera-map OLD=NEW` | 可重复，按录制时的相机存储名称重命名 |
@@ -55,11 +54,11 @@ python3 tools/nuscenes/export.py RAW_SESSION --config demo/custom_nuscenes.yaml 
 支持五相机或七相机、五雷达。相机默认保留录制名称，融合点云使用 `samples/LIDAR/`。重命名同时作用于目录和 `sensor.json` 的 `channel`：
 
 ```bash
-python3 tools/nuscenes/export.py RAW_SESSION --config demo/custom_nuscenes.yaml -o DELIVERY_DIR \
-  --camera-map CAM_FRONT_WIDE=FRONT_CAMERA --lidar-name LIDAR_FUSED
+python3 tools/nuscenes/export.py RAW_SESSION -o DELIVERY_DIR \
+  --camera-map front_ext_camera=FRONT_CAMERA --lidar-name LIDAR_FUSED
 ```
 
-未指定的相机保留原名；最终相机和融合雷达名称须唯一，且为非空单层目录名。录制快照保存媒体名称、topic、同步规则及标定，后续配置编辑不修改已录制组。导出按组读取已选媒体，不跨组重新匹配。
+未指定的相机保留原名；最终相机和融合雷达名称须唯一，且为非空单层目录名。录制快照保存媒体名称、topic、各组实际同步关系及标定，后续配置编辑不修改已录制组。导出按组读取已选媒体，不跨组重新匹配。
 
 五路点云通过位置插值、四元数 SLERP 补偿至参考源时刻的 `base_link`。逐点时间来自 `timestamp` 字段，识别秒／纳秒量级；缺失媒体、点时间、位姿覆盖或跨位姿段会排除候选，报告保留其索引。非有限 XYZ 和无效点时间只从派生融合点云移除，原始 NPZ 不变；任一路无有效点也排除候选。在线媒体齐全不保证位姿足以导出。
 
@@ -250,8 +249,10 @@ python3 tools/toolkit.py ros record --config demo/cfg.yaml -o sensors --dry-run
 ```bash
 source /opt/ros/humble/setup.bash
 source "$HOME/venvs/dcd/bin/activate"
-python3 tools/publish_demo.py --config demo/custom_nuscenes_test.yaml
+python3 tools/publish_demo.py --config CONFIG --pipeline raw --full-size
 ```
+
+`--full-size` 使用当前标定分辨率、带纹理的模拟图像和约 8 万主雷达／4 万每路角雷达点。媒体和车速目标 10 Hz，定位目标 140 Hz；使用采集摘要确认实际接收频率。省略全尺寸选项可快速检查通信和保存。
 
 ## Jetson 性能监测
 

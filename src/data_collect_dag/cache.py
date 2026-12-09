@@ -4,7 +4,7 @@ import threading
 import time
 from collections import defaultdict, deque
 from dataclasses import dataclass
-from typing import Any, Deque, Dict, List, Optional, Sequence
+from typing import Any, Deque, Dict, List, Optional
 
 from data_collect_dag.models import CachePolicy, FrameLike
 
@@ -12,14 +12,11 @@ from data_collect_dag.models import CachePolicy, FrameLike
 @dataclass
 class CachedFrame:
     frame: FrameLike
+    arrival_ns: int
 
     @property
     def source_timestamp_ns(self) -> int:
         return int(self.frame.meta.source_timestamp_ns)
-
-    @property
-    def receive_timestamp_ns(self) -> int:
-        return int(self.frame.meta.receive_timestamp_ns)
 
 
 class SessionInputCache:
@@ -28,19 +25,22 @@ class SessionInputCache:
         self._buffers: Dict[str, Deque[CachedFrame]] = defaultdict(deque)
         self._lock = threading.RLock()
         self._condition = threading.Condition(self._lock)
+        self.generation = 0
+        self._evicted: Dict[str, int] = {}
 
-    def append(self, topic_key: str, frame: FrameLike) -> List[str]:
+    def append(self, topic_key: str, frame: FrameLike, arrival_ns: Optional[int] = None) -> List[str]:
         dropped_reasons: List[str] = []
         with self._condition:
             policy = self._policies[topic_key]
             buffer = self._buffers[topic_key]
-            cutoff_ns = int(frame.meta.receive_timestamp_ns - policy.max_age_sec * 1_000_000_000)
-            while buffer and buffer[0].receive_timestamp_ns < cutoff_ns:
-                buffer.popleft()
+            arrival_ns = frame.meta.receive_timestamp_ns if arrival_ns is None else arrival_ns
+            cutoff_ns = arrival_ns - int(policy.max_age_sec * 1_000_000_000)
+            while buffer and buffer[0].arrival_ns < cutoff_ns:
+                self._evicted[topic_key] = buffer.popleft().source_timestamp_ns
                 dropped_reasons.append("cache_age_expired")
-            buffer.append(CachedFrame(frame))
+            buffer.append(CachedFrame(frame, arrival_ns))
             while len(buffer) > policy.max_frames:
-                buffer.popleft()
+                self._evicted[topic_key] = buffer.popleft().source_timestamp_ns
                 dropped_reasons.append("cache_max_frames")
             self._condition.notify_all()
         return dropped_reasons
@@ -59,20 +59,11 @@ class SessionInputCache:
                     best_abs = delta
             return best
 
-    def snapshot(self) -> Dict[str, List[FrameLike]]:
-        """Return bounded message references for one consistent group lookup."""
-        with self._lock:
-            return {key: [item.frame for item in items] for key, items in self._buffers.items()}
-
     def clear(self) -> None:
         with self._condition:
             self._buffers.clear()
-            self._condition.notify_all()
-
-    def clear_keys(self, keys: Sequence[str]) -> None:
-        with self._condition:
-            for key in keys:
-                self._buffers.pop(key, None)
+            self._evicted.clear()
+            self.generation += 1
             self._condition.notify_all()
 
     def query_latest_before(self, topic_key: str, timestamp_ns: int, max_age_sec: float) -> Optional[FrameLike]:
@@ -106,3 +97,53 @@ class SessionInputCache:
                     return None
                 self._condition.wait(timeout=remaining)
 
+
+    def wait_window(self, key: str, stamp: int, low_ns: int, high_ns: int,
+                    deadline: float, generation: int):
+        """Return the closest source observation and distinguish expired and missing data."""
+        with self._condition:
+            while generation == self.generation:
+                rows = self._buffers.get(key, ())
+                best = None
+                best_abs = float("inf")
+                for row in reversed(rows):
+                    offset = row.source_timestamp_ns - stamp
+                    if low_ns <= offset <= high_ns and abs(offset) <= best_abs:
+                        best, best_abs = row.frame, abs(offset)
+                if best is not None:
+                    return best, ""
+                if rows and rows[-1].source_timestamp_ns >= stamp + high_ns:
+                    reason = ("history_evicted" if self._evicted.get(key, -1) >= stamp + low_ns
+                              else "outside_window")
+                    return None, reason
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return None, ("stream_behind" if rows else "no_messages")
+                self._condition.wait(remaining)
+            return None, "input_boundary"
+
+    def wait_span(self, key: str, start_ns: int, end_ns: int, max_gap_ns: int,
+                  deadline: float, generation: int):
+        with self._condition:
+            while generation == self.generation:
+                rows = self._buffers.get(key, ())
+                if rows and rows[0].source_timestamp_ns > start_ns and rows[-1].source_timestamp_ns >= end_ns:
+                    return (), "pose_history_missing"
+                if rows and rows[-1].source_timestamp_ns >= end_ns:
+                    span = []
+                    for row in rows:
+                        if row.source_timestamp_ns <= start_ns:
+                            span[:] = [row.frame]
+                            continue
+                        if not span:
+                            break
+                        if row.source_timestamp_ns - span[-1].meta.source_timestamp_ns > max_gap_ns:
+                            return (), "pose_gap"
+                        span.append(row.frame)
+                        if row.source_timestamp_ns >= end_ns:
+                            return tuple(span), ""
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return (), "pose_timeout"
+                self._condition.wait(remaining)
+            return (), "input_boundary"

@@ -8,9 +8,10 @@ import time
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from data_collect_dag.instance_guard import resolve_node_name
+from data_collect_dag.media_cdr import STANDARD_MEDIA, read_standard_media
 from data_collect_dag.models import FrameLike, StatusSnapshot, TopicConfig
 from data_collect_dag.ros_env import control_qos, create_context, import_ros_module, qos_profile, resolve_domain_id, status_qos
-from data_collect_dag.ros_messages import frame_from_ros_message, resolve_message_class
+from data_collect_dag.ros_messages import deserialize_message, frame_from_ros_message, resolve_message_class
 
 
 RUNTIME_SUMMARY_INTERVAL_SEC = 1.0
@@ -305,12 +306,24 @@ class RosAdapter:
         topic = self._topics[key]
         generation = self._callback_generations.get(key, 0)
         qos = topic.qos
-        return self._node.create_subscription(
-            self._message_classes[key], topic.topic, self._make_topic_callback(key, topic, generation),
-            qos_profile(qos.depth, qos.reliability, qos.durability),
-        )
+        events = import_ros_module("rclpy.qos_event")
 
-    def request_input_recovery(self, session: Any, request_id: str, topic_keys: Sequence[str]) -> bool:
+        def lost(event) -> None:
+            session = self._session
+            if session is not None and session.wants_frame(key):
+                session.metrics.count(f"dds_message_lost/{key}", event.total_count_change)
+
+        args = (self._message_classes[key], topic.topic, self._make_topic_callback(key, topic, generation),
+                qos_profile(qos.depth, qos.reliability, qos.durability))
+        raw = STANDARD_MEDIA.get(topic.role) == topic.msg_type
+        try:
+            return self._node.create_subscription(*args, raw=raw,
+                                                  event_callbacks=events.SubscriptionEventCallbacks(message_lost=lost))
+        except events.UnsupportedEventTypeError:
+            self._logger.debug("middleware does not expose message-lost events topic=%s", topic.topic)
+            return self._node.create_subscription(*args, raw=raw)
+
+    def request_input_recovery(self, session: Any, topic_keys: Sequence[str]) -> bool:
         """Queue one asynchronous recovery on the executor thread."""
         with self._subscription_lock:
             if self._subscription_stop.is_set() or self._reconnect_busy or self._session is not session:
@@ -318,16 +331,13 @@ class RosAdapter:
             topics = {self._topics[key].topic for key in topic_keys}
             keys = [key for key, config in self._topics.items() if config.topic in topics]
             self._reconnect_busy = True
-        self._enqueue_executor_action(lambda: self._recover_inputs(session, request_id, keys))
+        self._enqueue_executor_action(lambda: self._recover_inputs(session, keys))
         return True
 
-    def _recover_inputs(self, session: Any, request_id: str, keys: Sequence[str]) -> None:
-        recorder = session._raw_recorder
+    def _recover_inputs(self, session: Any, keys: Sequence[str]) -> None:
         errors = []
         try:
-            if (self._session is session and not session._paused and not session._completion_requested
-                    and recorder.input_recovery_ready(request_id)):
-                recorder.inputs_reconnecting(request_id, list(keys))
+            if self._session is session and session.recovery_ready():
                 for key in keys:
                     if self._subscription_stop.is_set() or self._session is not session:
                         break
@@ -343,7 +353,7 @@ class RosAdapter:
             error = ", ".join(errors) or None
             if error:
                 self._logger.warning("input subscription recovery failed: %s", error)
-            recorder.inputs_recovered(request_id, error)
+            session.inputs_recovered(error)
 
     def _restart_input(self, key: str) -> None:
         generation = self._callback_generations.get(key, 0)
@@ -369,9 +379,11 @@ class RosAdapter:
                 self._topic_message_counts[topic_key] = self._topic_message_counts.get(topic_key, 0) + 1
                 self._topic_message_condition.notify_all()
             session = self._session
-            if session is None:
+            if session is None or not session.wants_frame(topic_key):
                 return
             try:
+                if isinstance(msg, bytes) and STANDARD_MEDIA.get(topic_config.role) == topic_config.msg_type:
+                    msg = read_standard_media(topic_config.role, msg) or deserialize_message(topic_config.msg_type, msg)
                 frame = frame_from_ros_message(
                     topic_key, topic_config.topic, topic_config.role, topic_config.sensor_name, msg,
                     topic_config.speed_field, topic_config.speed_unit,
@@ -385,10 +397,8 @@ class RosAdapter:
             except Exception as exc:
                 self._logger.exception("failed to ingest ROS message topic_key=%s ros_topic=%s", topic_key, topic_config.topic)
                 if self._session is session and generation == self._callback_generations.get(topic_key, 0):
-                    if getattr(session, "_raw_recorder", None) is not None:
-                        session._raw_recording_failed(exc)
-                    else:
-                        session.metrics.error()
+                    session.metrics.error()
+                    session.metrics.count(f"invalid_input/{topic_key}")
                     session.status_manager.update_metrics(session.metrics.metrics)
 
         return callback
@@ -396,6 +406,9 @@ class RosAdapter:
     def _publish_status_message(self) -> None:
         from std_msgs.msg import String
 
+        session = self._session
+        if session is not None:
+            session.status_manager.update_metrics(session.metrics.metrics)
         snapshot = self._get_status_snapshot()
         payload = {} if snapshot is None else snapshot.to_dict()
         self._status_publisher.publish(String(data=json.dumps(payload, ensure_ascii=False)))

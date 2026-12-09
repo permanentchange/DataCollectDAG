@@ -183,7 +183,7 @@ def test_start_failure_aggregates_cleanup_errors_and_shuts_down_node_pool(tmp_pa
                 raise self.error
 
     class _NodePool:
-        def shutdown(self, wait):
+        def shutdown(self, wait, **kwargs):
             pool_shutdown_calls.append(wait)
 
     def fail_build_nodes():
@@ -200,7 +200,7 @@ def test_start_failure_aggregates_cleanup_errors_and_shuts_down_node_pool(tmp_pa
         session.start()
 
     assert teardown_calls == ["second", "first"]
-    assert pool_shutdown_calls == [True]
+    assert pool_shutdown_calls == [False]
     snapshot = session.status_manager.snapshot()
     assert snapshot.tool_state.value == "IDLE"
     assert snapshot.recent_session_status.value == "FAILED"

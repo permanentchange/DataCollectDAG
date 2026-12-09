@@ -253,15 +253,24 @@ def test_raw_demo_collects_and_exports_standard_messages(tmp_path, ros_env):
     from tools.nuscenes.export import export_dataset
     from tools.nuscenes.preview import generate_preview
 
-    raw = yaml.safe_load(Path("demo/custom_nuscenes_test.yaml").read_text())
+    raw = yaml.safe_load(Path("demo/cfg.yaml").read_text())
     use_standard_demo_messages(raw)
     raw["output"] = {"root_dir": str(tmp_path / "output")}
     config = write_payload(tmp_path, raw)
-    producer = subprocess.Popen([sys.executable, "tools/publish_demo.py", "--config", str(config)], env=ros_env)
+    producer = subprocess.Popen([sys.executable, "tools/publish_demo.py", "--config", str(config), "--pipeline", "raw"], env=ros_env)
     try:
-        with (tmp_path / "collector.log").open("w") as log, collector(ros_env, config, False, log, "custom_nuscenes_raw") as (process, pid):
-            wait_status(ros_env, "RUNNING", "custom_nuscenes_raw")
-            wait_until(lambda: any((tmp_path / "output").glob("*/raw_recordings/*/frames/*/frame.json")), timeout=12)
+        with (tmp_path / "collector.log").open("w") as log, collector(ros_env, config, False, log, "raw") as (process, pid):
+            wait_status(ros_env, "RUNNING", "raw")
+            def has_ten_seconds():
+                for index in (tmp_path / "output").glob("*/raw_recordings/*/index.jsonl"):
+                    rows = [json.loads(line) for line in index.read_text().splitlines() if line.endswith("}")]
+                    if len(rows) >= 101:
+                        duration = int(rows[-1]["reference_timestamp_ns"]) - int(rows[0]["reference_timestamp_ns"])
+                        if duration >= 10_000_000_000:
+                            return True
+                return False
+
+            wait_until(has_ten_seconds, timeout=22)
             result = cli(ros_env, "shutdown")
             assert result.returncode == 0, result.stderr
             wait_process_exit(process, pid)
@@ -270,7 +279,7 @@ def test_raw_demo_collects_and_exports_standard_messages(tmp_path, ros_env):
         producer.wait(timeout=5)
     session, = (tmp_path / "output").iterdir()
     delivery = tmp_path / "delivery"
-    assert export_dataset(session, config, delivery)["saved"] > 0
+    assert export_dataset(session, delivery)["saved"] >= 101
     assert generate_preview(delivery).is_file()
 
 
@@ -286,10 +295,8 @@ def test_reliable_large_input_and_subscription_recovery(ros_env):
     topic = TopicConfig("camera", "/camera_large", "sensor_msgs/msg/Image", "image", "camera",
                         TopicQoS(1, "reliable", "volatile"))
     adapter = RosAdapter({"camera": topic}, "dcd_test_large_input", ControlConfig())
-    recorder = SimpleNamespace(input_recovery_ready=lambda _: True,
-                               inputs_reconnecting=Mock(), inputs_recovered=Mock())
-    session = SimpleNamespace(_raw_recorder=recorder, _paused=False, _completion_requested=False,
-                              accept_frame=Mock())
+    session = SimpleNamespace(recovery_ready=lambda: True, inputs_recovered=Mock(),
+                              wants_frame=lambda _: True, accept_frame=Mock())
     adapter.bind_session(session)
     try:
         adapter.start()
@@ -300,9 +307,9 @@ def test_reliable_large_input_and_subscription_recovery(ros_env):
             image.header.stamp = node.get_clock().now().to_msg()
             publisher.publish(image)
             wait_until(lambda: session.accept_frame.call_count == 1, timeout=5)
-            assert adapter.request_input_recovery(session, "rebuild", ["camera"])
-            wait_until(lambda: recorder.inputs_recovered.called, timeout=5)
-            recorder.inputs_recovered.assert_called_once_with("rebuild", None)
+            assert adapter.request_input_recovery(session, ["camera"])
+            wait_until(lambda: session.inputs_recovered.called, timeout=5)
+            session.inputs_recovered.assert_called_once_with(None)
             wait_until(lambda: publisher.get_subscription_count() == 1, timeout=5)
             image.header.stamp = node.get_clock().now().to_msg()
             publisher.publish(image)

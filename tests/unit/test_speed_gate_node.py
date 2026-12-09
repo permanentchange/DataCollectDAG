@@ -155,13 +155,13 @@ def test_speed_gate_static_defaults_and_required_reference(gate_config, tmp_path
 
 def test_demo_speed_gates_precede_all_processing_except_init():
     config = load_app_config(Path("demo/cfg.yaml"))
-    assert config.topics["iccp_status"].msg_type == "nav_msgs/msg/Odometry"
+    assert config.topics["iccp_status"].msg_type == "vcu_msgs/msg/ICCPStatus"
     assert config.cache_policies["iccp_status"] == CachePolicy(100, 2.0)
     for name, pipeline in config.pipelines.items():
         assert "iccp_status" in pipeline.topics
         if name == "init":
             assert not any(node.node_type == "speed_gate" for node in pipeline.nodes_by_id.values())
-        else:
+        elif name != "raw":
             assert pipeline.successors["start"] == ["speed_gate"]
             assert pipeline.successors["speed_gate"] == ["fps_guard"]
             gate = pipeline.nodes_by_id["speed_gate"]

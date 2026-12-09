@@ -68,11 +68,9 @@ shutdown、信号、Context 关闭或 Executor 失败均进入应用控制队列
 
 ### 连续采集状态
 
-raw pipeline 使用相同控制协议，samples_saved 为成功提交的完整相机／雷达组数；在线不验证位姿覆盖，导出可能排除已保存组。同步失败、源时间缺口／回退、车速过滤及手动暂停形成内部片段边界，不直接结束 session。`speed_source: null` 关闭车速门控；指定来源时，即使阈值为 0 也需要有效状态。
+所有 Pipeline 使用相同控制协议。`raw` 的 `samples_saved` 在完整媒体、对应定位及组索引提交后增加。源时间异常、同步失败、队列反压和手动暂停可能结束当前 Recording；一个 Session 可包含多个 Recording。
 
-pause_until_empty 在队列满时排空并关闭片段，再恢复接收；该内部过程不改变 RUNNING/PAUSED，不覆盖手动 pause/stop/shutdown。input_recovery 默认开启，证实积压持续 500 ms 且没有新完整组后异步重建受影响订阅，最小重试间隔 2000 ms。恢复可持续重试并保持 RUNNING；last_error 的 input_recovery: 表示活动告警，下一完整组接纳时清除自身告警，累计 warnings 保留。
-
-RUNNING 不保证样本持续增长，应同时检查 samples_saved、原因计数及日志。队列溢出的 stop 策略、写入失败或排空超时报告 FAILED。配置、周期隔离和完整计数规则见 [连续原始采集](architecture.md#连续原始采集)。
+资源限制触发排空后恢复，状态维持 RUNNING；手动 pause、stop 和 shutdown 仍按控制命令执行。stop、shutdown 与正常信号退出均尝试完成已接纳任务。写入异常或排空超时报告 FAILED，片段结束原因与实际源时间跨度写入文件。定位覆盖、队列与诊断见 [连续原始采集](architecture.md#连续原始采集)。
 
 ## 状态消息
 

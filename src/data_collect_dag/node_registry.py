@@ -6,6 +6,7 @@ from typing import Dict, Tuple, Type
 
 
 NODE_TYPES: Dict[str, Tuple[str, str]] = {
+    "record_group": ("recording", "RecordGroupNode"),
     "start": ("common", "StartNode"),
     "end": ("common", "EndNode"),
     "fps_guard": ("common", "FpsGuardNode"),

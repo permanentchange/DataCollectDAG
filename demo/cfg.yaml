@@ -16,6 +16,7 @@ ros:
       role: image
       sensor_name: front_ext_camera
       qos:
+        depth: 4
         reliability: reliable
     front_camera:
       topic: /miivii_gmsl_camera_node/miivii_gmsl/image4
@@ -23,6 +24,7 @@ ros:
       role: image
       sensor_name: front_camera
       qos:
+        depth: 4
         reliability: reliable
     rear_camera:
       topic: /miivii_gmsl_camera_node/miivii_gmsl/image5
@@ -30,6 +32,7 @@ ros:
       role: image
       sensor_name: rear_camera
       qos:
+        depth: 4
         reliability: reliable
     left_camera:
       topic: /miivii_gmsl_camera_node/miivii_gmsl/image6
@@ -37,6 +40,7 @@ ros:
       role: image
       sensor_name: left_camera
       qos:
+        depth: 4
         reliability: reliable
     right_camera:
       topic: /miivii_gmsl_camera_node/miivii_gmsl/image7
@@ -44,32 +48,43 @@ ros:
       role: image
       sensor_name: right_camera
       qos:
+        depth: 4
         reliability: reliable
     top_lidar:
       topic: /rslidar_points
       msg_type: sensor_msgs/msg/PointCloud2
       role: pointcloud
       sensor_name: top_lidar
+      qos:
+        depth: 4
     front_right_lidar:
       topic: /livox/lidar_rf
       msg_type: sensor_msgs/msg/PointCloud2
       role: pointcloud
       sensor_name: front_right_lidar
+      qos:
+        depth: 4
     rear_right_lidar:
       topic: /livox/lidar_rb
       msg_type: sensor_msgs/msg/PointCloud2
       role: pointcloud
       sensor_name: rear_right_lidar
+      qos:
+        depth: 4
     front_left_lidar:
       topic: /livox/lidar_lf
       msg_type: sensor_msgs/msg/PointCloud2
       role: pointcloud
       sensor_name: front_left_lidar
+      qos:
+        depth: 4
     rear_left_lidar:
       topic: /livox/lidar_lb
       msg_type: sensor_msgs/msg/PointCloud2
       role: pointcloud
       sensor_name: rear_left_lidar
+      qos:
+        depth: 4
     imu:
       topic: /imu/data
       msg_type: sensor_msgs/msg/Imu
@@ -92,11 +107,15 @@ ros:
       speed_field: current_speed
       speed_unit: m/s
       sensor_name: iccp_status
+      qos:
+        depth: 32
     localization:
       topic: /localization
       msg_type: igv_msgs/msg/Location
       role: localization
       sensor_name: localization
+      qos:
+        depth: 32
 cache:
   defaults_by_role:
     image:
@@ -1559,3 +1578,209 @@ pipelines:
       - [save_xtreme1, fps_marker]
       - [save_xtreme1_no_motion, fps_marker]
       - [fps_marker, end]
+  # Complete groups with source-time continuity and independent trajectory output.
+  raw:
+    description: Capture complete sensor groups and continuous localization.
+    main_source: front_ext_camera
+    topics:
+    - front_ext_camera
+    - front_camera
+    - rear_camera
+    - left_camera
+    - right_camera
+    - top_lidar
+    - front_left_lidar
+    - front_right_lidar
+    - rear_left_lidar
+    - rear_right_lidar
+    - localization
+    - iccp_status
+    time_delay_ms: 600000
+    runtime:
+      debug: false
+      sample_workers: 4
+      node_workers: 12
+      main_frame_queue_size: 24
+      main_frame_delay_ms: 0
+      stop_timeout_sec: 60
+    continuity:
+      max_gap_ms: 150
+      target_sec: 10
+      save_queue_size: 128
+      save_buffer_mib: 4096
+      media_workers: 6
+      pose_queue_size: 4096
+      recover_after_sec: 2
+      recovery_interval_sec: 5
+    nodes:
+    - node_id: start
+      type: start
+    - node_id: speed_gate
+      type: speed_gate
+      inputs:
+        reference_frame: main_frame
+      config:
+        source: iccp_status
+        min_abs_speed_mps: 0.0
+        max_age_ms: 500
+        wait_timeout_ms: 400
+    - node_id: sync_front_camera
+      type: time_sync
+      inputs:
+        reference_frame: main_frame
+      outputs:
+        matched_frame: front_camera
+      config:
+        source: front_camera
+        min_offset_ms: -20
+        max_offset_ms: 20
+        wait_timeout_ms: 400
+        required: true
+    - node_id: sync_rear_camera
+      type: time_sync
+      inputs:
+        reference_frame: main_frame
+      outputs:
+        matched_frame: rear_camera
+      config:
+        source: rear_camera
+        min_offset_ms: -20
+        max_offset_ms: 20
+        wait_timeout_ms: 400
+        required: true
+    - node_id: sync_left_camera
+      type: time_sync
+      inputs:
+        reference_frame: main_frame
+      outputs:
+        matched_frame: left_camera
+      config:
+        source: left_camera
+        min_offset_ms: -20
+        max_offset_ms: 20
+        wait_timeout_ms: 400
+        required: true
+    - node_id: sync_right_camera
+      type: time_sync
+      inputs:
+        reference_frame: main_frame
+      outputs:
+        matched_frame: right_camera
+      config:
+        source: right_camera
+        min_offset_ms: -20
+        max_offset_ms: 20
+        wait_timeout_ms: 400
+        required: true
+    - node_id: sync_top_lidar
+      type: time_sync
+      inputs:
+        reference_frame: main_frame
+      outputs:
+        matched_frame: top_lidar
+      config:
+        source: top_lidar
+        min_offset_ms: -50
+        max_offset_ms: 50
+        wait_timeout_ms: 400
+        required: true
+    - node_id: sync_front_left_lidar
+      type: time_sync
+      inputs:
+        reference_frame: top_lidar
+      outputs:
+        matched_frame: front_left_lidar
+      config:
+        source: front_left_lidar
+        min_offset_ms: -20
+        max_offset_ms: 20
+        wait_timeout_ms: 400
+        required: true
+    - node_id: sync_front_right_lidar
+      type: time_sync
+      inputs:
+        reference_frame: top_lidar
+      outputs:
+        matched_frame: front_right_lidar
+      config:
+        source: front_right_lidar
+        min_offset_ms: -20
+        max_offset_ms: 20
+        wait_timeout_ms: 400
+        required: true
+    - node_id: sync_rear_left_lidar
+      type: time_sync
+      inputs:
+        reference_frame: top_lidar
+      outputs:
+        matched_frame: rear_left_lidar
+      config:
+        source: rear_left_lidar
+        min_offset_ms: -20
+        max_offset_ms: 20
+        wait_timeout_ms: 400
+        required: true
+    - node_id: sync_rear_right_lidar
+      type: time_sync
+      inputs:
+        reference_frame: top_lidar
+      outputs:
+        matched_frame: rear_right_lidar
+      config:
+        source: rear_right_lidar
+        min_offset_ms: -20
+        max_offset_ms: 20
+        wait_timeout_ms: 400
+        required: true
+    - node_id: save
+      type: record_group
+      inputs:
+        front_ext_camera: main_frame
+        front_camera: front_camera
+        rear_camera: rear_camera
+        left_camera: left_camera
+        right_camera: right_camera
+        top_lidar: top_lidar
+        front_left_lidar: front_left_lidar
+        front_right_lidar: front_right_lidar
+        rear_left_lidar: rear_left_lidar
+        rear_right_lidar: rear_right_lidar
+      config:
+        sources:
+        - front_ext_camera
+        - front_camera
+        - rear_camera
+        - left_camera
+        - right_camera
+        - top_lidar
+        - front_left_lidar
+        - front_right_lidar
+        - rear_left_lidar
+        - rear_right_lidar
+        pose_source: localization
+        pose_max_gap_ms: 30
+        pose_padding_ms: 80
+        wait_timeout_ms: 400
+    - node_id: end
+      type: end
+    edges:
+      - [start, speed_gate]
+      - [speed_gate, sync_front_camera]
+      - [speed_gate, sync_rear_camera]
+      - [speed_gate, sync_left_camera]
+      - [speed_gate, sync_right_camera]
+      - [speed_gate, sync_top_lidar]
+      - [sync_top_lidar, sync_front_left_lidar]
+      - [sync_top_lidar, sync_front_right_lidar]
+      - [sync_top_lidar, sync_rear_left_lidar]
+      - [sync_top_lidar, sync_rear_right_lidar]
+      - [sync_front_camera, save]
+      - [sync_rear_camera, save]
+      - [sync_left_camera, save]
+      - [sync_right_camera, save]
+      - [sync_top_lidar, save]
+      - [sync_front_left_lidar, save]
+      - [sync_front_right_lidar, save]
+      - [sync_rear_left_lidar, save]
+      - [sync_rear_right_lidar, save]
+      - [save, end]
