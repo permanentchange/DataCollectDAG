@@ -4,6 +4,16 @@ from data_collect_dag.nodes.base import BaseNode
 from data_collect_dag.recording_files import MediaBatch
 
 
+class RecordingGateNode(BaseNode):
+    """Non-blocking DAG admission check; RecordingRuntime owns the state."""
+
+    def run(self, sample) -> NodeOutcome:
+        recording = self.session.recording
+        if not recording.allows_sample(sample.metadata.get("input_generation")):
+            return NodeOutcome(NodeResult.SKIP_SAMPLE, "recording_gate_closed")
+        return self.ok()
+
+
 class RecordGroupNode(BaseNode):
     def run(self, sample) -> NodeOutcome:
         frames = {key: sample.get(self.inputs[key]) for key in self.config["sources"]}

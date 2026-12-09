@@ -46,6 +46,35 @@ class SessionInputCache:
             self._condition.notify_all()
         return dropped_reasons
 
+    def continuous_history(self, key: str, reference_ns: int, now_ns: int,
+                           min_span_ns: int, max_gap_ns: int, before_ns: int = 0):
+        """Return count/span of a fresh, ordered cache suffix, or None.
+
+        Readiness is a warmup check, not a replacement for the DAG's exact
+        synchronization and pose-coverage checks. Use the same monotonic arrival
+        timebase as append() for cache age and freshness.
+        """
+        with self._lock:
+            rows = self._buffers.get(key)
+            if not rows:
+                return None
+            latest = rows[-1]
+            end = latest.source_timestamp_ns
+            if end < reference_ns - max_gap_ns or now_ns - latest.arrival_ns > max_gap_ns:
+                return None
+            cutoff = now_ns - int(self._policies[key].max_age_sec * 1e9)
+            previous = end
+            count = 0
+            for row in reversed(rows):
+                stamp = row.source_timestamp_ns
+                if row.arrival_ns < cutoff or (count and not 0 < previous - stamp <= max_gap_ns):
+                    break
+                count += 1
+                previous = stamp
+                if end - stamp >= min_span_ns and stamp <= reference_ns - before_ns:
+                    return count, end - stamp
+            return None
+
     def query_nearest(self, topic_key: str, timestamp_ns: int, max_time_diff_ms: float) -> Optional[FrameLike]:
         with self._lock:
             best = None

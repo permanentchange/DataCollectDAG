@@ -318,6 +318,18 @@ def _parse_pipelines(raw_pipelines: Dict[str, Any], topics: Dict[str, TopicConfi
             raise ConfigError(f"pipeline {name}: continuity requires exactly one record_group node")
         if sinks and set(sinks[0].config["sources"]) - {main_source, *precheck_topics}:
             raise ConfigError(f"pipeline {name}: list all record_group sources in topics")
+        gates = [node for node in nodes_by_id.values() if node.node_type == "recording_gate"]
+        if gates:
+            if len(gates) != 1 or continuity is None or len(sinks) != 1:
+                raise ConfigError(f"pipeline {name}: recording_gate requires continuity and one record_group")
+            gate = gates[0].node_id
+            if successors[start_nodes[0]] != [gate] or predecessors[gate] != [start_nodes[0]]:
+                raise ConfigError(f"pipeline {name}: recording_gate must be the only successor of start")
+            required = {main_source, *sinks[0].config["sources"]}
+            if sinks[0].config.get("pose_source"):
+                required.add(sinks[0].config["pose_source"])
+            if required - set(precheck_topics):
+                raise ConfigError(f"pipeline {name}: list all recording_gate inputs in topics")
         pipelines[name] = PipelineDefinition(
             name=name,
             description=payload.get("description", ""),
@@ -433,7 +445,13 @@ def _validate_pipeline_graph(
 
 def _validate_node_config(pipeline_name: str, node_config: NodeConfig, topics: Dict[str, TopicConfig]) -> None:
     location = f"pipeline {pipeline_name} node {node_config.node_id}"
-    if node_config.node_type == "record_group":
+    if node_config.node_type == "recording_gate":
+        if node_config.inputs or node_config.outputs or set(node_config.config) - {"warmup_ms"}:
+            raise ConfigError(f"{location}: recording_gate accepts only config.warmup_ms")
+        value = node_config.config.get("warmup_ms", 500)
+        if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+            raise ConfigError(f"{location}: warmup_ms must be finite and positive")
+    elif node_config.node_type == "record_group":
         sources = _sequence(node_config.config.get("sources"), f"{location}.sources")
         if (not sources or any(not isinstance(key, str) for key in sources)
                 or len(set(sources)) != len(sources) or set(sources) != set(node_config.inputs)):

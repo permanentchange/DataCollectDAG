@@ -63,7 +63,7 @@ python3 tools/nuscenes/export.py RAW_SESSION -o DELIVERY_DIR \
 
 交付包括七张 JSON 数组表：`recording`、`scene`、`sensor`、`calibrated_sensor`、`sample`、`sample_data`、`ego_pose`，以及 `samples/<channel>/` 媒体。每个 recording 对应一个 scene。相机保留自己的观测时间；融合点云为二进制 PCD，坐标为参考时刻 `base_link`。位姿对应各观测时刻，四元数为 wxyz；相机外参转换为 sensor-to-base，内参按保存分辨率缩放，宽高比变化拒绝导出；`equidistant` 对应 `opencv_fisheye`。原始雷达和连续 CSV 留在采集目录。
 
-输入片段须全部关闭。输出目录、同名 `.partial` 目录及 `.report.json` 旁路报告均须不存在。图像只硬链接，要求同一文件系统，无复制回退。转换先写 `.partial`，完成后重命名为交付目录，再写旁路报告；失败可能留下临时目录，报告写入失败也可能留下已完成交付。报告包含相机 profile、候选／保存数和排除原因；相同录制重复导出的 token 稳定，重命名不改变 token。
+输入片段须全部关闭。仅导出 `meets_target: true` 且无错误的片段，短片段保留于原始目录，报告 `excluded_recordings` 列出排除项；没有合格片段时拒绝导出。输出目录、同名 `.partial` 目录及 `.report.json` 旁路报告均须不存在。图像只硬链接，要求同一文件系统，无复制回退。转换先写 `.partial`，完成后重命名为交付目录，再写旁路报告；失败可能留下临时目录，报告写入失败也可能留下已完成交付。报告包含相机 profile、候选／保存数和排除原因；相同录制重复导出的 token 稳定，重命名不改变 token。
 
 ## Custom nuScenes 离线查看器
 

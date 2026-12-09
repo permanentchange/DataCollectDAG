@@ -185,6 +185,7 @@ pipelines:
 | 图像 | `image_undistort` | 根据标定文件去畸变 |
 | 推理 | `yolo_gate` | 用 Ultralytics 加载本地模型，按类别/置信度/面积筛选 |
 | 保存 | `xtreme1_structured_save` | 保存 Xtreme1 风格的图片、PCD 和标定配置 |
+| 门控 | `recording_gate` | 可选连续采集周期门控，紧接 start，不阻塞 DAG 线程 |
 | 保存提交 | `record_group` | 将 DAG 的完整媒体组及定位覆盖交给异步保存 |
 
 `fps_guard` 根据主帧时间戳、同一 `gate_id` 的最近标记和正数 `max_fps` 决定是否通过；`fps_marker` 更新时间戳。demo 将 marker 接在保存节点之后。实现位于 `nodes/common.py`。
@@ -257,13 +258,15 @@ JPEG 质量为 95。ASCII PCD 字段为 `x y z intensity has_intensity`：有效
 
 ### 连续原始采集
 
+`recording_gate` 是可选的普通 DAG 节点，要求 Pipeline 配置 `continuity` 和唯一的 `record_group`，并作为 start 的唯一后继。其 `config.warmup_ms` 默认 500：开始或输入代次重置后，等待此前录制任务全部排空，且预检查列表各路缓存具有足够的新鲜、连续源时间历史，再开放新的主帧事件。主帧延迟 150 ms 让其他媒体及定位有时间进入缓存；实际同步窗口、定位轨迹覆盖和队列容量仍由原节点与按序接纳逻辑校验。门控不开启时不生成 Sample；接纳后的失败、溢出或真实断层关闭当前周期并排空，旧代次未接纳的 Sample 不再创建片段。门控不改变已有同步精度，也不保证源端缺帧或资源饱和时达到最短时长。未配置门控的自定义连续 Pipeline 保持原行为。
+
 一次 `run launch` 或 `run start` 执行一个 Session。Session 内每段完整且时间连续的数据称为 Recording。暂停、同步失败、速度过滤、源时间回退、主帧间隔超限或队列反压可以结束一个 Recording，后续完整组可在同一 Session 开启新段。
 
-[统一配置](../demo/cfg.yaml) 中的 `raw` 预检查五相机、五雷达、定位和车速。DAG 由 `speed_gate`、多路 `time_sync` 和 `record_group` 组成。其他相机与主相机匹配 ±20 ms，主雷达与主相机匹配 ±50 ms，角雷达与已匹配的主雷达匹配 ±20 ms。通过边与上下文键声明依赖。主雷达没匹配时，依赖它的角雷达未执行，诊断只把实际执行并失败的节点计为同步失败。
+[统一配置](../demo/cfg.yaml) 中的 `raw` 预检查五相机、五雷达、定位和车速。DAG 由 `recording_gate`、`speed_gate`、多路 `time_sync` 和 `record_group` 组成。其他相机与主相机匹配 ±20 ms，主雷达与主相机匹配 ±50 ms，角雷达与已匹配的主雷达匹配 ±20 ms。通过边与上下文键声明依赖。主雷达没匹配时，依赖它的角雷达未执行，诊断只把实际执行并失败的节点计为同步失败。
 
-`time_sync.config.min_offset_ms` 和 `max_offset_ms` 为闭区间，表示消息源时间减参考时间。可用负值、正值或不对称区间。各节点在当前窗口内找最近候选，等距取较早者。示例统一从主帧进入会话算 400 ms 等待预算，含排队和上游依赖的耗时。`record_group.inputs` 通过 topic key 取各路处理结果，全部 `config.sources` 都必须存在。可在保存前插入筛选和图像处理节点。该保存节点要求点云输入保留原始 PointCloud2，用处理后点云的 Pipeline 可连接 Xtreme1 保存节点。
+`time_sync.config.min_offset_ms` 和 `max_offset_ms` 为闭区间，表示消息源时间减参考时间。可用负值、正值或不对称区间。各节点在当前窗口内找最近候选，等距取较早者。示例统一从主帧进入会话算 1000 ms 等待预算，含排队和上游依赖的耗时。`record_group.inputs` 通过 topic key 取各路处理结果，全部 `config.sources` 都必须存在。可在保存前插入筛选和图像处理节点。该保存节点要求点云输入保留原始 PointCloud2，用处理后点云的 Pipeline 可连接 Xtreme1 保存节点。
 
-定位节点配置位于 `record_group.config`。指定 `pose_source` 后，每组需具备从最早媒体时间减 `pose_padding_ms` 到最晚媒体时间加该值的定位覆盖，允许插值端点，且轨迹内相邻时间差不超过 `pose_max_gap_ms`。示例分别为 80 ms 和 30 ms。每段独立写入全部覆盖样本并去重，保留约 140 Hz 定位；相邻段的插值保护区可能引用同一源观测。每段有自己的局部坐标原点和 CSV。点云逐点时间若超出覆盖，导出报告对应候选。录包缺少车速时，从图和预检查列表移除车速，连接 start 到原车速节点的各后继。
+定位节点配置位于 `record_group.config`。指定 `pose_source` 后，每组需具备从最早媒体时间减 `pose_padding_ms` 到最晚媒体时间加该值的定位覆盖，允许插值端点，且轨迹内相邻时间差不超过 `pose_max_gap_ms`。示例分别为 80 ms 和 100 ms。每段独立写入全部覆盖样本并去重，保留约 140 Hz 定位；相邻段的插值保护区可能引用同一源观测。每段有自己的局部坐标原点和 CSV。点云逐点时间若超出覆盖，导出报告对应候选。录包缺少车速时，从图和预检查列表移除车速，连接 recording_gate 到原车速节点的各后继。
 
 #### 队列、写入和观测
 
@@ -279,7 +282,7 @@ JPEG 质量为 95。ASCII PCD 字段为 `x y z intensity has_intensity`：有效
 | `continuity.max_gap_ms / target_sec` | 150 / 10 | 主帧及各路已选媒体的切段间隔与验收目标 |
 | `continuity.recover_after_sec / recovery_interval_sec` | 2 / 5 | 单路不再推进的确认时间与重试间隔，前者 0 关闭自动重建 |
 
-ROS 回调只读取同步及保存所需字段、缓存及入队。标准 Image 和 PointCloud2 订阅直接使用 CDR 字节缓冲，媒体数据作为视图传给处理及写入节点；其他类型使用 ROS 类型支持。DAG 并行处理，结果按主帧入队顺序交给保存队列。定位与媒体分线程；索引只按序发布已完成 JPEG、NPZ、定位写入及组元数据的组。写入限制有两个维度，先触及的一项负责反压。达到候选、媒体组数、媒体字节数或定位限制时关闭当前段，排空已接纳任务与片段元数据后恢复接纳。已经进入保存队列的组不会因为后面的组溢出而被替换。手动暂停挂起采集并关闭当前段，恢复后用新帧创建下一段。
+ROS 回调只读取同步及保存所需字段、缓存及入队。标准 Image 和 PointCloud2 订阅直接使用 CDR 字节缓冲，媒体数据作为视图传给处理及写入节点；其他类型使用 ROS 类型支持。DAG 并行处理，结果按主帧入队顺序交给保存队列。定位与媒体分线程；索引只按序发布已完成 JPEG、NPZ、定位写入及组元数据的组。写入限制有两个维度，先触及的一项负责反压。达到候选、媒体组数、媒体字节数或定位限制时关闭当前段，排空已接纳任务与片段元数据后恢复接纳；配置门控时还需重新预热。门控根据预热期间的频率和首组载荷大小估计无写入进展时覆盖 target_sec 所需的组数、字节数、定位数，容量不足时告警（recording_gate_capacity_warning），并保留硬容量限制。已经进入保存队列的组不会因为后面的组溢出而被替换。手动暂停挂起采集并关闭当前段，恢复后用新帧创建下一段。
 
 源时间明显回退时切段并清缓存，其他流回退前仍属于旧周期。小幅乱序和重复源时间计数后丢弃。时钟新鲜但落在窗口外、缓存淘汰、DAG 等待超时和写盘反压各自计数。自动恢复只在有其他输入持续推进、至少一路持续静默或源时间不再推进时请求重建订阅，资源排空时不会重建；全部静默时关闭片段，等待源恢复。
 
@@ -303,7 +306,7 @@ raw_recordings/
 
 组内 `frame.json` 保存源与接收时间、ROS frame ID、实际参考 key 和偏移、相对媒体路径、图像尺寸。相机保留输入几何并编码为质量 95 的 JPEG，雷达 NPZ 保留 PointCloud2 原字节、字段和布局。定位 CSV 用 `timestamp_ns,x,y,z,qw,qx,qy,qz,pose_segment`，`map_from_odom` 保存局部系到地图的变换。媒体、定位和组元数据写好后重命名临时目录并追加 `index.jsonl`，此时才增加 `samples_saved`。停止时停止接收，排空后写 `closed: true`。失败或超时会报告 FAILED，可能留下未关闭目录和临时文件。索引使用文件系统缓存，无断电持久性承诺。
 
-`recordings.jsonl` 含每段的首末源时间、样本数、定位数、`end_reason`、`duration_sec` 与 `meets_target`，短片段同样保留。连续输出的样本清单为各段的 `index.jsonl`，会话统一的 `saved_samples.json` 只收录 Xtreme1 输出。`session_summary.json` 的 `metrics.performance` 提供每路接收频率、同步失败细分、DAG 和保存速率、队列当前值与峰值、JPEG 编码和写入用时、点云写入和索引提交用时、定位计数、排空耗时。常规缓存淘汰是缓存窗口的回收计数。支持该事件的 RMW 另提供 `dds_message_lost/<topic_key>`；DDS 前发生的缺帧和发布端停发需结合发布端计数或录包判断。
+`recordings.jsonl` 含每段的首末源时间、样本数、定位数、`end_reason`、`duration_sec` 与 `meets_target`，短片段同样保留用于诊断，但 nuScenes 导出默认仅选择已关闭且 meets_target 为 true、无错误的 Recording；如果没有合格片段，导出报错。离线补偿可能再排除个别候选，需另行验证交付连续性。连续输出的样本清单为各段的 `index.jsonl`，会话统一的 `saved_samples.json` 只收录 Xtreme1 输出。`session_summary.json` 的 `metrics.performance` 提供每路接收频率、同步失败细分、DAG 和保存速率、队列当前值与峰值、JPEG 编码和写入用时、点云写入和索引提交用时、定位计数、排空耗时。常规缓存淘汰是缓存窗口的回收计数。支持该事件的 RMW 另提供 `dds_message_lost/<topic_key>`；DDS 前发生的缺帧和发布端停发需结合发布端计数或录包判断。
 
 #### SA9 部署和验证
 

@@ -28,11 +28,21 @@ EPOCH = 1_700_000_000_000_000_000
 
 
 @pytest.fixture
-def collection(tmp_path, monkeypatch):
+def collection(tmp_path, monkeypatch, request):
     cfg = load_app_config(Path("demo/cfg.yaml"))
     cfg.output_root_dir = tmp_path
     cfg.disk_storage_need_gb = cfg.disk_storage_limit_gb = None
     pipeline = cfg.pipelines["raw"]
+    # Legacy custom continuous graphs without the optional gate remain supported.
+    # Explicitly opt into the demo's gate in the new cycle tests.
+    if not getattr(request, "param", False):
+        pipeline.nodes_by_id.pop("recording_gate")
+        pipeline.predecessors.pop("recording_gate")
+        pipeline.successors.pop("recording_gate")
+        pipeline.successors["start"] = ["speed_gate"]
+        pipeline.predecessors["speed_gate"] = ["start"]
+    # Synthetic feed() supplies the complete pose span before the main event.
+    pipeline.runtime.main_frame_delay_ms = 0
     pipeline.continuity.recover_after_sec = 0
     pipeline.runtime.stop_timeout_sec = 5
     calibration = load_calibration(cfg.calibration_path)
@@ -121,6 +131,7 @@ def verify_segment(session, row):
 
 def test_saved_groups_export_and_preview(collection, tmp_path):
     session, _ = collection
+    session.pipeline.continuity.target_sec = 0.3
     session.start()
     try:
         for index in range(4):
@@ -134,6 +145,7 @@ def test_saved_groups_export_and_preview(collection, tmp_path):
     assert generate_preview(tmp_path / "delivery").is_file()
 
 
+@pytest.mark.parametrize("collection", [False, True], indirect=True)
 def test_two_long_recordings_with_blocked_media_and_out_of_order_work(collection, monkeypatch):
     session, _ = collection
     config = session.pipeline.continuity
@@ -143,7 +155,9 @@ def test_two_long_recordings_with_blocked_media_and_out_of_order_work(collection
     later_job_started = threading.Event()
     original = session.recording._media.write
     delay_key = session.pipeline.main_source
-    first_stamp = {EPOCH, EPOCH + 14_000_000_000}
+    warmup_frames = 5 if session.recording.gate_enabled else 0
+    starts = [EPOCH, EPOCH + 14_000_000_000]
+    first_stamp = {start + warmup_frames * PERIOD_NS for start in starts}
 
     def delay_first(directory, key, frame):
         stamp = frame.meta.source_timestamp_ns
@@ -156,10 +170,10 @@ def test_two_long_recordings_with_blocked_media_and_out_of_order_work(collection
 
     monkeypatch.setattr(session.recording._media, "write", delay_first)
     try:
-        for start in sorted(first_stamp):
+        for start in starts:
             permit.clear()
             later_job_started.clear()
-            for i in range(102):
+            for i in range(102 + warmup_frames):
                 feed(session, start + i * PERIOD_NS)
             assert later_job_started.wait(2)
             assert session.recording.draining
@@ -304,3 +318,64 @@ def test_continuous_pipeline_runs_extra_dag_nodes_before_submission(collection):
     [image] = session.recording.root.glob("*/frames/*/images/front_camera.jpg")
     with Image.open(image) as jpeg:
         assert jpeg.size == pixels.shape[:2][::-1]
+
+
+@pytest.mark.parametrize("collection", [True], indirect=True)
+def test_recording_gate_normal_input_stays_in_one_recording(collection):
+    session, _ = collection
+    session.start()
+    try:
+        for i in range(107):
+            feed(session, EPOCH + i * PERIOD_NS)
+        assert session.metrics.report()["performance"]["counts"]["recording_gate_opened"] == 1
+    finally:
+        session.stop()
+    [row] = segments(session)
+    assert row["saved"] == 102 and row["meets_target"]
+    assert row["end_reason"] == "external_stop"
+    verify_segment(session, row)
+
+
+@pytest.mark.parametrize("collection", [True], indirect=True)
+def test_recording_gate_drains_and_rewarms_after_sync_failure(collection):
+    session, _ = collection
+    session.start()
+    try:
+        for i in range(6):
+            feed(session, EPOCH + i * PERIOD_NS)
+        assert session.recording.gate_open
+        feed(session, EPOCH + 6 * PERIOD_NS, missing="top_lidar")
+        wait_until(lambda: not session.recording.draining, timeout=3)
+        assert not session.recording.gate_open
+        sequence = session._next_sequence
+        start = EPOCH + 20 * PERIOD_NS
+        for i in range(5):
+            feed(session, start + i * PERIOD_NS)
+            assert session._next_sequence == sequence
+        feed(session, start + 5 * PERIOD_NS)
+        assert session.recording.gate_open
+    finally:
+        session.stop()
+    rows = segments(session)
+    assert [row["end_reason"] for row in rows] == ["sync_top_lidar_not_matched", "external_stop"]
+    assert [row["saved"] for row in rows] == [1, 1]
+    assert not any(row["meets_target"] for row in rows)
+
+
+def test_export_excludes_short_recording(collection, tmp_path):
+    session, _ = collection
+    session.pipeline.continuity.target_sec = 0.2
+    session.start()
+    try:
+        for i in range(3):
+            feed(session, EPOCH + i * PERIOD_NS)
+        session.pause()
+        session.resume()
+        feed(session, EPOCH + 10 * PERIOD_NS)
+    finally:
+        session.stop()
+    rows = segments(session)
+    assert [row["meets_target"] for row in rows] == [True, False]
+    report = export_dataset(session.session_root, tmp_path / "delivery", dry_run=True)
+    assert report["saved"] == 3
+    assert [row["recording_token"] for row in report["excluded_recordings"]] == [rows[1]["token"]]

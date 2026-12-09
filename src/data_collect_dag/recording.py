@@ -4,6 +4,7 @@ from __future__ import annotations
 from concurrent.futures import Future
 from dataclasses import dataclass
 import json
+import math
 from pathlib import Path
 from queue import Queue
 import threading
@@ -56,6 +57,14 @@ class RecordingRuntime:
         self.sources = {key: session.app_config.topics[key] for key in sink.config["sources"]}
         self.pose_source = sink.config.get("pose_source")
         self.pose_gap_ns = int(sink.config.get("pose_max_gap_ms", 30) * 1e6)
+        self.pose_padding_ns = int(sink.config.get("pose_padding_ms", 80) * 1e6)
+        gate = next((node for node in session.pipeline.nodes_by_id.values()
+                     if node.node_type == "recording_gate"), None)
+        self.gate_enabled = gate is not None
+        self.gate_open = not self.gate_enabled
+        self._warmup_ns = int(gate.config.get("warmup_ms", 500) * 1e6) if gate else 0
+        self._min_groups = self._min_pose_rows = 0
+        self._capacity_checked = False
         self._current = None
         self._last_media = {}
         self._last_main_ns = None
@@ -90,26 +99,99 @@ class RecordingRuntime:
             raise
         session.metrics.save_output(str(self.catalog))
 
+    def prepare_gate(self, stamp: int, now: float) -> bool:
+        """Called under the session condition before a main event is enqueued."""
+        if self.error or self.draining:
+            return False
+        if self.gate_open:
+            return True
+        # Also wait for older recordings closed by manual pause/input recovery.
+        if self._segments or self._groups or self._poses:
+            return False
+        histories = {}
+        for key in self.session._sources:
+            is_pose = key == self.pose_source
+            history = self.session.cache.continuous_history(
+                key, stamp, int(now * 1e9), self._warmup_ns,
+                self.pose_gap_ns if is_pose else int(self.config.max_gap_ms * 1e6),
+                self.pose_padding_ns if is_pose else 0,
+            )
+            if history is None:
+                return False
+            histories[key] = history
+        count, span = histories[self.main_source]
+        self._min_groups = math.ceil(self.config.target_sec * (count - 1) * 1e9 / span) + 1
+        self._min_pose_rows = 0
+        if self.pose_source:
+            count, span = histories[self.pose_source]
+            self._min_pose_rows = math.ceil(
+                (self.config.target_sec + 2 * self.pose_padding_ns / 1e9) * (count - 1) * 1e9 / span
+            ) + 2
+        self._capacity_checked = False
+        self.gate_open = True
+        self.session.metrics.count("recording_gate_opened")
+        self.session.logger.info("recording gate opened after continuous input warmup")
+        return True
+
+    def close_gate(self) -> None:
+        """Called under the session condition when input generation is reset."""
+        if self.gate_enabled and self.gate_open:
+            self.gate_open = False
+            self.session.metrics.count("recording_gate_closed")
+
+    def allows_sample(self, generation: Optional[int]) -> bool:
+        with self.condition:
+            return (self.gate_open and not self.draining and not self.error
+                    and generation == self.session.cache.generation)
+
+    def _check_gate_capacity(self, batch: MediaBatch) -> None:
+        if not self.gate_enabled or self._capacity_checked:
+            return
+        self._capacity_checked = True
+        # Estimate using warmup rates and first group size. Actual payload sizes
+        # and rates may vary; admission still enforces each hard capacity.
+        needed_bytes = self._min_groups * batch.bytes
+        if (self._min_groups > self.config.save_queue_size
+                or needed_bytes > self.config.save_buffer_mib * 1024**2
+                or self._min_pose_rows > self.config.pose_queue_size):
+            self.session.metrics.count("recording_gate_capacity_warning")
+            self.session.logger.warning(
+                "recording buffer may not cover target_sec=%s without writer progress: "
+                "estimated groups=%d bytes=%d poses=%d; limits=%d/%d/%d",
+                self.config.target_sec, self._min_groups, needed_bytes, self._min_pose_rows,
+                self.config.save_queue_size, self.config.save_buffer_mib * 1024**2,
+                self.config.pose_queue_size,
+            )
+
     def admit(self, stamp: int, batch: MediaBatch) -> Optional[str]:
         """Called in source order under the session condition, with no disk I/O."""
         if self.error or self.draining:
             return "save_unavailable"
+        if self.gate_enabled and not self.gate_open:
+            return "recording_gate_closed"
         if self._save_limit is not None and self._admitted >= self._save_limit:
             return "save_limit_pending"
         stamps = {key: int(frame.meta.source_timestamp_ns) for key, frame in batch.frames.items()}
         if any(value <= self._last_media.get(key, -1) for key, value in stamps.items()):
+            if self.gate_enabled:
+                return self.backpressure("reused_observation")
             self.boundary("reused_observation")
             return "reused_observation"
         max_gap_ns = self.config.max_gap_ms * 1e6
         if self._last_main_ns is not None:
             if stamp - self._last_main_ns > max_gap_ns:
+                if self.gate_enabled:
+                    return self.backpressure("main_timestamp_gap")
                 self.boundary("main_timestamp_gap")
             else:
                 gaps = [key for key, value in stamps.items() if value - self._last_media[key] > max_gap_ns]
                 if gaps:
-                    self.boundary("media_timestamp_gap")
                     for key in gaps:
                         self.session.metrics.count(f"media_gap/{key}")
+                    if self.gate_enabled:
+                        return self.backpressure("media_timestamp_gap")
+                    self.boundary("media_timestamp_gap")
+        self._check_gate_capacity(batch)
         size = batch.bytes
         budget = self.config.save_buffer_mib * 1024**2
         if size > budget or len(batch.poses) > self.config.pose_queue_size:
@@ -119,6 +201,8 @@ class RecordingRuntime:
         poses = tuple(frame for frame in batch.poses
                       if record is None or frame.meta.source_timestamp_ns > record.pose_ns)
         if record and poses and record.pose_ns > 0 and poses[0].meta.source_timestamp_ns - record.pose_ns > self.pose_gap_ns:
+            if self.gate_enabled:
+                return self.backpressure("pose_gap")
             self.boundary("pose_gap")
             record, poses = None, batch.poses
         if self._groups >= self.config.save_queue_size:
@@ -160,6 +244,8 @@ class RecordingRuntime:
             self._last_media.clear()
 
     def backpressure(self, reason: str) -> str:
+        if self.draining:
+            return reason
         self.draining = True
         self.boundary(reason)
         self.session.logger.warning("recording admission paused reason=%s groups=%d bytes=%d poses=%d",
@@ -277,6 +363,10 @@ class RecordingRuntime:
             self.session.metrics.count("recordings")
             if meta["meets_target"]:
                 self.session.metrics.count("recordings_meeting_target")
+            elif meta["closed"]:
+                self.session.metrics.count("recordings_below_target")
+            else:
+                self.session.metrics.count("recordings_incomplete")
         except Exception as exc:
             self._fail(exc)
         finally:

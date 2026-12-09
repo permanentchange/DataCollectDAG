@@ -167,9 +167,19 @@ def export_dataset(source: Path, output: Path, dry_run: bool = False,
     directories = sorted(path.parent for path in root.glob("*/recording_meta.json"))
     if not directories:
         raise ValueError("no recordings found")
+    eligible = []
+    excluded = []
     for directory in directories:
-        if not _json(directory / "recording_meta.json")["closed"]:
+        meta = _json(directory / "recording_meta.json")
+        if not meta["closed"]:
             raise ValueError("recording is incomplete: " + str(directory))
+        if meta.get("meets_target") is True and not meta.get("error"):
+            eligible.append(directory)
+        else:
+            excluded.append({"recording_token": meta["token"], "duration_sec": meta.get("duration_sec"),
+                             "reason": "recording_below_target_or_invalid"})
+    if not eligible:
+        raise ValueError("no closed recordings meeting target_sec")
     calibration = _json(root / "calibration.json")
     output = output.expanduser().resolve()
     partial = output.with_name(output.name + ".partial")
@@ -182,9 +192,9 @@ def export_dataset(source: Path, output: Path, dry_run: bool = False,
         partial.mkdir(parents=True)
     tables = _Tables(None if dry_run else partial)
     report = {"camera_profile": "seven" if len(cameras) == 7 else "five_camera_transition",
-              "candidates": 0, "saved": 0, "skipped": []}
+              "candidates": 0, "saved": 0, "skipped": [], "excluded_recordings": excluded}
     try:
-        for directory in directories:
+        for directory in eligible:
             _export_recording(directory, manifest, output_names, topics, calibration, tables,
                               None if dry_run else partial, report)
     finally:

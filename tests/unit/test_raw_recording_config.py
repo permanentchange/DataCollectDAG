@@ -12,6 +12,9 @@ def test_raw_pipeline_uses_real_nodes_and_existing_sync_precision():
     assert pipeline.runtime.sample_workers > 1
     assert pipeline.continuity.target_sec == 10
     assert pipeline.continuity.save_queue_size >= 101
+    assert pipeline.nodes_by_id["recording_gate"].node_type == "recording_gate"
+    assert pipeline.successors["start"] == ["recording_gate"]
+    assert pipeline.successors["recording_gate"] == ["speed_gate"]
     assert pipeline.predecessors["sync_front_left_lidar"] == ["sync_top_lidar"]
     assert pipeline.predecessors["end"] == ["save"]
     assert pipeline.nodes_by_id["save"].node_type == "record_group"
@@ -31,7 +34,10 @@ def test_raw_pipeline_uses_real_nodes_and_existing_sync_precision():
     (lambda p: p["runtime"].update(sample_workers=0), "sample_workers"),
     (lambda p: p["nodes"][-2]["inputs"].pop("top_lidar"), "sources"),
     (lambda p: p["nodes"][-2]["config"].update(pose_source="top_lidar"), "pose_source"),
-    (lambda p: p["nodes"][2]["config"].update(min_offset_ms=100), "offset bounds"),
+    (lambda p: next(n for n in p["nodes"] if n["type"] == "time_sync")["config"].update(min_offset_ms=100), "offset bounds"),
+    (lambda p: next(n for n in p["nodes"] if n["type"] == "recording_gate")["config"].update(warmup_ms=0), "warmup_ms"),
+    (lambda p: p["edges"].append(["start", "speed_gate"]), "only successor"),
+    (lambda p: p["topics"].remove("localization"), "recording_gate inputs"),
 ])
 def test_continuity_static_validation(tmp_path, change, message):
     payload = yaml.safe_load(Path("demo/cfg.yaml").read_text())

@@ -360,6 +360,10 @@ class SessionRuntime:
             for reason in self.cache.append(topic_key, frame, int(now * 1e9)):
                 self.metrics.cache_dropped(topic_key, reason)
             if topic_key == self.pipeline.main_source:
+                if (self.recording is not None
+                        and not self.recording.prepare_gate(frame.meta.source_timestamp_ns, now)):
+                    self.metrics.count("recording_gate_wait_main_frames")
+                    return
                 event = MainFrameEvent(frame, now + max(0, self.runtime.main_frame_delay_ms / 1000),
                                        now, self.cache.generation, self._next_sequence)
                 if self.recording is not None:
@@ -377,6 +381,8 @@ class SessionRuntime:
                 self._state_condition.notify_all()
 
     def reset_inputs(self, reason: str) -> None:
+        if self.recording is not None:
+            self.recording.close_gate()
         self.cache.clear()
         self._next_commit = self._next_sequence
         while True:
@@ -400,6 +406,8 @@ class SessionRuntime:
                               if now - self._last_arrival.get(key, self._bound_at) >= config.recover_after_sec)
                 if stale and len(stale) == len(self._sources):
                     self.recording.boundary("all_inputs_silent")
+                    if self.recording.gate_enabled and self.recording.gate_open:
+                        self.reset_inputs("all_inputs_silent")
                     continue
                 if not stale:
                     continue
@@ -513,7 +521,17 @@ class SessionRuntime:
             else:
                 for key, detail in sample.metadata.get("missing_inputs", {}).items():
                     self.metrics.count(f"sync_miss/{key}/{detail}")
-                self.recording.boundary(outcome.reason or "missing_media_batch")
+                reason = outcome.reason or "missing_media_batch"
+                if reason != "recording_gate_closed":
+                    if self.recording.gate_enabled and outcome.status not in {
+                        NodeResult.FAIL_SESSION, NodeResult.CANCEL_SESSION,
+                    }:
+                        # One ordered failure closes the cycle. Clearing the
+                        # generation discards later in-flight work, not admitted
+                        # saves. Reopen only after drain and fresh input warmup.
+                        self.recording.backpressure(reason)
+                    else:
+                        self.recording.boundary(reason)
             self._state_condition.notify_all()
 
     def media_saved(self) -> None:

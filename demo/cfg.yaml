@@ -1601,7 +1601,7 @@ pipelines:
       sample_workers: 4
       node_workers: 12
       main_frame_queue_size: 24
-      main_frame_delay_ms: 0
+      main_frame_delay_ms: 150
       stop_timeout_sec: 60
     continuity:
       max_gap_ms: 150
@@ -1615,6 +1615,10 @@ pipelines:
     nodes:
     - node_id: start
       type: start
+    - node_id: recording_gate
+      type: recording_gate
+      config:
+        warmup_ms: 500
     - node_id: speed_gate
       type: speed_gate
       inputs:
@@ -1623,7 +1627,7 @@ pipelines:
         source: iccp_status
         min_abs_speed_mps: 0.0
         max_age_ms: 500
-        wait_timeout_ms: 600
+        wait_timeout_ms: 1000
     - node_id: sync_front_camera
       type: time_sync
       inputs:
@@ -1634,7 +1638,7 @@ pipelines:
         source: front_camera
         min_offset_ms: -20
         max_offset_ms: 20
-        wait_timeout_ms: 600
+        wait_timeout_ms: 1000
         required: true
     - node_id: sync_rear_camera
       type: time_sync
@@ -1646,7 +1650,7 @@ pipelines:
         source: rear_camera
         min_offset_ms: -20
         max_offset_ms: 20
-        wait_timeout_ms: 600
+        wait_timeout_ms: 1000
         required: true
     - node_id: sync_left_camera
       type: time_sync
@@ -1658,7 +1662,7 @@ pipelines:
         source: left_camera
         min_offset_ms: -20
         max_offset_ms: 20
-        wait_timeout_ms: 600
+        wait_timeout_ms: 1000
         required: true
     - node_id: sync_right_camera
       type: time_sync
@@ -1670,7 +1674,7 @@ pipelines:
         source: right_camera
         min_offset_ms: -20
         max_offset_ms: 20
-        wait_timeout_ms: 600
+        wait_timeout_ms: 1000
         required: true
     - node_id: sync_top_lidar
       type: time_sync
@@ -1682,7 +1686,7 @@ pipelines:
         source: top_lidar
         min_offset_ms: -50
         max_offset_ms: 50
-        wait_timeout_ms: 600
+        wait_timeout_ms: 1000
         required: true
     - node_id: sync_front_left_lidar
       type: time_sync
@@ -1694,7 +1698,7 @@ pipelines:
         source: front_left_lidar
         min_offset_ms: -20
         max_offset_ms: 20
-        wait_timeout_ms: 600
+        wait_timeout_ms: 1000
         required: true
     - node_id: sync_front_right_lidar
       type: time_sync
@@ -1706,7 +1710,7 @@ pipelines:
         source: front_right_lidar
         min_offset_ms: -20
         max_offset_ms: 20
-        wait_timeout_ms: 600
+        wait_timeout_ms: 1000
         required: true
     - node_id: sync_rear_left_lidar
       type: time_sync
@@ -1718,7 +1722,7 @@ pipelines:
         source: rear_left_lidar
         min_offset_ms: -20
         max_offset_ms: 20
-        wait_timeout_ms: 600
+        wait_timeout_ms: 1000
         required: true
     - node_id: sync_rear_right_lidar
       type: time_sync
@@ -1730,7 +1734,7 @@ pipelines:
         source: rear_right_lidar
         min_offset_ms: -20
         max_offset_ms: 20
-        wait_timeout_ms: 600
+        wait_timeout_ms: 1000
         required: true
     - node_id: save
       type: record_group
@@ -1760,11 +1764,12 @@ pipelines:
         pose_source: localization
         pose_max_gap_ms: 100
         pose_padding_ms: 80
-        wait_timeout_ms: 600
+        wait_timeout_ms: 1000
     - node_id: end
       type: end
     edges:
-      - [start, speed_gate]
+      - [start, recording_gate]
+      - [recording_gate, speed_gate]
       - [speed_gate, sync_front_camera]
       - [speed_gate, sync_rear_camera]
       - [speed_gate, sync_left_camera]
