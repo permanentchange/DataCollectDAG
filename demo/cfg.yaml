@@ -1601,7 +1601,7 @@ pipelines:
       sample_workers: 4
       node_workers: 12
       main_frame_queue_size: 24
-      main_frame_delay_ms: 150
+      main_frame_delay_ms: 50
       stop_timeout_sec: 60
     continuity:
       max_gap_ms: 150
