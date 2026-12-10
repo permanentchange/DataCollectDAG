@@ -6,7 +6,7 @@
 
 ## 环境要求
 
-- Ubuntu 22.04 x86_64 和系统 Python 3.10。使用 `venv` 创建 `~/venvs/dcd`，安装和运行均使用该环境。
+- Ubuntu 22.04（x86_64 或 Jetson ARM64）和系统 Python 3.10。使用 `venv` 创建 `~/venvs/dcd`，安装和运行均使用该环境。
 - 启动及控制需要 ROS2 Humble。应用启动加载配置中所有 topic 的消息类型，自定义消息须先构建并加载工作空间。实车 `demo/cfg.yaml` 需要 `bdstar/msg/String`、`vcu_msgs/msg/ICCPStatus` 和 `igv_msgs/msg/Location`；请加载车辆工作空间。
 - 基础 pip 依赖为 NumPy、PyYAML、Pillow。图像处理可复用系统 OpenCV 4.2 或更新版本。缺少 `cv2` 时可通过 apt 安装 `python3-opencv`，也可选择 `opencv` extra。
 - 源码安装和构建使用 `--no-build-isolation`，复用已有的 `setuptools>=45.2.0` 和 `wheel>=0.34.2`。采用 PEP 660 的 pip 可编辑安装需要 setuptools 64 或更高版本。
@@ -191,7 +191,7 @@ data_collect_dag clean --config CFG --keep-days N
 | `fps_undist_nomotion` | 1 FPS，五路原图、静态变换点云 | 无 |
 | `fps_with_yolo` | YOLO 筛选后保存去畸变图像及运动补偿点云 | YOLO |
 | `compare_motion` | 去畸变图像，补偿／未补偿点云分别写入两个数据集 | 无 |
-| `raw` | 全频五路原图、五路原始点云和高频定位，分段保存 | 无 |
+| `raw` | 门控连续采集，按输入频率保存五路原图、五路原始点云及高频定位 | 无 |
 
 五个 Xtreme1 保存 pipeline 的活动时长上限为 6000 秒，均先按车速筛选再限频：绝对速度低于 0.01 m/s，或主帧前 500 ms 内无有效状态时跳过。`init` 预检查车速 topic，但停车仍同步。预检查窗口为 600000 ms；`fps_undist_nomotion` 检查五相机、五雷达和 `/iccp_status`，raw 检查 12 路，其余共检查 15 路。demo 的车速与定位使用 `vcu_msgs/msg/ICCPStatus` 的 `current_speed` 和 `igv_msgs/msg/Location`；运行时仍支持标准 Odometry。用仓库中的 [模拟数据源](tools/README.md#模拟数据源) 可运行示例。
 
@@ -199,7 +199,7 @@ data_collect_dag clean --config CFG --keep-days N
 
 ### 连续采集与 Custom nuScenes
 
-在 [统一模板](demo/cfg.yaml) 中选择 `raw`。它按主相机触发 DAG，分别同步其他相机、主雷达和角雷达，然后提交完整媒体组及高频轨迹。车速阈值为 0，停车时仍采集，要求有效车速。实车配置和验收步骤见 [SA9 部署和验证](docs/architecture.md#sa9-部署和验证)。
+在 [统一模板](demo/cfg.yaml) 中选择 `raw`。它使用普通 DAG：`recording_gate` 控制连续采集周期，`speed_gate` 检查有效车速，多路 `time_sync` 依次匹配相机、主雷达和角雷达，`record_group` 生成完整媒体组及定位覆盖，按序交给异步保存。车速阈值为 0，停车时仍采集，但必须有有效车速和定位。实车配置和验收步骤见 [SA9 部署和验证](docs/architecture.md#sa9-部署和验证)。
 
 ```bash
 data_collect_dag inspect --config data_collect_config/cfg.yaml --pipeline raw
@@ -211,9 +211,11 @@ data_collect_dag run stop
 data_collect_dag status
 ```
 
-停止后检查 `session_summary.json` 和 `raw_recordings/recordings.jsonl`。资源不足时，以完整组为单位切段、排空和恢复。片段时长按首末已提交主帧的源时间计算。参数与文件结构见 [运行参考](docs/architecture.md#连续原始采集)。
+一次采集任务为一个 Session，可包含多个 Recording。开始及恢复时，门控等待必要输入的连续缓存历史；同步失败、数据断层或队列反压等可结束当前片段，排空已接纳组并重新预热。门控关闭不改变外部 RUNNING 状态。片段时长按首末已提交主帧的源时间计算，`continuity.target_sec` 是验收目标（demo 为 10 秒），不是定时切段周期或无条件保证的最短时长。
 
-在源码 checkout 中可用片段随附的标定与元数据生成交付。在同一文件系统中选择新的交付目录，导出器会硬链接 JPEG，并生成补偿融合点云。
+正常停止后检查 `session_summary.json` 和 `raw_recordings/recordings.jsonl`：`samples_saved` 包含短片段内成功提交的组；正式交付还需检查每段 `closed`、`meets_target`、`error`、`duration_sec` 和实际索引。参数、门控行为及性能指标见 [运行参考](docs/architecture.md#连续原始采集)。
+
+在源码 checkout 中可用片段随附的标定与元数据生成交付。导出要求已发现的片段全部关闭，仅选取 `meets_target: true` 且无错误的片段；短片段保留用于诊断，无合格片段时拒绝导出。离线补偿还可能排除候选组，须再次核对交付连续性。在同一文件系统中选择新的交付目录，导出器会硬链接 JPEG，并生成补偿融合点云。
 
 ```bash
 python3 tools/nuscenes/export.py RAW_SESSION -o DELIVERY_DIR

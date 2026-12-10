@@ -76,13 +76,19 @@ PYTHONPATH=src python3 -m data_collect_dag inspect --config demo/cfg.yaml --pipe
 - start 必须先验证名称再停止活动会话。ROS 关闭通知进入标准库命令队列，启动阶段关闭后不得再启动 pipeline。
 - setup 失败与正常停止共用资源释放，但保持摘要语义不同。容量准入失败不创建会话目录；目录创建后 setup 失败尝试写 setup_failed 摘要，不写样本索引；正常停止尝试写两者，失败通过日志／状态报告。
 - recent_session_status 保留最近结束结果，启动不清空；RUNNING 与先前 STOPPED 可并存。发布命令成功仅表示异步提交，IDLE 不保证输出写入成功。
-- inspect 完整静态验证，不导入运行时／节点、不读取外部资源。应用启动必须加载 calibration.path，逐项验证所有相机：仅 equidistant、四个有限系数。topic 预检查只计新消息且发生在转换前，不验证同步、时间戳或速度。
+- inspect 完整静态验证，不导入运行时／节点、不读取外部资源。应用启动必须加载 calibration.path，逐项验证所有相机：仅 equidistant、四个有限系数。topic 预检查只计新消息且发生在转换前，不验证同步、时间戳或速度；连续采集门控的预热及精确匹配发生在会话启动后，不新增外部状态或命令。
 
 ### Demo 与输出
 
 - demo 使用 SA4；init、fps、fps_undist、fps_undist_nomotion、compare_motion 不依赖推理。fps_with_yolo 需要 YOLO extra 及 demo/models/yolo26m.pt。
 - 五个 Xtreme1 保存 pipeline 先 speed_gate 再 FPS：绝对速度低于 0.01 m/s，或 500 ms 内无有效状态时跳过。init 预检查状态但停车仍同步。fps_undist_nomotion 保存原图及静态转换点云，预检查五相机、五雷达、/iccp_status（vcu_msgs/msg/ICCPStatus）。
 - saved 计数按样本，不按保存节点。共享 save_result 保留最后成功节点的元数据，compare_motion 的 saved_samples.json 不枚举全部数据集；summary.save_outputs 汇总成功保存节点的相机 JSON、PCD 路径。
+
+### 连续采集
+
+- raw 使用普通 DAG 节点及现有调度器；recording_gate 为可选的 start 唯一后继，状态由 RecordingRuntime 维护，SessionRuntime 入队前检查同一状态，按序接纳仍须原子检查容量。保持同步窗口及源时间连续性，不复用媒体观测，不伪造缺帧；旧输入代次未接纳结果不得进入新片段。
+- Session 可包含多个 Recording；target_sec 按首末已提交主帧源时间差验收，不是自动切段周期或绝对保证。门控与反压的已接纳组排空、缓存重置和预热语义见 [连续原始采集](docs/architecture.md#连续原始采集)；自动门控关闭不等于手动 PAUSED。新配置变更同步 raw 参数参考表和一致性测试。
+- 区分全部成功提交组与达标片段内组，保持格式版本 2、片段索引和关闭/错误标记语义。导出不修改原始数据，仅使用已关闭、达标且无错误片段；无合格片段时失败，报告片段和候选组的排除情况。离线候选排除后须另行检查交付连续性。
 
 ### 工具
 

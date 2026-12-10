@@ -149,3 +149,90 @@ def test_readme_version_and_wheel_examples_match_package():
     assert "当前版本：`{}`。".format(__version__) in text
     versions = re.findall(r"data_collect_dag-([0-9]+\.[0-9]+\.[0-9]+)-py3-none-any\.whl", text)
     assert versions and set(versions) == {__version__}
+
+
+def test_raw_reference_parameters_match_demo():
+    """Guard the maintained raw parameter table against template drift."""
+    text = (ROOT / "docs/architecture.md").read_text(encoding="utf-8")
+    section = text.split("#### 队列、写入和观测", 1)[1]
+    table = section.split("| 配置 | raw 示例 | 限制 |", 1)[1].split("\n\n", 1)[0]
+    values = {}
+    for line in table.splitlines():
+        columns = line.split("|")
+        if len(columns) >= 5 and columns[1].strip().startswith("`"):
+            values[columns[1].strip().strip("`")] = columns[2].strip()
+
+    demo = yaml.safe_load((ROOT / "demo/cfg.yaml").read_text(encoding="utf-8"))
+    raw = demo["pipelines"]["raw"]
+    runtime = {**demo["runtime"], **raw.get("runtime", {})}
+    continuity = raw["continuity"]
+    nodes = {node["node_id"]: node for node in raw["nodes"]}
+    sink = next(node["config"] for node in raw["nodes"] if node["type"] == "record_group")
+    gate = next(node["config"] for node in raw["nodes"] if node["type"] == "recording_gate")
+
+    def common(items):
+        unique = set(items)
+        assert len(unique) == 1, unique
+        return next(iter(unique))
+
+    def qos_depth(roles):
+        return common(demo["ros"]["topics"][key]["qos"]["depth"] for key in raw["topics"]
+                      if demo["ros"]["topics"][key]["role"] in roles)
+
+    def cache_value(role):
+        policies = []
+        for key in raw["topics"]:
+            if demo["ros"]["topics"][key]["role"] != role:
+                continue
+            policy = {**demo["cache"]["defaults_by_role"][role],
+                      **demo["cache"].get("topic_overrides", {}).get(key, {})}
+            policies.append((policy["max_frames"], policy["max_age_sec"]))
+        frames, age = common(policies)
+        return f"{frames}/{float(age):.1f}"
+
+    def sync_window(node_ids):
+        lo, hi = common((nodes[node_id]["config"]["min_offset_ms"],
+                         nodes[node_id]["config"]["max_offset_ms"]) for node_id in node_ids)
+        return f"[{lo}, {hi}]"
+
+    camera_ids = [node["node_id"] for node in raw["nodes"]
+                  if node["type"] == "time_sync"
+                  and demo["ros"]["topics"][node["config"]["source"]]["role"] == "image"]
+    corner_ids = [node["node_id"] for node in raw["nodes"]
+                  if node["type"] == "time_sync"
+                  and demo["ros"]["topics"][node["config"]["source"]]["role"] == "pointcloud"
+                  and node["node_id"] != "sync_top_lidar"]
+    expected = {
+        "ros.topics.*.qos.depth": (
+            f"媒体 {qos_depth({'image', 'pointcloud'})}，"
+            f"定位 {qos_depth({'localization'})}，车速 {qos_depth({'vehicle_status'})}"
+        ),
+        "cache.*.max_frames/max_age_sec": "，".join(
+            f"{name} {cache_value(role)}" for name, role in [
+                ("相机", "image"), ("雷达", "pointcloud"),
+                ("定位", "localization"), ("车速", "vehicle_status"),
+            ]
+        ),
+        "runtime.sample_workers / node_workers": f"{runtime['sample_workers']} / {runtime['node_workers']}",
+        "runtime.main_frame_queue_size": str(runtime["main_frame_queue_size"]),
+        "runtime.main_frame_delay_ms": str(runtime["main_frame_delay_ms"]),
+        "runtime.stop_timeout_sec": str(runtime["stop_timeout_sec"]),
+        "recording_gate.config.warmup_ms": str(gate["warmup_ms"]),
+        "time_sync.config.min_offset_ms / max_offset_ms": " / ".join(
+            sync_window(ids) for ids in [camera_ids, ["sync_top_lidar"], corner_ids]
+        ),
+        "speed_gate / time_sync / record_group.config.wait_timeout_ms": str(common(
+            node["config"]["wait_timeout_ms"] for node in raw["nodes"]
+            if node["type"] in {"speed_gate", "time_sync", "record_group"}
+        )),
+        "record_group.config.pose_padding_ms / pose_max_gap_ms": (
+            f"{sink['pose_padding_ms']} / {sink['pose_max_gap_ms']}"
+        ),
+        "continuity.max_gap_ms / target_sec": f"{continuity['max_gap_ms']} / {continuity['target_sec']}",
+        "continuity.recover_after_sec / recovery_interval_sec": (
+            f"{continuity['recover_after_sec']} / {continuity['recovery_interval_sec']}"
+        ),
+    }
+    for key in ("save_queue_size", "save_buffer_mib", "pose_queue_size", "media_workers"):
+        expected[f"continuity.{key}"] = str(continuity[key])
+    assert values == expected

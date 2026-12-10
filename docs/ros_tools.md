@@ -18,6 +18,14 @@ data_collect_dag tools ros timing \
   --config ~/data_collect_config/cfg.yaml \
   --pipeline raw \
   --duration 30
+
+# 确认各传感器与接收端共用 Unix 时基后：
+data_collect_dag tools ros timing \
+  --config ~/data_collect_config/cfg.yaml \
+  --pipeline raw \
+  --duration 120 \
+  --compare-clock \
+  --json raw_timing_age.json
 ```
 
 | 参数 | 含义 |
@@ -33,7 +41,7 @@ data_collect_dag tools ros timing \
 
 先按观察顺序检查源时间，再对已计算出的间隔取百分位。源频率为有效正向间隔数除以这些间隔的总时长。重复和乱序帧不推进源时间基准，重置开启新段，无效源时间所在缺口不参与源间隔与频率计算。接收频率使用接收间隔。在线接收间隔使用回调的单调时钟，JSON 中源时间为整数纳秒。离线使用 bag 记录时间和读取顺序。间隔统计包括最小值、平均值、中位数、P95、P99、最大值；没有可用统计量时为 `null` 或终端 `n/a`。
 
-`--compare-clock` 的偏差包含时钟偏移、传输和回调调度；bag 中对应记录端的时刻。配置只说明订阅期望值，不能确认发布端缺帧。仅凭收到的序列也无法区分未发布和链路丢失。
+`--compare-clock` 的 Receive minus source（AGE）为接收侧系统时间减消息源时间，包含时钟偏移、采集/发布流水线、传输和回调调度；bag 中对应记录端的时刻。工具只做量级检查，不能证明两个时钟已同步。不同传感器的 AGE 差可用于估计同源时刻观测的到达先后，但不是源时间匹配偏移，也不能直接作为时间戳修正量。接收间隔使用单调时钟，不等于消息 AGE。配置只说明订阅期望值，不能确认发布端缺帧；仅凭收到的序列也无法区分未发布和链路丢失。
 
 ## sync：检查传感器同步关系
 
@@ -60,7 +68,7 @@ data_collect_dag tools ros sync \
 
 偏移为待匹配源时间减参考源时间。匹配率以有效源时间戳为基础。报告同时保留有符号和绝对偏移、超窗口比例、同一源时间戳被重复选中的次数，以及每个主帧的必需同步关系是否全部满足。检测到大幅回退的 topic 会暂停相关时间匹配，避免将重复出现的时间范围混在一起。
 
-统计基于已收集的源时间，是事后可匹配性。在线等待、缓存淘汰、各节点实际运行和拒绝复用观测的策略会影响真实采集；完整组比例只衡量必需的同步关系。具体窗口和位姿门控见 [运行参考](architecture.md#连续原始采集)。
+统计基于已收集的源时间，是事后可匹配性。各路在观测窗口起止时收到的时间范围可能不同，少量 unmatched/outside 不一定是窗口内部缺帧。报告的 complete required groups 只统计必需的同步关系，不检查车速、定位覆盖、门控状态、资源容量、实际保存或连续片段长度；raw 的 sync 只订阅图中同步关系涉及的媒体，不因定位缺失而停止诊断。在线等待、缓存淘汰、各节点实际运行和拒绝复用观测的策略会影响真实采集。具体窗口和位姿门控见 [运行参考](architecture.md#连续原始采集)。
 
 ## record：录制原始 ROS 消息
 
@@ -84,6 +92,17 @@ data_collect_dag tools ros record \
 
 诊断返回 0 表示观测完成且没有触发已检查的异常，3 表示有需核查结果，包括无数据、选中 topic 的源时间异常、已配置阈值超限或同步缺口。参数解析错误返回 2，配置、依赖、读取和写入失败返回 1；主动中断的诊断尽量输出部分结果并返回 130 或 143。录包在正常收尾且检查通过时返回 0，子进程异常时保留其退出状态。
 
-1. 在与 SA9 采集相同的 DDS 域加载 Humble 和车辆消息工作空间，核对配置中的定位类型与发布端 QoS。使用上述单路 timing 命令观察 30 秒。
-2. 对照 JSON 的 `source_thresholds`、`receive_thresholds` 和 `largest_source_intervals`。查看超过 30、60、100 ms 的定位源间隔与接收抖动是否同时出现。再检查整个 pipeline，并对照采集的 `pose_gap` 和各片段结束原因。
-3. 录制同一批输入，停止后用 `timing --bag` 比较定位源时间与记录时间间隔，用 `sync --bag` 检查相机、主雷达和角雷达的分层匹配。需要判断发布端是否生成缺失消息时，结合源端日志或计数器。
+1. 在与 SA9 采集相同的 DDS 域加载 Humble 和车辆消息工作空间。先用 `ros2 topic info /localization -v` 等命令核对必需输入是否有发布者、消息类型及 QoS；没有发现发布者时优先排查定位服务和 ROS 发现，不靠延长同步超时解决。定位缺失时 raw 不具备完整录制条件。
+2. 暂停其他高负载诊断或停止采集程序，使用 timing 对全部 raw 输入建立基准；只有确认共用时基后才加入 --compare-clock。再用 sync 检查实际 DAG 的分层匹配。必要时录制同一批输入，用 timing --bag 和 sync --bag 检查相同时间范围。
+3. 按以下表格评估参数，结合完整源时间序列和接收条件，每次尽量只改变一项配置。默认值以 [raw 参数表](architecture.md#队列写入和观测) 为准。
+4. 在实际采集负载下重复验证，检查 session_summary.json 的 performance、skip_reasons、drop_reasons 及 recordings.jsonl 的片段时长、结束原因和 meets_target。基准诊断良好不等于实际写入吞吐满足要求；额外订阅本身会影响负载。需区分 DDS 前缺帧、接收侧丢失、同步缓存问题、门控暂停及写入反压。
+
+| 诊断指标 | 配置判断 |
+| --- | --- |
+| Source interval、source_thresholds、largest_source_intervals | 媒体的 max_gap_ms 和定位的 pose_max_gap_ms；不要为了掩盖一个缺失周期而任意放宽阈值 |
+| Receive interval、receive_thresholds | 接收抖动及 DDS 深度需求；不直接作为源时间断层 |
+| Receive minus source / AGE | 在共同时基下估计各路相对到达先后，结合缓存历史和主帧延迟评估 main_frame_delay_ms、wait_timeout_ms |
+| Signed ms、Absolute ms | 已匹配观测的源时间偏移及范围；检查各级同步窗口，考虑未匹配观测及相邻周期歧义，不把 AGE 当作同步偏移 |
+| reused、blocked、Complete required groups | 识别复用、上游阻塞及媒体组的事后可匹配性，不能替代录制连续性和交付验收 |
+
+在线 `sync_miss/<topic_key>/outside_window` 表示当前缓存没有窗口内候选且最新源时间已到达或越过窗口上界；`history_evicted` 指所需范围可能已被回收，`stream_behind` 或 `no_messages` 则表示等待截止时数据尚不足。它们与事后 sync 的 outside 含义不完全相同。延长等待预算不能直接消除 outside_window，需结合源时间偏移、输入顺序和缓存覆盖判断。`pose_timeout` 与 `pose_gap` 分别需要检查定位覆盖是否及时和覆盖范围内的相邻源时间间隔。

@@ -21,7 +21,7 @@ ros:
 | 命令 JSON | 行为 |
 | --- | --- |
 | `{"command":"start","pipeline":"fps"}` | 验证名称后停止活动会话，启动目标 pipeline |
-| `{"command":"pause"}` | 暂停接收新帧和启动新样本，在途任务继续 |
+| `{"command":"pause"}` | 暂停接收新帧和启动新样本；连续采集关闭当前片段，已接纳的保存继续 |
 | `{"command":"resume"}` | 恢复暂停的会话 |
 | `{"command":"stop"}` | 收尾会话，保留程序及控制接口 |
 | `{"command":"shutdown"}` | 收尾并退出程序 |
@@ -68,9 +68,20 @@ shutdown、信号、Context 关闭或 Executor 失败均进入应用控制队列
 
 ### 连续采集状态
 
-所有 Pipeline 使用相同控制协议。`raw` 的 `samples_saved` 在完整媒体、对应定位及组索引提交后增加。源时间异常、同步失败、队列反压和手动暂停可能结束当前 Recording；一个 Session 可包含多个 Recording。
+所有 Pipeline 使用相同控制协议。raw 的 samples_saved 在完整媒体、对应定位及组索引提交后增加，包含未达到目标时长的片段内成功保存的组。一次 Session 可包含多个 Recording；门控、同步失败、源时间断层、队列反压和手动暂停均可能影响片段边界。
 
-资源限制触发排空后恢复，状态维持 RUNNING；手动 pause、stop 和 shutdown 仍按控制命令执行。stop、shutdown 与正常信号退出均尝试完成已接纳任务。写入异常或排空超时报告 FAILED，片段结束原因与实际源时间跨度写入文件。定位覆盖、队列与诊断见 [连续原始采集](architecture.md#连续原始采集)。
+`recording_gate` 使用会话内部状态，不新增 ROS 命令、状态字段或状态枚举。启动预检查尚未完成时不代表会话已进入 RUNNING；预检查通过后的门控等待、自动排空及重新预热均保持 RUNNING。只有手动暂停使用 PAUSED；正常结束后为 IDLE。可通过会话日志及结束后的片段目录确认门控活动，而不能仅凭 RUNNING 判断正在接纳完整组。
+
+| 操作或阶段 | 外部 tool_state | 连续采集行为 |
+| --- | --- | --- |
+| 启动后等待输入预热 | RUNNING | 门控关闭，符合条件后开始接纳主帧 |
+| 正常连续采集 | RUNNING | 按序接纳完整组，异步提交 |
+| 自动切段、排空及恢复 | RUNNING | 结束当前片段，按门控策略恢复 |
+| 手动 pause | PAUSED | 不接收新帧，结束当前片段并重置输入代次；已接纳的保存继续 |
+| 手动 resume | RUNNING | 已有任务排空且输入预热后允许新片段 |
+| 正常 stop 完成 | IDLE | 结束当前 Session，控制接口保留 |
+
+stop、shutdown 与正常信号退出均停止接收并尝试在停止期限内完成待处理主帧及已接纳任务。写入异常或排空超时报告 FAILED，片段结束原因与实际源时间跨度写入文件。定位覆盖、队列及指标见 [连续原始采集](architecture.md#连续原始采集)。
 
 ## 状态消息
 
@@ -120,7 +131,7 @@ ros2 topic echo --qos-reliability reliable --qos-durability transient_local /dat
 | `last_error` | 最近一次控制/运行错误或 `input_recovery:` 恢复告警；该字段非空不单独表示 session 已失败 |
 | `warnings` | 样本节点及运行时显式记录的累计 warning 数，包含每次输入恢复尝试；恢复成功不回退计数，不等于所有日志 warning 的条数 |
 | `received_messages` | 活动 session 接入的每个 `topic_key` 的消息数量；暂停或未绑定 session 时不计入 |
-| `main_frame_events` | 已进入主帧队列的事件数 |
+| `main_frame_events` | 已进入主帧队列的事件数；不包括门控准备阶段未接纳的主帧 |
 | `samples_saved`、`samples_skipped`、`samples_failed`、`samples_canceled` | 样本计数 |
 | `drop_reasons`、`skip_reasons`、`fail_reasons` | 按原因归类的计数 |
 
@@ -136,4 +147,4 @@ ros2 topic echo --qos-reliability reliable --qos-durability transient_local /dat
 
 发送 stop 前记录 current_session_id，等待 IDLE，再读取对应会话的 session_summary.json，检查 end_status、end_reason、last_error 和 save_outputs。正常停止的 saved_samples.json 顶层为 `{"items": [...]}`，setup 失败不生成；文件写入错误可能使其缺失。
 
-IDLE 仅表示无活动会话，不保证输出写入成功。shutdown 或 ROS 关闭时也可能没有最终 IDLE 消息，须结合进程退出、日志及文件确认。Xtreme1 保存失败可留下部分帧，使用 dataset check 检查文件集合；raw 结果使用组索引及片段关闭信息。输出格式见 [运行参考](architecture.md#4-数据与文件)，诊断工具见 [工具指南](../tools/README.md)。
+IDLE 仅表示无活动会话，不保证输出写入成功。shutdown 或 ROS 关闭时也可能没有最终 IDLE 消息，须结合进程退出、日志及文件确认。Xtreme1 保存失败可留下部分帧，使用 dataset check 检查文件集合。对于 raw，检查 `raw_recordings/recordings.jsonl` 中每段 `closed: true`、`meets_target: true`、`error: null`、`duration_sec` 以及对应组索引和定位覆盖；正常结束的 Session 也可能没有达标片段。短片段保留供诊断，nuScenes 导出仅处理满足验收条件的片段，并可能再排除无法补偿的组。门控和保存统计位于 `session_summary.json` 的 `metrics.performance`，不属于 ROS 状态 JSON。输出格式见 [运行参考](architecture.md#4-数据与文件)，诊断工具见 [工具指南](../tools/README.md)。

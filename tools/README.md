@@ -63,7 +63,17 @@ python3 tools/nuscenes/export.py RAW_SESSION -o DELIVERY_DIR \
 
 交付包括七张 JSON 数组表：`recording`、`scene`、`sensor`、`calibrated_sensor`、`sample`、`sample_data`、`ego_pose`，以及 `samples/<channel>/` 媒体。每个 recording 对应一个 scene。相机保留自己的观测时间；融合点云为二进制 PCD，坐标为参考时刻 `base_link`。位姿对应各观测时刻，四元数为 wxyz；相机外参转换为 sensor-to-base，内参按保存分辨率缩放，宽高比变化拒绝导出；`equidistant` 对应 `opencv_fisheye`。原始雷达和连续 CSV 留在采集目录。
 
-输入片段须全部关闭。仅导出 `meets_target: true` 且无错误的片段，短片段保留于原始目录，报告 `excluded_recordings` 列出排除项；没有合格片段时拒绝导出。输出目录、同名 `.partial` 目录及 `.report.json` 旁路报告均须不存在。图像只硬链接，要求同一文件系统，无复制回退。转换先写 `.partial`，完成后重命名为交付目录，再写旁路报告；失败可能留下临时目录，报告写入失败也可能留下已完成交付。报告包含相机 profile、候选／保存数和排除原因；相同录制重复导出的 token 稳定，重命名不改变 token。
+输入中已发现的 recording_meta.json 须全部标记 closed 为 true，否则拒绝导出。仅导出 `meets_target: true` 且无错误的片段，短片段保留于原始目录；没有合格片段时拒绝导出。输出目录、同名 `.partial` 目录及 `.report.json` 旁路报告均须不存在。图像只硬链接，要求同一文件系统，无复制回退。转换先写 `.partial`，完成后重命名为交付目录，再写旁路报告；失败可能留下临时目录，报告写入失败也可能留下已完成交付。相同录制重复导出的 token 稳定，重命名不改变 token。
+
+| 导出报告字段 | 含义 |
+| --- | --- |
+| `camera_profile` | 五相机过渡或七相机配置 |
+| `excluded_recordings` | 被排除的已关闭片段，包含 recording_token、duration_sec、reason（recording_below_target_or_invalid） |
+| `candidates` | 通过片段筛选后待处理的候选组数 |
+| `saved` | 实际成功导出的组数 |
+| `skipped` | 候选组排除记录；终端仅显示数量，成功正式导出的旁路报告保留明细 |
+
+dry-run 执行相同的片段筛选和补偿检查，不创建交付目录及旁路报告；无达标片段时同样报错。采集片段达标不表示离线导出后仍满足同样的连续时长，转换不跨片段拼接，也不自动按缺失候选重新切分或再次验收目标时长。交付前检查排除报告、sample 时间戳及实际媒体。
 
 ## Custom nuScenes 离线查看器
 
