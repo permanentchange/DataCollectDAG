@@ -330,7 +330,18 @@ raw_recordings/
 
 RAW manifest 使用 `format_version: 2`。`recordings.jsonl` 含每段的首末源时间、样本数、定位数、`closed`、`error`、`end_reason`、`duration_sec` 与 `meets_target`。短片段同样保留用于诊断；nuScenes 导出要求已发现的片段均关闭，仅选择 meets_target 为 true 且无错误的 Recording；如果没有合格片段，导出报错。离线补偿可能再排除个别候选，需另行验证交付连续性。连续输出的样本清单为各段的 `index.jsonl`，会话统一的 `saved_samples.json` 只收录 Xtreme1 输出。samples_saved 包含短片段的成功提交组，不等于交付的有效组数。
 
-`session_summary.json` 的 `metrics.performance` 提供每路接收频率、DAG 和保存速率、队列当前值与峰值、JPEG 编码和写入用时、点云写入和索引提交用时、定位计数、排空耗时。elapsed_sec 从指标记录器创建到生成报告，包含 setup、排空等时间；saved_per_sec 是成功组数除以此时长，不是单独的磁盘写入速率。dag_queue_wait 包括配置的主帧延迟和排队等到 DAG 开始的时间。timings 保存 count、total_sec、max_sec，跨线程用时可重叠。以下常用分类位于 performance.counts，按事件出现时累加，未发生的键可省略：
+`session_summary.json` 的 `metrics.performance` 提供每路接收频率、DAG 和保存速率、队列当前值与峰值、JPEG 编码和写入用时、点云写入和索引提交用时、定位计数、排空耗时。elapsed_sec 从指标记录器创建到生成报告，包含 setup、排空等时间；saved_per_sec 是成功组数除以此时长，不是单独的磁盘写入速率。dag_queue_wait 包括配置的主帧延迟和排队等到 DAG 开始的时间。timings 保存 count、total_sec、max_sec，跨线程用时可重叠。所有 Pipeline（不限定 raw）均增加 DAG 节点性能统计，不需要额外配置或 debug 模式。新增指标位于 `metrics.performance.timings`，仍使用 `count`、`total_sec`、`max_sec`（秒），均值可由 total_sec/count 计算：
+
+| 指标 | 含义 |
+| --- | --- |
+| `node_queue_wait` / `node_queue_wait/<node_id>` | 节点提交至线程池后到实际开始执行的等待 |
+| `node_execution` / `node_execution/<node_id>` | 节点 run 的实际墙钟耗时，包括节点内部同步等待，异常退出也统计 |
+| `sync_wait` / `sync_wait/<node_id>` | 访问输入缓存的节点在缓存条件变量中等待数据的累计墙钟耗时；即时查询为 0，不含缓存扫描 |
+| `ordered_commit_wait` | 连续采集的 DAG 结果等待按主帧序号提交（含获取条件锁及等待取消/代次变化）的耗时，不包括实际接纳及落盘 |
+
+无斜杠的前三项汇总所有对应节点观测，带节点 ID 的键分别聚合；节点之间可并行，不能将总耗时直接视为单次 DAG 时长。sync_wait 已包含在 node_execution 中，不应重复相加；未访问缓存的节点没有 sync_wait 观测。统计使用单调时钟，按会话聚合，不保留无限增长的逐样本历史；原有 `node_timings_ms` 和 ROS 状态接口不变。
+
+以下常用分类位于 performance.counts，按事件出现时累加，未发生的键可省略：
 
 | 指标 | 含义 |
 | --- | --- |

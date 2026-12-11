@@ -491,6 +491,7 @@ class SessionRuntime:
             self.metrics.duration("dag_queue_wait", started - event.received_monotonic)
         outcome = self._dag.run_sample(sample)
         self.metrics.duration("dag", time.monotonic() - started)
+        self.metrics.record_node_performance(sample.metadata.get("node_performance_ms", {}))
         self._record_sample_warnings(sample)
         if self.recording is not None:
             self._finish_ordered(event, sample, outcome)
@@ -504,10 +505,12 @@ class SessionRuntime:
         self.status_manager.update_metrics(self.metrics.metrics)
 
     def _finish_ordered(self, event, sample, outcome) -> None:
+        started = time.monotonic()
         with self._state_condition:
             self._state_condition.wait_for(
                 lambda: event.sequence == self._next_commit or event.generation != self.cache.generation
                 or self.cancel_event.is_set())
+            self.metrics.duration("ordered_commit_wait", time.monotonic() - started)
             if event.generation != self.cache.generation or self.cancel_event.is_set():
                 self.metrics.count("dag_results_discarded")
                 return

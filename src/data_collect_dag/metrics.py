@@ -27,12 +27,28 @@ class MetricsRecorder:
         with self._lock:
             self._counts[key] += amount
 
+    def _duration_locked(self, key: str, seconds: float) -> None:
+        row = self._times.setdefault(key, {"count": 0, "total_sec": 0.0, "max_sec": 0.0})
+        row["count"] += 1
+        row["total_sec"] += seconds
+        row["max_sec"] = max(row["max_sec"], seconds)
+
     def duration(self, key: str, seconds: float) -> None:
         with self._lock:
-            row = self._times.setdefault(key, {"count": 0, "total_sec": 0.0, "max_sec": 0.0})
-            row["count"] += 1
-            row["total_sec"] += seconds
-            row["max_sec"] = max(row["max_sec"], seconds)
+            self._duration_locked(key, seconds)
+
+    def record_node_performance(self, timings: dict) -> None:
+        """Aggregate per-node observations without retaining individual samples."""
+        names = (("queue_wait_ms", "node_queue_wait"),
+                 ("execution_ms", "node_execution"),
+                 ("sync_wait_ms", "sync_wait"))
+        with self._lock:
+            for node_id, row in timings.items():
+                for field, name in names:
+                    if field in row:
+                        seconds = row[field] / 1000.0
+                        self._duration_locked(name, seconds)
+                        self._duration_locked(f"{name}/{node_id}", seconds)
 
     def queue_size(self, key: str, size: int) -> None:
         with self._lock:

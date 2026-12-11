@@ -4,8 +4,9 @@ import concurrent.futures
 import logging
 import time
 import threading
-from typing import Dict, List, Optional, Set
+from typing import Dict, List, Optional, Set, Tuple
 
+from data_collect_dag.dag_timing import NodeTiming, run_timed_node
 from data_collect_dag.models import NodeOutcome, NodeResult, PipelineDefinition
 from data_collect_dag.sample_context import SampleContext
 
@@ -28,19 +29,20 @@ class DagExecutor:
         outcomes: Dict[str, NodeOutcome] = {}
         cancel = False
         final_outcome = NodeOutcome(status=NodeResult.OK)
-        futures: Dict[concurrent.futures.Future, str] = {}
+        futures: Dict[concurrent.futures.Future, Tuple[str, NodeTiming]] = {}
         while ready or futures:
             while ready and not cancel:
                 node_id = ready.pop(0)
                 node = self.nodes_by_id[node_id]
                 sample.metadata.setdefault("_node_start_monotonic", {})[node_id] = time.monotonic()
                 self.logger.debug("submit node sample_id=%s node_id=%s", sample.sample_id, node_id)
-                futures[self.executor.submit(node.run, sample)] = node_id
+                timing = NodeTiming(time.monotonic())
+                futures[self.executor.submit(run_timed_node, node.run, sample, timing)] = (node_id, timing)
             if not futures:
                 break
             done, _ = concurrent.futures.wait(futures.keys(), return_when=concurrent.futures.FIRST_COMPLETED)
             for future in done:
-                node_id = futures.pop(future)
+                node_id, timing = futures.pop(future)
                 started_at = sample.metadata.get("_node_start_monotonic", {}).pop(node_id, None)
                 try:
                     outcome = future.result()
@@ -55,6 +57,8 @@ class DagExecutor:
                 if started_at is not None:
                     elapsed_ms = (time.monotonic() - float(started_at)) * 1000.0
                     sample.metadata.setdefault("node_timings_ms", {})[node_id] = elapsed_ms
+                if not future.cancelled():
+                    sample.metadata.setdefault("node_performance_ms", {})[node_id] = timing.as_milliseconds()
                 if outcome.warnings:
                     sample.metadata.setdefault("node_warnings", []).extend(outcome.warnings)
                 if outcome.metadata:

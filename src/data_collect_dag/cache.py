@@ -6,6 +6,7 @@ from collections import defaultdict, deque
 from dataclasses import dataclass
 from typing import Any, Deque, Dict, List, Optional
 
+from data_collect_dag.dag_timing import note_cache_query, wait_for_input
 from data_collect_dag.models import CachePolicy, FrameLike
 from data_collect_dag.sync_window import offset_distance
 
@@ -76,6 +77,7 @@ class SessionInputCache:
             return None
 
     def query_nearest(self, topic_key: str, timestamp_ns: int, max_time_diff_ms: float) -> Optional[FrameLike]:
+        note_cache_query()
         with self._lock:
             best = None
             best_abs = None
@@ -97,6 +99,7 @@ class SessionInputCache:
             self._condition.notify_all()
 
     def query_latest_before(self, topic_key: str, timestamp_ns: int, max_age_sec: float) -> Optional[FrameLike]:
+        note_cache_query()
         with self._lock:
             timestamp_ns = int(timestamp_ns)
             max_age_ns = max_age_sec * 1_000_000_000
@@ -108,6 +111,7 @@ class SessionInputCache:
             return best
 
     def query_range(self, topic_key: str, start_time_ns: int, end_time_ns: int) -> List[FrameLike]:
+        note_cache_query()
         with self._lock:
             return [
                 item.frame
@@ -116,6 +120,7 @@ class SessionInputCache:
             ]
 
     def wait_nearest(self, topic_key: str, timestamp_ns: int, max_time_diff_ms: float, timeout_ms: int) -> Optional[FrameLike]:
+        note_cache_query()
         deadline = time.monotonic() + float(timeout_ms) / 1000.0
         with self._condition:
             while True:
@@ -125,12 +130,13 @@ class SessionInputCache:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return None
-                self._condition.wait(timeout=remaining)
+                wait_for_input(self._condition, remaining)
 
 
     def wait_window(self, key: str, stamp: int, low_ns: int, high_ns: int,
                     deadline: float, generation: int):
         """Return the closest source observation and distinguish expired and missing data."""
+        note_cache_query()
         with self._condition:
             while generation == self.generation:
                 rows = self._buffers.get(key, ())
@@ -149,11 +155,12 @@ class SessionInputCache:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return None, ("stream_behind" if rows else "no_messages")
-                self._condition.wait(remaining)
+                wait_for_input(self._condition, remaining)
             return None, "input_boundary"
 
     def wait_span(self, key: str, start_ns: int, end_ns: int, max_gap_ns: int,
                   deadline: float, generation: int):
+        note_cache_query()
         with self._condition:
             while generation == self.generation:
                 rows = self._buffers.get(key, ())
@@ -175,5 +182,5 @@ class SessionInputCache:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
                     return (), "pose_timeout"
-                self._condition.wait(remaining)
+                wait_for_input(self._condition, remaining)
             return (), "input_boundary"
