@@ -375,12 +375,14 @@ def parse_camera_map(items) -> Dict[str, str]:
 
 
 def run_export(source: Path, output: Path, dry_run: bool = False,
-               camera_map_items=(), lidar_name: str = "LIDAR") -> Dict[str, Any]:
+               camera_map_items=(), lidar_name: str = "LIDAR",
+               meets_target_only: bool = False) -> Dict[str, Any]:
     """Shared export entry used by the installed CLI and compatibility script."""
     return export_dataset(
         source, output, dry_run,
         camera_map=parse_camera_map(camera_map_items),
         lidar_name=lidar_name,
+        meets_target_only=meets_target_only,
     )
 
 
@@ -393,12 +395,14 @@ def format_export_summary(report: Dict[str, Any]) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Export raw recordings as a Custom nuScenes delivery")
-    parser.add_argument("source", type=Path, help="session directory or its raw_recordings directory")
+    parser.add_argument("source", type=Path, help="session directory, raw_recordings directory, or one recording directory")
     parser.add_argument("-o", "--output", type=Path, required=True)
     parser.add_argument("--dry-run", action="store_true", help="process candidates without creating output")
     parser.add_argument("--camera-map", action="append", default=[], metavar="OLD=NEW",
                         help="rename a captured camera directory and channel; repeat for multiple cameras")
     parser.add_argument("--lidar-name", default="LIDAR", help="fused lidar directory and channel (default: LIDAR)")
+    parser.add_argument("--meets-target-only", action="store_true",
+                        help="export only recordings with meets_target=true (default: include all closed, error-free recordings)")
     args = parser.parse_args()
     try:
         camera_map = parse_camera_map(args.camera_map)
@@ -406,7 +410,8 @@ def main() -> int:
         parser.error(str(exc))
     try:
         report = export_dataset(args.source, args.output, args.dry_run,
-                                camera_map=camera_map, lidar_name=args.lidar_name)
+                                camera_map=camera_map, lidar_name=args.lidar_name,
+                                meets_target_only=args.meets_target_only)
     except (ValueError, OSError, ImportError, RuntimeError) as exc:
         print("error: " + str(exc), file=sys.stderr)
         return 1
