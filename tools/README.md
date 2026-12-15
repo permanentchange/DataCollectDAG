@@ -121,7 +121,7 @@ dry-run 执行相同的片段筛选和补偿检查，不创建交付目录及旁
 ## Custom nuScenes 离线查看器
 
 ```bash
-python3 tools/nuscenes/viewer.py DELIVERY_DIR -o DELIVERY_DIR_viewer --open
+python3 tools/nuscenes/viewer.py DELIVERY_DIR -o DELIVERY_DIR_viewer --workers 4 --open
 ```
 
 只需交付包的七张 JSON 表及媒体，不需要采集配置、原始 recording 或 ROS。生成后直接打开 `index.html`，使用支持 Canvas 和 `DecompressionStream` 的现代 Chrome／Edge，无需 HTTP 服务或网络。
@@ -137,9 +137,10 @@ python3 tools/nuscenes/viewer.py DELIVERY_DIR -o DELIVERY_DIR_viewer --open
 | `--color-by x\|y\|z\|d` | 投影颜色维度，默认三维距离 `d` |
 | `--color-range MIN MAX` | 颜色上下限，米；`0 70`，只影响颜色，不过滤点 |
 | `--point-size PIXELS` | 初始点径，0.5–8 CSS 像素，默认 `1` |
+| `--workers N` | 逐帧预处理线程数，默认 `4`；设为 `1` 使用串行模式。任务按帧并发、结果按原始顺序汇总；同时在途帧数不超过 Worker 数，较大值会增加内存占用 |
 | `--open` | 完成后打开浏览器 |
 
-逐帧生成 `assets/<sample-token>/bev.png` 和 gzip/base64 点数组脚本 `projection.js`，最后写 `index.html`；拒绝已有输出，失败可能留下资产而没有入口。JPEG 仍通过相对路径引用交付目录，移动时必须保持两目录相对位置。
+逐帧生成 `assets/<sample-token>/bev.png` 和 gzip/base64 点数组脚本 `projection.js`，默认使用 4 个线程并行处理独立帧，最多仅提交 Worker 数量的在途任务以限制点云内存占用；完成结果按 Recording／帧索引顺序写入 `index.html`。单帧意外异常会显示在该帧错误信息中，不阻止其它帧完成；顶层表、配置或输出 I/O 错误仍会终止生成。拒绝已有输出，失败可能留下资产而没有入口。JPEG 仍通过相对路径引用交付目录，移动时必须保持两目录相对位置。
 
 页面左侧 BEV、右侧所选相机，下方原图缩略图；支持 recording／帧切换、缩放和平移。原图始终为不透明底图，投影是独立透明 Canvas 层，初始不透明度 50%。XYZ 范围为融合 `base_link` 坐标的闭区间，点径保持 CSS 像素、不随缩放改变。无效范围保留上次有效设置；有效范围没有点时显示原图及零计数。
 
