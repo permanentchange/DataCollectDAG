@@ -39,7 +39,7 @@ def _split_duration(value: str) -> int:
 
 
 def export_nuscenes(args: argparse.Namespace) -> int:
-    """Export a completed RAW session without requiring a source checkout."""
+    """Export one completed RAW recording or a full session without a source checkout."""
     from data_collect_dag.nuscenes_export import format_export_summary, run_export
 
     report = run_export(args.source, args.output, args.dry_run,
@@ -65,7 +65,7 @@ def add_ros_tools(parser: argparse.ArgumentParser) -> None:
     groups = tools.add_subparsers(dest="tool_group")
     tools.set_defaults(handler=lambda _: tools.print_help() or 0)
 
-    export_parser = groups.add_parser("export", help="export a completed RAW session as Custom nuScenes")
+    export_parser = groups.add_parser("export", help="export one RAW recording or a full session as Custom nuScenes")
     export_parser.add_argument("source", type=Path, help="session directory, raw_recordings directory, or one recording directory")
     export_parser.add_argument("-o", "--output", type=Path, required=True, help="new delivery directory")
     export_parser.add_argument("--dry-run", action="store_true",
