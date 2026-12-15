@@ -108,7 +108,10 @@ Session 模式会检查发现的所有 Recording；单段模式只检查指定 R
 | 导出报告字段 | 含义 |
 | --- | --- |
 | `camera_profile` | 五相机过渡或七相机配置 |
-| `excluded_recordings` | 被排除的已关闭片段，包含 recording_token、duration_sec、reason（recording_below_target_or_invalid） |
+| `source_mode` | `session` 表示整段 Session，`recording` 表示单个 Recording |
+| `selected_recordings` | 本次选中的 Recording token |
+| `meets_target_only` | 是否启用了目标时长筛选 |
+| `excluded_recordings` | 被排除的片段及原因：`recording_error` 或 `recording_below_target`（仅启用目标筛选时） |
 | `candidates` | 通过片段筛选后待处理的候选组数 |
 | `saved` | 实际成功导出的组数 |
 | `skipped` | 候选组排除记录；终端仅显示数量，成功正式导出的旁路报告保留明细 |
