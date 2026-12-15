@@ -7,6 +7,8 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import threading
+import time
 from urllib.parse import unquote
 
 import numpy as np
@@ -16,6 +18,7 @@ import pytest
 from data_collect_dag.io_utils import save_ascii_pcd
 from tools.nuscenes.geometry import (bev_grid, bev_image, camera_transform, crop_points,
                                      overlay_image, projection_colors, project_points, transform)
+from tools.nuscenes import preview as preview_module
 from tools.nuscenes.preview import generate_preview
 
 
@@ -199,6 +202,58 @@ def test_offline_preview_references_originals_and_indexes_actual_frames(tmp_path
         generate(root)
 
 
+def test_parallel_preview_preserves_order_and_uses_multiple_workers(tmp_path, monkeypatch):
+    root = tmp_path/'delivery'
+    make_delivery(root)
+    original = preview_module._frame_preview
+    lock = threading.Lock()
+    active = 0
+    maximum_active = 0
+
+    def delayed(*args, **kwargs):
+        nonlocal active, maximum_active
+        with lock:
+            active += 1
+            maximum_active = max(maximum_active, active)
+        try:
+            time.sleep(.04)
+            return original(*args, **kwargs)
+        finally:
+            with lock:
+                active -= 1
+
+    monkeypatch.setattr(preview_module, "_frame_preview", delayed)
+    index = generate(root, workers=3)
+    _, data = preview_data(index)
+
+    assert [row["frame_index"] for row in data["frames"]] == [2, 5, 2]
+    assert [row["recording_token"] for row in data["frames"]] == ["r1", "r1", "r2"]
+    assert maximum_active >= 2
+    assert all(not frame["error"] for frame in data["frames"])
+
+
+def test_parallel_preview_isolates_unexpected_frame_failure(tmp_path, monkeypatch):
+    root = tmp_path/'delivery'
+    make_delivery(root)
+    original = preview_module._frame_preview
+
+    def fail_one(root, output, sample, *args):
+        if sample["frame_index"] == 5:
+            raise RuntimeError("simulated frame worker failure")
+        return original(root, output, sample, *args)
+
+    monkeypatch.setattr(preview_module, "_frame_preview", fail_one)
+    index = generate(root, workers=3)
+    _, data = preview_data(index)
+
+    assert [row["frame_index"] for row in data["frames"]] == [2, 5, 2]
+    assert data["frames"][0]["bev"]
+    assert "simulated frame worker failure" in data["frames"][1]["error"]
+    assert all(camera["image"] is None for camera in data["frames"][1]["cameras"])
+    assert data["frames"][2]["bev"]
+    assert not (index.parent/"assets"/"r1_frame_5").exists()
+
+
 @pytest.mark.parametrize('problem,message', [
     ('missing_image', 'media file missing'), ('invalid', 'marked invalid'),
     ('calibration', 'calibration missing'), ('pose', 'pose missing'),
@@ -289,7 +344,7 @@ def test_missing_opencv_fails_before_output_creation(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize('options', [{'bounds': (1, -1, 0, 1)}, {'z_range': (3, 2)}, {'resolution': 0},
-                                     {'resolution': float('nan')}, {'resolution': .0001},
+                                     {'resolution': float('nan')}, {'resolution': .0001}, {'workers': 0},
                                      {'point_size': 0}, {'point_size': 9}, {'point_size': float('nan')}, {'color_range': (2,1)}, {'pcd_range': (0,1,0,1,2,1)}])
 def test_invalid_ranges_fail_before_creating_output(tmp_path, options):
     root = tmp_path/'delivery'
@@ -325,7 +380,7 @@ def test_viewer_cli_runs_outside_checkout_and_refuses_existing_output(tmp_path):
     root = tmp_path/'delivery'
     make_delivery(root, multiple=False)
     command = [sys.executable, str(ROOT/'tools/nuscenes/viewer.py'), str(root),
-               '--bev-range', '-5', '5', '-5', '5', '--resolution', '1']
+               '--bev-range', '-5', '5', '-5', '5', '--resolution', '1', '--workers', '2']
     result = subprocess.run(command, cwd='/tmp', capture_output=True, text=True, timeout=15)
     assert result.returncode == 0, result.stderr
     assert (root.with_name('delivery_viewer')/'index.html').is_file()
