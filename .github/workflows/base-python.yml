@@ -44,7 +44,7 @@ jobs:
           .venv/bin/python -m pip install "setuptools>=64,<80" "packaging>=22" wheel
           .venv/bin/python -m pip install --no-build-isolation -e '.[dev]'
       - name: Run RAW session statistics and export tests
-        run: .venv/bin/python -m pytest tests/unit/test_session_stats.py tests/unit/test_cli_export.py tests/functional/test_nuscenes_collection.py -q
+        run: .venv/bin/python -m pytest tests/unit/test_session_stats.py tests/unit/test_cli_export.py tests/unit/test_nuscenes_viewer.py tests/functional/test_nuscenes_collection.py -q
       - name: Run real DDS and recording tests
         run: |
           source /opt/ros/humble/setup.bash
