@@ -57,7 +57,7 @@ PYTHONPATH=src python3 -m pytest tests/unit/test_documentation_links.py -q
 PYTHONPATH=src python3 -m data_collect_dag inspect --config demo/cfg.yaml --pipeline fps_undist_nomotion
 ```
 
-一致性检查不能证明运行语义，失败路径和多输出行为须查看拥有该行为的实现。Custom nuScenes 文档还须检查已安装 export 子命令与 viewer 独立入口 --help，运行单 Recording、Session 多 Recording、短片段筛选及 test_nuscenes_viewer.py；工具工作流由 test_toolkit.py 等验证。
+一致性检查不能证明运行语义，失败路径和多输出行为须查看拥有该行为的实现。Custom nuScenes 文档还须检查已安装 export 子命令与 viewer 独立入口 --help，运行单 Recording、Session 多 Recording、短片段筛选、Viewer workers=1/并行顺序/单帧异常隔离及 test_nuscenes_viewer.py；工具工作流由 test_toolkit.py 等验证。
 
 ## 必须保持的契约
 
@@ -95,7 +95,7 @@ PYTHONPATH=src python3 -m data_collect_dag inspect --config demo/cfg.yaml --pipe
 - ROS 时间诊断、录包、RAW Session 统计及 Custom nuScenes RAW 导出通过已安装 CLI 运行，其他工具通过源码仓库运行。根／组帮助保持轻量，叶子帮助也不加载可选 ROS、Plotly、Open3D、Ultralytics。
 - 数据集导出仅硬链接，不静默复制；dry-run 完成索引／预检而不创建输出。保持两个 YOLO 分辨率预设、标定输出及脚本参数兼容。
 - 点云 HTML 嵌入本地 Plotly；Custom nuScenes 使用原生 Canvas/JS/DecompressionStream，相对引用交付 JPEG，原图为不透明底层，不能描述为 Plotly 页面或包含复制图片的独立包。
-- Custom nuScenes 投影按双方观测位姿对齐；CLI 范围／点径为 HTML 初始设置，可在页内调整，颜色和 BEV 为生成时预设。
+- Custom nuScenes Viewer 默认 4 个线程按帧并行预处理，最多保持 workers 个在途帧；结果必须按原始顺序汇总，单帧异常不得中止其它帧。--workers 1 用于串行对照；更高并发会增加点云处理内存。投影按双方观测位姿对齐；CLI 范围／点径为 HTML 初始设置，可在页内调整，颜色和 BEV 为生成时预设。
 
 ## 编码与评审
 
