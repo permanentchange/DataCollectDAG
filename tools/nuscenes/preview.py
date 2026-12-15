@@ -227,7 +227,7 @@ def generate_preview(dataset: Path, output: Optional[Path] = None,
     frames = [None] * total
     worker_count = min(workers, total)
     completed = 0
-    frame_errors = 0
+    frame_issues = 0
     next_task = 0
     with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="nuscenes-viewer") as executor:
         pending = {}
@@ -263,11 +263,11 @@ def generate_preview(dataset: Path, output: Optional[Path] = None,
                 errors.extend(camera["channel"] + ": " + camera["error"]
                               for camera in frame.get("cameras", []) if camera.get("error"))
                 if errors:
-                    frame_errors += 1
+                    frame_issues += 1
                     print("Frame {}: {}".format(sample["token"], "; ".join(errors)), flush=True)
                 if completed == 1 or completed % 10 == 0 or completed == total:
-                    print("Prepared {}/{} frames ({} errors, {} workers)".format(
-                        completed, total, frame_errors, worker_count), flush=True)
+                    print("Prepared {}/{} frames ({} issues, {} workers)".format(
+                        completed, total, frame_issues, worker_count), flush=True)
 
                 if next_task < total:
                     next_sample, next_rows, next_sensors = tasks[next_task]
