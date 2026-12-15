@@ -1,6 +1,6 @@
 # 仓库工具指南
 
-工具从源码 checkout 运行。按 [README 的安装步骤](../README.md#安装) 准备 `~/venvs/dcd`，并在运行以下示例前激活环境。本页的源码工具入口通过 checkout 使用。已安装的 ROS 命令见 [ROS 工具使用说明](../docs/ros_tools.md)。
+本页包含源码工具和已安装 CLI 工具。按 [README 的安装步骤](../README.md#安装) 准备 `~/venvs/dcd`，并在运行源码工具前激活环境。已安装的 ROS 诊断、录包和 RAW 导出命令可从任意目录运行；其他工具仍通过源码 checkout 使用。
 
 ```bash
 source "$HOME/venvs/dcd/bin/activate"
@@ -9,7 +9,7 @@ python3 tools/toolkit.py cloud --help
 python3 tools/toolkit.py dataset split --help
 ```
 
-通用入口为 `tools/toolkit.py`，共享实现位于 `tools/lib/`。Custom nuScenes 使用独立入口。参数放在叶子命令之后。帮助按基础环境运行，ROS、Plotly、Open3D 和 Ultralytics 后端在使用时加载。`cloud view` 需要 Plotly，读取压缩 PCD 需要 Open3D，YOLO 需要推理环境及本地模型，ROS 工具需要加载 Humble，Jetson 采样需要 `tegrastats`。
+通用源码入口为 `tools/toolkit.py`，共享实现位于 `tools/lib/`。Custom nuScenes 离线查看器使用独立入口；RAW 导出使用已安装 CLI 的 `data_collect_dag tools export`。参数放在叶子命令之后。帮助按基础环境运行，ROS、Plotly、Open3D 和 Ultralytics 后端在使用时加载。`cloud view` 需要 Plotly，读取压缩 PCD 需要 Open3D，YOLO 需要推理环境及本地模型，ROS 工具需要加载 Humble，Jetson 采样需要 `tegrastats`。
 
 在已激活的环境中，使用 `python3 -m pip install --index-url https://pypi.tuna.tsinghua.edu.cn/simple plotly` 按需安装点云 HTML 依赖。压缩 PCD 另装 `open3d`。Custom nuScenes 预览使用 NumPy、Pillow、OpenCV 及浏览器原生 Canvas，不需要 Plotly。
 
@@ -27,17 +27,19 @@ python3 tools/toolkit.py dataset split --help
 | `calibration convert` | `cali_parser.py` | 单车标定转换 |
 | `monitor jetson`、`monitor report` | `orin_monitor.py`、`toolkit.py` | 性能采样、离线汇总 |
 
-共 13 个通用叶子命令。另有 `batch_cali_parser.sh` 批量转换，以及下文两个 Custom nuScenes 入口。各入口支持 `--help`；Python 脚本与通用命令参数相同，shell 包装使用 PATH 上的 `python3`。
+共 13 个通用叶子命令。另有 `batch_cali_parser.sh` 批量转换，以及下文 Custom nuScenes 离线查看器。RAW 导出是安装后的 CLI 子命令，见下文。各入口支持 `--help`；Python 脚本与通用命令参数相同，shell 包装使用 PATH 上的 `python3`。
 
 成功返回 0，参数错误通常返回 2，通用入口捕获的操作错误返回 1。下文大写路径和 `TIMESTAMP` 为占位符，后者为不含扩展名的帧文件名。
 
 ## Custom nuScenes 导出
 
+导出命令属于安装后的 CLI，可从任意工作目录运行，不需要源码 checkout，也不需要启动 ROS 节点。
+
 使用 [统一模板](../demo/cfg.yaml) 的 `raw` Pipeline 完成并停止会话后，可使用会话保存的 manifest 和标定导出：
 
 ```bash
-python3 tools/nuscenes/export.py RAW_SESSION -o DELIVERY_DIR
-python3 tools/nuscenes/export.py RAW_SESSION -o DELIVERY_DIR --dry-run
+data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR
+data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR --dry-run
 ```
 
 | 参数 | 说明 |
