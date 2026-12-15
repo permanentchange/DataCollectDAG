@@ -55,7 +55,7 @@ data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR --dry-run
 支持五相机或七相机、五雷达。相机默认保留录制名称，融合点云使用 `samples/LIDAR/`。重命名同时作用于目录和 `sensor.json` 的 `channel`：
 
 ```bash
-python3 tools/nuscenes/export.py RAW_SESSION -o DELIVERY_DIR \
+data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR \
   --camera-map front_ext_camera=FRONT_CAMERA --lidar-name LIDAR_FUSED
 ```
 
