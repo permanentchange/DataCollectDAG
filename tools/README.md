@@ -1,6 +1,6 @@
 # 仓库工具指南
 
-本页包含源码工具和已安装 CLI 工具。按 [README 的安装步骤](../README.md#安装) 准备 `~/venvs/dcd`，并在运行源码工具前激活环境。已安装的 ROS 诊断、录包和 RAW 导出命令可从任意目录运行；其他工具仍通过源码 checkout 使用。
+本页包含源码工具和已安装 CLI 工具。按 [README 的安装步骤](../README.md#安装) 准备 `~/venvs/dcd`，并在运行源码工具前激活环境。已安装的 ROS 诊断、录包、RAW Session 统计和 RAW 导出命令可从任意目录运行；其他工具仍通过源码 checkout 使用。
 
 ```bash
 source "$HOME/venvs/dcd/bin/activate"
@@ -9,7 +9,7 @@ python3 tools/toolkit.py cloud --help
 python3 tools/toolkit.py dataset split --help
 ```
 
-通用源码入口为 `tools/toolkit.py`，共享实现位于 `tools/lib/`。Custom nuScenes 离线查看器使用独立入口；RAW 导出使用已安装 CLI 的 `data_collect_dag tools export`。参数放在叶子命令之后。帮助按基础环境运行，ROS、Plotly、Open3D 和 Ultralytics 后端在使用时加载。`cloud view` 需要 Plotly，读取压缩 PCD 需要 Open3D，YOLO 需要推理环境及本地模型，ROS 工具需要加载 Humble，Jetson 采样需要 `tegrastats`。
+通用源码入口为 `tools/toolkit.py`，共享实现位于 `tools/lib/`。Custom nuScenes 离线查看器使用独立入口；RAW Session 统计和导出分别使用已安装 CLI 的 `data_collect_dag tools stats`、`data_collect_dag tools export`。参数放在叶子命令之后。帮助按基础环境运行，ROS、Plotly、Open3D 和 Ultralytics 后端在使用时加载。`cloud view` 需要 Plotly，读取压缩 PCD 需要 Open3D，YOLO 需要推理环境及本地模型，ROS 工具需要加载 Humble，Jetson 采样需要 `tegrastats`。
 
 在已激活的环境中，使用 `python3 -m pip install --index-url https://pypi.tuna.tsinghua.edu.cn/simple plotly` 按需安装点云 HTML 依赖。压缩 PCD 另装 `open3d`。Custom nuScenes 预览使用 NumPy、Pillow、OpenCV 及浏览器原生 Canvas，不需要 Plotly。
 
