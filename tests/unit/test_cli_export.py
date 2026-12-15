@@ -40,14 +40,6 @@ def test_export_dispatches_to_shared_exporter(monkeypatch, capsys):
 
 
 def test_export_help_does_not_import_optional_ros_or_visualization_dependencies(monkeypatch, capsys):
-    import importlib.abc
-    import runpy
-
-    class Block(importlib.abc.MetaPathFinder):
-        def find_spec(self, fullname, path=None, target=None):
-            if fullname.split(".")[0] in {"rclpy", "rosbag2_py", "cv2", "plotly", "open3d", "torch", "ultralytics"}:
-                raise AssertionError(fullname)
-
     monkeypatch.setattr(sys, "argv", ["data_collect_dag", "tools", "export", "--help"])
     with pytest.raises(SystemExit) as exc:
         main()
