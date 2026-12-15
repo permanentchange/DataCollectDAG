@@ -328,7 +328,7 @@ raw_recordings/
 
 组内 `frame.json` 保存源与接收时间、ROS frame ID、实际参考 key 和偏移、相对媒体路径、图像尺寸。相机保留输入几何并编码为质量 95 的 JPEG，雷达 NPZ 保留 PointCloud2 原字节、字段和布局。定位 CSV 用 `timestamp_ns,x,y,z,qw,qx,qy,qz,pose_segment`，`map_from_odom` 保存局部系到地图的变换。媒体、定位和组元数据写好后重命名临时目录并追加 `index.jsonl`，此时才增加 `samples_saved`。停止时停止接收，排空后写 `closed: true`。失败或超时会报告 FAILED，可能留下未关闭目录和临时文件。索引使用文件系统缓存，无断电持久性承诺。
 
-RAW manifest 使用 `format_version: 2`。`recordings.jsonl` 含每段的首末源时间、样本数、定位数、`closed`、`error`、`end_reason`、`duration_sec` 与 `meets_target`。短片段同样保留用于诊断；nuScenes 导出要求已发现的片段均关闭，仅选择 meets_target 为 true 且无错误的 Recording；如果没有合格片段，导出报错。离线补偿可能再排除个别候选，需另行验证交付连续性。连续输出的样本清单为各段的 `index.jsonl`，会话统一的 `saved_samples.json` 只收录 Xtreme1 输出。samples_saved 包含短片段的成功提交组，不等于交付的有效组数。
+RAW manifest 使用 `format_version: 2`。`recordings.jsonl` 含每段的首末源时间、样本数、定位数、`closed`、`error`、`end_reason`、`duration_sec` 与 `meets_target`。短片段同样保留用于诊断；Custom nuScenes 导出既可指定一个 Recording 目录，也可指定整个 Session。所选 Recording 必须关闭且无错误；默认包含短片段，`--meets-target-only` 才按 `meets_target` 筛选。离线补偿可能再排除个别候选，需另行验证交付连续性。连续输出的样本清单为各段的 `index.jsonl`，会话统一的 `saved_samples.json` 只收录 Xtreme1 输出。samples_saved 包含短片段的成功提交组，不等于交付的有效组数。
 
 `session_summary.json` 的 `metrics.performance` 提供每路接收频率、DAG 和保存速率、队列当前值与峰值、JPEG 编码和写入用时、点云写入和索引提交用时、定位计数、排空耗时。elapsed_sec 从指标记录器创建到生成报告，包含 setup、排空等时间；saved_per_sec 是成功组数除以此时长，不是单独的磁盘写入速率。dag_queue_wait 包括配置的主帧延迟和排队等到 DAG 开始的时间。timings 保存 count、total_sec、max_sec，跨线程用时可重叠。所有 Pipeline（不限定 raw）均增加 DAG 节点性能统计，不需要额外配置或 debug 模式。新增指标位于 `metrics.performance.timings`，仍使用 `count`、`total_sec`、`max_sec`（秒），均值可由 total_sec/count 计算：
 
