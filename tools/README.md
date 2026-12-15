@@ -60,18 +60,31 @@ data_collect_dag tools stats ~/DATA_COLLECT/SESSION_ID --summary-only
 
 导出命令属于安装后的 CLI，可从任意工作目录运行，不需要源码 checkout，也不需要启动 ROS 节点。
 
-使用 [统一模板](../demo/cfg.yaml) 的 `raw` Pipeline 完成并停止会话后，可使用会话保存的 manifest 和标定导出：
+使用 [统一模板](../demo/cfg.yaml) 的 `raw` Pipeline 完成并停止会话后，可使用会话保存的 manifest 和标定导出。支持两种输入模式：
 
 ```bash
-data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR
-data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR --dry-run
+# 导出整个 Session 下所有已关闭且无错误的 Recording（包含短片段）
+data_collect_dag tools export ~/DATA_COLLECT/SESSION_ID -o ~/DATA_COLLECT/SESSION_ID_nuscenes
+
+# 只导出某一个 Recording
+data_collect_dag tools export \
+  ~/DATA_COLLECT/SESSION_ID/raw_recordings/RECORDING_ID \
+  -o ~/DATA_COLLECT/SESSION_ID_RECORDING_ID_nuscenes
+
+# 先检查，不创建交付目录
+data_collect_dag tools export \
+  ~/DATA_COLLECT/SESSION_ID/raw_recordings/RECORDING_ID \
+  -o ~/DATA_COLLECT/SESSION_ID_RECORDING_ID_nuscenes --dry-run
 ```
+
+也可以把 `raw_recordings/` 目录本身作为整个 Session 的输入。单个 Recording 的媒体、索引和定位文件位于该目录内，但导出器会自动从其父目录读取 Session 级的 `manifest.json` 和 `calibration.json`。
 
 | 参数 | 说明 |
 | --- | --- |
-| `source` | 会话目录或其 `raw_recordings` 目录，不是单个内部 recording |
-| `-o`、`--output DIR` | 必填，新的交付目录 |
+| `source` | Session 目录、Session 的 `raw_recordings/` 目录，或单个 Recording 目录 |
+| `-o`、`--output DIR` | 必填，新的交付目录；必须位于 `raw_recordings/` 之外，且与原始数据在同一文件系统 |
 | `--dry-run` | 读取、匹配并执行补偿检查，不创建输出 |
+| `--meets-target-only` | 只导出 `meets_target: true` 的 Recording；默认包含所有已关闭且无错误的 Recording，包括短片段 |
 | `--camera-map OLD=NEW` | 可重复，按录制时的相机存储名称重命名 |
 | `--lidar-name NAME` | 融合雷达目录及 channel 名，默认 `LIDAR` |
 
@@ -90,7 +103,7 @@ data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR \
 
 交付包括七张 JSON 数组表：`recording`、`scene`、`sensor`、`calibrated_sensor`、`sample`、`sample_data`、`ego_pose`，以及 `samples/<channel>/` 媒体。每个 recording 对应一个 scene。相机保留自己的观测时间；融合点云为二进制 PCD，坐标为参考时刻 `base_link`。位姿对应各观测时刻，四元数为 wxyz；相机外参转换为 sensor-to-base，内参按保存分辨率缩放，宽高比变化拒绝导出；`equidistant` 对应 `opencv_fisheye`。原始雷达和连续 CSV 留在采集目录。
 
-输入中已发现的 recording_meta.json 须全部标记 closed 为 true，否则拒绝导出。仅导出 `meets_target: true` 且无错误的片段，短片段保留于原始目录；没有合格片段时拒绝导出。输出目录、同名 `.partial` 目录及 `.report.json` 旁路报告均须不存在。图像只硬链接，要求同一文件系统，无复制回退。转换先写 `.partial`，完成后重命名为交付目录，再写旁路报告；失败可能留下临时目录，报告写入失败也可能留下已完成交付。相同录制重复导出的 token 稳定，重命名不改变 token。
+Session 模式会检查发现的所有 Recording；单段模式只检查指定 Recording。所选 Recording 必须标记 `closed: true`，未正常关闭时拒绝导出。默认导出全部已关闭且无错误的片段，短片段也会尝试导出；指定 `--meets-target-only` 时才筛选 `meets_target: true`。有错误的片段不会导出，并在报告的 `excluded_recordings` 中说明原因。输出目录、同名 `.partial` 目录及 `.report.json` 旁路报告均须不存在。图像只硬链接，要求同一文件系统，无复制回退。转换先写 `.partial`，完成后重命名为交付目录，再写旁路报告；失败可能留下临时目录，报告写入失败也可能留下已完成交付。相同录制重复导出的 token 稳定，重命名不改变 token。
 
 | 导出报告字段 | 含义 |
 | --- | --- |
