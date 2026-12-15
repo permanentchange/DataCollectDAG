@@ -187,12 +187,12 @@ def export_dataset(source: Path, output: Path, dry_run: bool = False,
         meta_path = directory / "recording_meta.json"
         meta = _json(meta_path)
         token = str(meta.get("token") or directory.name)
-        if meta.get("closed") is not True:
-            raise ValueError("recording is incomplete: " + str(directory))
         if meta.get("error"):
             excluded.append({"recording_token": token, "duration_sec": meta.get("duration_sec"),
                              "reason": "recording_error"})
             continue
+        if meta.get("closed") is not True:
+            raise ValueError("recording is incomplete: " + str(directory))
         if meets_target_only and meta.get("meets_target") is not True:
             excluded.append({"recording_token": token, "duration_sec": meta.get("duration_sec"),
                              "reason": "recording_below_target"})
