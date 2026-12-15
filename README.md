@@ -224,12 +224,21 @@ data_collect_dag tools stats ~/DATA_COLLECT/SESSION_ID --frame-gap-ms 150 --pose
 
 默认逐段输出；`--summary-only` 只显示汇总。统计只读 RAW 索引和定位 CSV，不修改采集数据。
 
-RAW 会话停止后，可直接使用已安装 CLI 导出 Custom nuScenes 交付。导出要求已发现的片段全部关闭，仅选取 `meets_target: true` 且无错误的片段；短片段保留用于诊断，无合格片段时拒绝导出。离线补偿还可能排除候选组，须再次核对交付连续性。在同一文件系统中选择新的交付目录，导出器会硬链接 JPEG，并生成补偿融合点云。
+RAW 会话停止后，可直接使用已安装 CLI 导出 Custom nuScenes 交付。输入可以是整个 Session，也可以是其中一个 Recording 目录。默认导出所有已关闭且无错误的 Recording，包括短片段；可用 `--meets-target-only` 仅导出达到 `continuity.target_sec` 的片段。离线补偿还可能排除候选组，须再次核对交付连续性。交付目录必须位于 `raw_recordings/` 之外，并与原始数据处于同一文件系统；导出器会硬链接 JPEG，并生成补偿融合点云。
 
 ```bash
+# 导出整个 Session 的全部可用 Recording
 data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR
-# 先检查而不创建交付目录：
+
+# 只导出一个 Recording
+data_collect_dag tools export RAW_SESSION/raw_recordings/RECORDING_ID -o RECORDING_DELIVERY
+
+# 先检查而不创建交付目录
 data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR --dry-run
+
+# 可选：只导出达到 target_sec 的 Recording
+data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR --meets-target-only
+
 python3 tools/nuscenes/viewer.py DELIVERY_DIR -o DELIVERY_DIR_viewer --open
 ```
 
