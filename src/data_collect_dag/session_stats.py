@@ -484,6 +484,12 @@ def format_session_report(report: dict, summary_only: bool = False) -> str:
 
 def write_session_report(report: dict, path: Path) -> Path:
     path = path.expanduser()
+    resolved = path.resolve()
+    raw_root = Path(report["raw_recordings"]).resolve()
+    if resolved == raw_root or raw_root in resolved.parents:
+        raise ValueError("JSON report must be written outside raw_recordings")
+    if path.exists() or path.is_symlink():
+        raise ValueError(f"JSON report already exists: {path}")
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False) + "\n",
                     encoding="utf-8")
