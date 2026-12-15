@@ -43,7 +43,7 @@ def export_nuscenes(args: argparse.Namespace) -> int:
     from data_collect_dag.nuscenes_export import format_export_summary, run_export
 
     report = run_export(args.source, args.output, args.dry_run,
-                        args.camera_map, args.lidar_name)
+                        args.camera_map, args.lidar_name, args.meets_target_only)
     print(format_export_summary(report))
     return 0
 
@@ -66,7 +66,7 @@ def add_ros_tools(parser: argparse.ArgumentParser) -> None:
     tools.set_defaults(handler=lambda _: tools.print_help() or 0)
 
     export_parser = groups.add_parser("export", help="export a completed RAW session as Custom nuScenes")
-    export_parser.add_argument("source", type=Path, help="session directory or its raw_recordings directory")
+    export_parser.add_argument("source", type=Path, help="session directory, raw_recordings directory, or one recording directory")
     export_parser.add_argument("-o", "--output", type=Path, required=True, help="new delivery directory")
     export_parser.add_argument("--dry-run", action="store_true",
                                help="check candidates and motion compensation without creating output")
@@ -74,6 +74,8 @@ def add_ros_tools(parser: argparse.ArgumentParser) -> None:
                                help="rename a captured camera directory and channel; repeat as needed")
     export_parser.add_argument("--lidar-name", default="LIDAR",
                                help="fused lidar directory and channel (default: LIDAR)")
+    export_parser.add_argument("--meets-target-only", action="store_true",
+                               help="export only recordings with meets_target=true; default includes all closed, error-free recordings")
     export_parser.set_defaults(handler=export_nuscenes)
 
     stats_parser = groups.add_parser("stats", help="summarize all recordings in a RAW session")
