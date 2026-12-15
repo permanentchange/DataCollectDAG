@@ -95,6 +95,8 @@ def test_analyze_session_aggregates_all_recordings_and_boundaries(tmp_path):
     assert report["frame_intervals_ms"]["gaps_over_threshold"] == 3
     assert report["pose_intervals_ms"]["positive_interval_count"] == 9
     assert report["pose_intervals_ms"]["gaps_over_threshold"] == 9
+    assert report["average_frame_rate_hz"] == 10.0
+    assert report["average_pose_rate_hz"] == 20.0
     assert report["end_reasons"] == {"external_stop": 1, "pose_gap": 1}
     assert [row["token"] for row in report["recordings"]] == ["recording-one", "recording-two"]
     assert "_frame_intervals_ms" not in report["recordings"][0]
