@@ -232,6 +232,34 @@ def test_parallel_preview_preserves_order_and_uses_multiple_workers(tmp_path, mo
     assert all(not frame["error"] for frame in data["frames"])
 
 
+def test_viewer_workers_one_keeps_serial_processing(tmp_path, monkeypatch):
+    root = tmp_path/'delivery'
+    make_delivery(root)
+    original = preview_module._frame_preview
+    lock = threading.Lock()
+    active = 0
+    maximum_active = 0
+
+    def tracked(*args, **kwargs):
+        nonlocal active, maximum_active
+        with lock:
+            active += 1
+            maximum_active = max(maximum_active, active)
+        try:
+            time.sleep(.01)
+            return original(*args, **kwargs)
+        finally:
+            with lock:
+                active -= 1
+
+    monkeypatch.setattr(preview_module, "_frame_preview", tracked)
+    index = generate(root, workers=1)
+    _, data = preview_data(index)
+
+    assert len(data["frames"]) == 3
+    assert maximum_active == 1
+
+
 def test_parallel_preview_isolates_unexpected_frame_failure(tmp_path, monkeypatch):
     root = tmp_path/'delivery'
     make_delivery(root)
