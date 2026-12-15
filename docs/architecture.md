@@ -2,7 +2,7 @@
 
 本文对应当前 `src/data_collect_dag/` 实现。安装和 CLI 示例见 [README](../README.md)；ROS 控制消息格式见 [外部接口](ros_external_system_architecture.md)。
 
-仓库通用工具由 `python3 tools/toolkit.py` 调用，实现位于 `tools/lib/`；Custom nuScenes 导出通过已安装的 `data_collect_dag tools export` CLI 运行，离线查看器仍使用 `tools/nuscenes/viewer.py`。它们离线读写文件，不通过采集程序的控制队列执行。命令参数和输出约定见 [工具指南](../tools/README.md)。
+仓库通用工具由 `python3 tools/toolkit.py` 调用，实现位于 `tools/lib/`；RAW Session 统计和 Custom nuScenes 导出通过已安装的 `data_collect_dag tools stats/export` CLI 运行，离线查看器仍使用 `tools/nuscenes/viewer.py`。这些离线工具读取会话文件，不通过采集程序的控制队列执行。命令参数和输出约定见 [工具指南](../tools/README.md)。
 
 ## 1. 运行路径
 
@@ -372,6 +372,6 @@ ROS2 安装、自定义消息包、传感器 topic、标定源文件和模型权
 
 构建后端在 wheel 中生成 `data_collect_dag/_demo.zip`，收录 demo YAML 和 `calibration/` 下的 JSON；源码包通过 `MANIFEST.in` 收录同一组模板。模型权重、ROS bag 和采集输出不打包。`init` 会创建 `models/` 目录并将配置中的模型路径改为其中的绝对路径，但不会提供模型权重；运行 `fps_with_yolo` 前需自行放入兼容的 `yolo26m.pt`。`init` 从可编辑 checkout 或安装包资源导出模板；安装及升级不修改已导出的配置。
 
-采集相关的 ROS 工具随 Python 包安装。仓库 `tools/` 下的其他工具通过源码 checkout 使用。通用点云 `cloud view` 把本地 Plotly JavaScript 嵌入 HTML；Custom nuScenes 查看器使用浏览器原生 Canvas 和 gzip 解压，不依赖 Plotly。压缩 PCD 与 YOLO 分别按需加载 Open3D 和 Ultralytics，不增加基础安装的推理依赖。Xtreme1 投影工具支持 pinhole/equidistant；Custom nuScenes 查看器按交付参数支持 opencv_pinhole、opencv_rational、opencv_fisheye。
+采集相关的 ROS 工具、RAW Session 统计和 Custom nuScenes 导出随 Python 包安装。仓库 `tools/` 下的其他工具通过源码 checkout 使用。通用点云 `cloud view` 把本地 Plotly JavaScript 嵌入 HTML；Custom nuScenes 查看器使用浏览器原生 Canvas 和 gzip 解压，不依赖 Plotly。压缩 PCD 与 YOLO 分别按需加载 Open3D 和 Ultralytics，不增加基础安装的推理依赖。Xtreme1 投影工具支持 pinhole/equidistant；Custom nuScenes 查看器按交付参数支持 opencv_pinhole、opencv_rational、opencv_fisheye。
 
 模板读取和导出实现在 `config_templates.py`。Python 接口为 `export_config_templates(destination: Path, force: bool = False, car_id: Optional[str] = None) -> Path`，返回展开用户目录并解析后的目标路径。不指定车辆时导出全部标定并选择 SA4；指定车辆时只导出对应标定，配置和模型引用改为绝对路径。覆盖前检查目标路径，每个模板文件以原子替换方式更新；无关文件、未选择车辆的标定及模型权重保留。CLI 初始化成功后使用实际导出的配置显示路径、车辆和 pipeline 名称。
