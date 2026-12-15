@@ -193,9 +193,13 @@ def generate_preview(dataset: Path, output: Optional[Path] = None,
             return _frame_preview(root, output, sample, rows, local_sensors,
                                   calibrations, poses, bounds, z_range,
                                   resolution, projection)
+        except OSError:
+            # Output write failures must abort generation rather than look like
+            # a recoverable bad input frame.
+            raise
         except Exception as exc:
-            # A corrupt/unreadable frame should be visible in the report without
-            # discarding completed work for every other frame.
+            # A bad frame or projection should be visible without discarding
+            # completed work for every other frame.
             assets = output/"assets"/_safe_asset_token(sample["token"])
             shutil.rmtree(assets, ignore_errors=True)
             message = "{}: {}".format(type(exc).__name__, exc)
@@ -244,6 +248,8 @@ def generate_preview(dataset: Path, output: Optional[Path] = None,
                 sample = tasks[index][0]
                 try:
                     frame = future.result()
+                except OSError:
+                    raise
                 except Exception as exc:
                     # Covers executor/future failures outside process_frame.
                     frame = process_frame(sample, tasks[index][1], tasks[index][2])
