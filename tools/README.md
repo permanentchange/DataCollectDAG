@@ -54,7 +54,7 @@ data_collect_dag tools stats ~/DATA_COLLECT/SESSION_ID --summary-only
 
 报告包括 Recording 数量、关闭／未完成／达标数量、结束原因分布、保存组与索引条数、定位 CSV 条数、累计连续录制时长、首末时间跨度、片段间空档、每段持续时间、主帧／定位平均频率，以及主帧和定位时间间隔的 min/mean/p50/p95/p99/max、重复和回退计数。各段分别计算间隔，不把片段边界当作帧间隔。保存计数与索引条数、定位计数与 CSV 行数不一致时会给出警告。
 
-`continuous_sum` 是各 Recording 首末主帧时间差之和；`wall_span` 是整个 Session 最早起点到最晚终点的跨度，两者不同。间隔阈值由命令参数指定，只用于统计，不会读取或修改采集配置，也不代表自动判定数据质量。统计过程只读 manifest、recording 元数据、index.jsonl 和 odom.csv。
+`continuous_sum` 是各 Recording 首末主帧时间差之和；`wall_span` 是整个 Session 最早起点到最晚终点的跨度，两者不同。间隔阈值由命令参数指定，只用于统计，不会读取或修改采集配置，也不代表自动判定数据质量。统计过程只读 manifest.json、recordings.jsonl、各 recording 的 recording_meta.json、index.jsonl 和 odom.csv。
 
 ## Custom nuScenes 导出
 
