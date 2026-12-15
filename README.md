@@ -251,7 +251,7 @@ data_collect_dag clean --config ~/data_collect_config/cfg.yaml --keep-days 2
 
 ## 工具与开发
 
-pip 安装后可直接运行 ROS 时间诊断与录包。按 [ROS 工具使用说明](docs/ros_tools.md) 查看在线、离线和 SA9 排查示例。
+pip 安装后可直接运行 ROS 时间诊断、录包、RAW Session 统计和 Custom nuScenes 导出。按 [ROS 工具使用说明](docs/ros_tools.md) 查看在线、离线和 SA9 排查示例。
 
 ```bash
 data_collect_dag tools ros timing --config ~/data_collect_config/cfg.yaml --pipeline raw --duration 30
