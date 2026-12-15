@@ -37,10 +37,32 @@ def _split_duration(value: str) -> int:
     return seconds
 
 
+
+def export_nuscenes(args: argparse.Namespace) -> int:
+    """Export a completed RAW session without requiring a source checkout."""
+    from data_collect_dag.nuscenes_export import format_export_summary, run_export
+
+    report = run_export(args.source, args.output, args.dry_run,
+                        args.camera_map, args.lidar_name)
+    print(format_export_summary(report))
+    return 0
+
+
 def add_ros_tools(parser: argparse.ArgumentParser) -> None:
     tools = parser.add_parser("tools", help="installed diagnostic tools")
     groups = tools.add_subparsers(dest="tool_group")
     tools.set_defaults(handler=lambda _: tools.print_help() or 0)
+
+    export_parser = groups.add_parser("export", help="export a completed RAW session as Custom nuScenes")
+    export_parser.add_argument("source", type=Path, help="session directory or its raw_recordings directory")
+    export_parser.add_argument("-o", "--output", type=Path, required=True, help="new delivery directory")
+    export_parser.add_argument("--dry-run", action="store_true",
+                               help="check candidates and motion compensation without creating output")
+    export_parser.add_argument("--camera-map", action="append", default=[], metavar="OLD=NEW",
+                               help="rename a captured camera directory and channel; repeat as needed")
+    export_parser.add_argument("--lidar-name", default="LIDAR",
+                               help="fused lidar directory and channel (default: LIDAR)")
+    export_parser.set_defaults(handler=export_nuscenes)
     ros = groups.add_parser("ros", help="ROS2 diagnostics and bag capture")
     commands = ros.add_subparsers(dest="ros_tool")
     ros.set_defaults(handler=lambda _: ros.print_help() or 0)
