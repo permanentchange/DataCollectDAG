@@ -10,7 +10,7 @@ def test_export_arguments_are_registered_under_tools():
     args = build_parser().parse_args([
         "tools", "export", "/data/session", "-o", "/data/delivery",
         "--dry-run", "--camera-map", "front=FRONT", "--camera-map", "rear=REAR",
-        "--lidar-name", "LIDAR_FUSED",
+        "--lidar-name", "LIDAR_FUSED", "--meets-target-only",
     ])
     assert args.command == "tools"
     assert args.tool_group == "export"
@@ -19,6 +19,7 @@ def test_export_arguments_are_registered_under_tools():
     assert args.dry_run is True
     assert args.camera_map == ["front=FRONT", "rear=REAR"]
     assert args.lidar_name == "LIDAR_FUSED"
+    assert args.meets_target_only is True
 
 
 def test_export_dispatches_to_shared_exporter(monkeypatch, capsys):
@@ -36,6 +37,7 @@ def test_export_dispatches_to_shared_exporter(monkeypatch, capsys):
     assert calls[0][0].as_posix() == "/data/session"
     assert calls[0][1].as_posix() == "/data/delivery"
     assert calls[0][2] is True
+    assert calls[0][5] is False
     assert capsys.readouterr().out.strip() == '{"candidates": 3, "saved": 2, "skipped": 1}'
 
 
@@ -52,7 +54,9 @@ def test_export_help_does_not_import_optional_ros_or_visualization_dependencies(
     with pytest.raises(SystemExit) as exc:
         main()
     assert exc.value.code == 0
-    assert "--dry-run" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "--dry-run" in output
+    assert "--meets-target-only" in output
 
 
 def test_export_error_is_reported_under_tools_export(monkeypatch, capsys):
