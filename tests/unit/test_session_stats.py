@@ -3,6 +3,8 @@ import csv
 import json
 import sys
 
+import pytest
+
 from data_collect_dag.session_stats import analyze_session, format_session_report
 
 
@@ -81,11 +83,12 @@ def test_analyze_session_aggregates_all_recordings_and_boundaries(tmp_path):
     assert report["target_met_recordings"] == 2
     assert report["samples_saved"] == report["indexed_frames"] == 5
     assert report["poses_saved"] == report["odom_rows"] == 11
-    assert report["continuous_duration_sec"] == 0.3
-    assert report["wall_clock_span_sec"] == 1.1
-    assert report["inter_recording_gaps"] == {
-        "count": 1, "total_sec": 0.8, "max_sec": 0.8, "overlaps": 0,
-    }
+    assert report["continuous_duration_sec"] == pytest.approx(0.3)
+    assert report["wall_clock_span_sec"] == pytest.approx(1.1)
+    assert report["inter_recording_gaps"]["count"] == 1
+    assert report["inter_recording_gaps"]["total_sec"] == pytest.approx(0.8)
+    assert report["inter_recording_gaps"]["max_sec"] == pytest.approx(0.8)
+    assert report["inter_recording_gaps"]["overlaps"] == 0
     assert report["recording_duration_sec"]["min_sec"] == 0.1
     assert report["recording_duration_sec"]["max_sec"] == 0.2
     assert report["frame_intervals_ms"]["positive_interval_count"] == 3
