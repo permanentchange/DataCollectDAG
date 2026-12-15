@@ -1,0 +1,66 @@
+"""Installed Custom nuScenes export CLI contract."""
+import sys
+
+import pytest
+
+from data_collect_dag.cli import build_parser, main
+
+
+def test_export_arguments_are_registered_under_tools():
+    args = build_parser().parse_args([
+        "tools", "export", "/data/session", "-o", "/data/delivery",
+        "--dry-run", "--camera-map", "front=FRONT", "--camera-map", "rear=REAR",
+        "--lidar-name", "LIDAR_FUSED",
+    ])
+    assert args.command == "tools"
+    assert args.tool_group == "export"
+    assert args.source.as_posix() == "/data/session"
+    assert args.output.as_posix() == "/data/delivery"
+    assert args.dry_run is True
+    assert args.camera_map == ["front=FRONT", "rear=REAR"]
+    assert args.lidar_name == "LIDAR_FUSED"
+
+
+def test_export_dispatches_to_shared_exporter(monkeypatch, capsys):
+    from data_collect_dag import nuscenes_export
+
+    calls = []
+    monkeypatch.setattr(nuscenes_export, "run_export",
+                        lambda *args: calls.append(args) or {"candidates": 3, "saved": 2, "skipped": [1]})
+    monkeypatch.setattr(sys, "argv", [
+        "data_collect_dag", "tools", "export", "/data/session",
+        "-o", "/data/delivery", "--dry-run",
+    ])
+    assert main() == 0
+    assert len(calls) == 1
+    assert calls[0][0].as_posix() == "/data/session"
+    assert calls[0][1].as_posix() == "/data/delivery"
+    assert calls[0][2] is True
+    assert capsys.readouterr().out.strip() == '{"candidates": 3, "saved": 2, "skipped": 1}'
+
+
+def test_export_help_does_not_import_optional_ros_or_visualization_dependencies(monkeypatch, capsys):
+    import importlib.abc
+    import runpy
+
+    class Block(importlib.abc.MetaPathFinder):
+        def find_spec(self, fullname, path=None, target=None):
+            if fullname.split(".")[0] in {"rclpy", "rosbag2_py", "cv2", "plotly", "open3d", "torch", "ultralytics"}:
+                raise AssertionError(fullname)
+
+    monkeypatch.setattr(sys, "argv", ["data_collect_dag", "tools", "export", "--help"])
+    with pytest.raises(SystemExit) as exc:
+        main()
+    assert exc.value.code == 0
+    assert "--dry-run" in capsys.readouterr().out
+
+
+def test_export_error_is_reported_under_tools_export(monkeypatch, capsys):
+    from data_collect_dag import nuscenes_export
+
+    monkeypatch.setattr(nuscenes_export, "run_export", lambda *args: (_ for _ in ()).throw(ValueError("bad source")))
+    monkeypatch.setattr(sys, "argv", [
+        "data_collect_dag", "tools", "export", "/missing", "-o", "/delivery",
+    ])
+    assert main() == 1
+    assert "tools export failed: bad source" in capsys.readouterr().err
