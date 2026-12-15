@@ -7,7 +7,7 @@ from datetime import datetime
 import json
 import math
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional, Tuple
+from typing import Dict, Iterable, List, Optional, Tuple
 
 
 def _read_json(path: Path) -> dict:
