@@ -25,6 +25,8 @@ def _read_catalog(path: Path, warnings: List[str]) -> Dict[str, dict]:
                 continue
             try:
                 row = json.loads(line)
+                if not isinstance(row, dict):
+                    raise ValueError("record must be a JSON object")
                 token = str(row.get("token") or "")
                 if not token:
                     raise ValueError("missing recording token")
@@ -126,6 +128,8 @@ def _load_recording(directory: Path, catalog: Dict[str, dict], warnings: List[st
     if meta_path.is_file():
         try:
             meta = _read_json(meta_path)
+            if not isinstance(meta, dict):
+                raise ValueError("recording metadata must be a JSON object")
             token = str(meta.get("token") or token)
         except (OSError, ValueError, TypeError) as exc:
             warnings.append(f"{directory.name}: cannot read recording_meta.json: {exc}")
@@ -164,8 +168,16 @@ def _load_recording(directory: Path, catalog: Dict[str, dict], warnings: List[st
 
     saved_meta = meta.get("saved")
     poses_meta = meta.get("poses")
-    saved = int(saved_meta) if saved_meta is not None else index_count
-    poses = int(poses_meta) if poses_meta is not None else len(pose_timestamps)
+    try:
+        saved = int(saved_meta) if saved_meta is not None else index_count
+    except (ValueError, TypeError):
+        warnings.append(f"{token}: invalid saved count in recording metadata")
+        saved = index_count
+    try:
+        poses = int(poses_meta) if poses_meta is not None else len(pose_timestamps)
+    except (ValueError, TypeError):
+        warnings.append(f"{token}: invalid poses count in recording metadata")
+        poses = len(pose_timestamps)
     if saved != index_count:
         warnings.append(f"{token}: saved count {saved} differs from index count {index_count}")
     if poses != len(pose_timestamps):
@@ -204,12 +216,10 @@ def _combine_intervals(rows: Iterable[dict], field: str, threshold_ms: Optional[
         stats = row[field]
         duplicates += stats["duplicates"]
         backwards += stats["out_of_order"]
-        positive_count = stats["positive_interval_count"]
-        # Per-recording reports retain exact quantiles. For the session-level
-        # report, collect intervals directly from the index/CSV in a second pass.
         gaps += stats.get("gaps_over_threshold", 0)
         positive.extend(row.get("_" + field, []))
     result = {
+        "interval_count": sum(row[field]["interval_count"] for row in rows),
         "positive_interval_count": len(positive),
         "min_ms": min(positive) if positive else None,
         "mean_ms": sum(positive) / len(positive) if positive else None,
@@ -238,8 +248,13 @@ def analyze_session(source: Path, frame_gap_ms: Optional[float] = None,
         manifest = _read_json(manifest_path)
     except (OSError, ValueError) as exc:
         raise ValueError(f"cannot read RAW manifest: {exc}") from exc
+    if not isinstance(manifest, dict):
+        raise ValueError("RAW manifest must be a JSON object")
     if manifest.get("format_version") != 2:
         raise ValueError(f"unsupported RAW manifest format_version: {manifest.get('format_version')!r}")
+    recording_config = manifest.get("recording")
+    if not isinstance(recording_config, dict):
+        raise ValueError("RAW manifest is missing its recording description")
 
     warnings: List[str] = []
     catalog = _read_catalog(root / "recordings.jsonl", warnings)
@@ -338,9 +353,9 @@ def analyze_session(source: Path, frame_gap_ms: Optional[float] = None,
         "raw_recordings": str(root),
         "pipeline": manifest.get("pipeline"),
         "main_source": manifest.get("main_source"),
-        "pose_source": manifest.get("recording", {}).get("pose_source"),
-        "camera_count": len(manifest.get("recording", {}).get("cameras", [])),
-        "lidar_count": len(manifest.get("recording", {}).get("lidars", [])),
+        "pose_source": recording_config.get("pose_source"),
+        "camera_count": len(recording_config.get("cameras", [])),
+        "lidar_count": len(recording_config.get("lidars", [])),
         "recording_count": len(recordings),
         "closed_recordings": closed_count,
         "incomplete_recordings": incomplete_count,
@@ -434,14 +449,17 @@ def format_session_report(report: dict, summary_only: bool = False) -> str:
         lines.append("")
         lines.append("Per-recording:")
         lines.append(
-            f"{'#':>3} {'saved':>7} {'poses':>7} {'duration':>10} "
-            f"{'start':>29} {'end':>29} {'closed':>8} {'target':>7} end_reason"
+            f"{'#':>3} {'token':>10} {'saved':>7} {'poses':>7} {'duration':>9} "
+            f"{'frame_max':>10} {'pose_max':>10} {'start':>29} {'end':>29} "
+            f"{'closed':>8} {'target':>7} end_reason"
         )
         for index, row in enumerate(report["recordings"], 1):
             closed = "-" if row["closed"] is None else str(row["closed"])
             target = "-" if row["meets_target"] is None else str(row["meets_target"])
             lines.append(
-                f"{index:3d} {row['token'][:8]:>10} {row['saved']:7d} {row['poses']:7d} {row['duration_sec']:10.3f} "
+                f"{index:3d} {row['token'][:8]:>10} {row['saved']:7d} {row['poses']:7d} {row['duration_sec']:9.3f} "
+                f"{_number(row['frame_intervals_ms']['max_ms']):>10} "
+                f"{_number(row['pose_intervals_ms']['max_ms']):>10} "
                 f"{_local_time(row['start_timestamp_ns']):>29} "
                 f"{_local_time(row['end_timestamp_ns']):>29} "
                 f"{closed:>8} {target:>7} {row['end_reason'] or '-'}"
