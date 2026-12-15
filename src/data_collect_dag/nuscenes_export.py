@@ -364,8 +364,12 @@ def main() -> int:
     parser.add_argument("--lidar-name", default="LIDAR", help="fused lidar directory and channel (default: LIDAR)")
     args = parser.parse_args()
     try:
-        report = run_export(args.source, args.output, args.dry_run,
-                            args.camera_map, args.lidar_name)
+        camera_map = parse_camera_map(args.camera_map)
+    except ValueError as exc:
+        parser.error(str(exc))
+    try:
+        report = export_dataset(args.source, args.output, args.dry_run,
+                                camera_map=camera_map, lidar_name=args.lidar_name)
     except (ValueError, OSError, ImportError, RuntimeError) as exc:
         print("error: " + str(exc), file=sys.stderr)
         return 1
