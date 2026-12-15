@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import time
 from typing import Any, Dict, Optional, Sequence
 from urllib.parse import quote
 
@@ -229,6 +230,7 @@ def generate_preview(dataset: Path, output: Optional[Path] = None,
     completed = 0
     frame_issues = 0
     next_task = 0
+    started = time.perf_counter()
     with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="nuscenes-viewer") as executor:
         pending = {}
 
@@ -266,8 +268,9 @@ def generate_preview(dataset: Path, output: Optional[Path] = None,
                     frame_issues += 1
                     print("Frame {}: {}".format(sample["token"], "; ".join(errors)), flush=True)
                 if completed == 1 or completed % 10 == 0 or completed == total:
-                    print("Prepared {}/{} frames ({} issues, {} workers)".format(
-                        completed, total, frame_issues, worker_count), flush=True)
+                    elapsed = max(time.perf_counter() - started, 1e-9)
+                    print("Prepared {}/{} frames ({} issues, {:.2f} frames/s, {} workers)".format(
+                        completed, total, frame_issues, completed / elapsed, worker_count), flush=True)
 
                 if next_task < total:
                     next_sample, next_rows, next_sensors = tasks[next_task]
@@ -283,5 +286,8 @@ def generate_preview(dataset: Path, output: Optional[Path] = None,
         "__PROJECTION_JS__",
         Path(__file__).with_name("projection_layer.js").read_text(encoding="utf-8")
     ), encoding="utf-8")
-    print("Prepared {} frames; original images are referenced, not copied".format(len(frames)))
+    elapsed = max(time.perf_counter() - started, 1e-9)
+    print("Prepared {} frames in {:.2f}s ({:.2f} frames/s, {} workers); "
+          "original images are referenced, not copied".format(
+              len(frames), elapsed, len(frames) / elapsed, worker_count))
     return index
