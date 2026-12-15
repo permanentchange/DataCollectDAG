@@ -150,6 +150,12 @@ def test_saved_groups_export_and_preview(collection, tmp_path):
     assert single["source_mode"] == "recording"
     assert single["selected_recordings"] == [recording["token"]]
     assert single["saved"] == 4 and not single["skipped"]
+    with pytest.raises(ValueError, match="outside raw_recordings"):
+        export_dataset(
+            session.recording.root / recording["token"],
+            session.recording.root / recording["token"] / "nested_delivery",
+            dry_run=True,
+        )
     assert generate_preview(tmp_path / "delivery").is_file()
 
 
