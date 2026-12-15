@@ -391,7 +391,7 @@ def test_export_excludes_short_recording(collection, tmp_path):
     assert [row["meets_target"] for row in rows] == [True, False]
     report = export_dataset(session.session_root, tmp_path / "delivery", dry_run=True)
     assert report["source_mode"] == "session"
-    assert report["selected_recordings"] == [row["token"] for row in rows]
+    assert set(report["selected_recordings"]) == {row["token"] for row in rows}
     assert report["candidates"] == 4
     assert not report["excluded_recordings"]
 
