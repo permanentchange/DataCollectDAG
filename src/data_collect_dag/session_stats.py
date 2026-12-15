@@ -332,8 +332,9 @@ def analyze_session(source: Path, frame_gap_ms: Optional[float] = None,
         row.pop("_frame_intervals_ms", None)
         row.pop("_pose_intervals_ms", None)
 
+    session_dir = root.parent if root.name == "raw_recordings" else root
     return {
-        "session": str(source if root == source else root.parent),
+        "session": str(session_dir),
         "raw_recordings": str(root),
         "pipeline": manifest.get("pipeline"),
         "main_source": manifest.get("main_source"),
