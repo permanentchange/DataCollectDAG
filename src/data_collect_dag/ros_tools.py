@@ -48,6 +48,18 @@ def export_nuscenes(args: argparse.Namespace) -> int:
     return 0
 
 
+def stats_session(args: argparse.Namespace) -> int:
+    """Summarize every recording and its indexed frame/pose timing in a RAW session."""
+    from data_collect_dag.session_stats import analyze_session, format_session_report, write_session_report
+
+    report = analyze_session(args.source, args.frame_gap_ms, args.pose_gap_ms)
+    print(format_session_report(report, args.summary_only))
+    if args.json:
+        path = write_session_report(report, args.json)
+        print(f"JSON report: {path}")
+    return 0
+
+
 def add_ros_tools(parser: argparse.ArgumentParser) -> None:
     tools = parser.add_parser("tools", help="installed diagnostic tools")
     groups = tools.add_subparsers(dest="tool_group")
@@ -63,6 +75,17 @@ def add_ros_tools(parser: argparse.ArgumentParser) -> None:
     export_parser.add_argument("--lidar-name", default="LIDAR",
                                help="fused lidar directory and channel (default: LIDAR)")
     export_parser.set_defaults(handler=export_nuscenes)
+
+    stats_parser = groups.add_parser("stats", help="summarize all recordings in a RAW session")
+    stats_parser.add_argument("source", type=Path, help="session directory or its raw_recordings directory")
+    stats_parser.add_argument("--json", type=Path, metavar="PATH", help="write the complete JSON report")
+    stats_parser.add_argument("--frame-gap-ms", type=_positive, metavar="MS",
+                              help="count main-frame intervals strictly greater than MS")
+    stats_parser.add_argument("--pose-gap-ms", type=_positive, metavar="MS",
+                              help="count localization intervals strictly greater than MS")
+    stats_parser.add_argument("--summary-only", action="store_true", help="omit the per-recording table")
+    stats_parser.set_defaults(handler=stats_session)
+
     ros = groups.add_parser("ros", help="ROS2 diagnostics and bag capture")
     commands = ros.add_subparsers(dest="ros_tool")
     ros.set_defaults(handler=lambda _: ros.print_help() or 0)
