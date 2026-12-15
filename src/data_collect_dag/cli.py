@@ -101,7 +101,7 @@ def main() -> int:
     except Exception as exc:
         command = args.run_command if args.command == "run" else args.command
         if args.command == "tools":
-            command = f"tools ros {args.ros_tool}"
+            command = "tools export" if getattr(args, "tool_group", None) == "export" else f"tools ros {args.ros_tool}"
         action = {
             "launch": "background launch" if getattr(args, "background", False) else "collection startup",
             "init": "configuration export",
