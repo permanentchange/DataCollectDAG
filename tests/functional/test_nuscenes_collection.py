@@ -381,7 +381,7 @@ def test_recording_gate_drains_and_rewarms_after_sync_failure(collection):
     assert not output.with_name(output.name + ".partial").exists()
 
 
-def test_export_excludes_short_recording(collection, tmp_path):
+def test_export_includes_short_recording_unless_target_filter(collection, tmp_path):
     session, _ = collection
     session.pipeline.continuity.target_sec = 0.2
     session.start()
