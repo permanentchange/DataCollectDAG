@@ -118,7 +118,7 @@ def test_analyze_session_reports_incomplete_and_count_mismatch(tmp_path):
     catalog = root / "recordings.jsonl"
     rows = [json.loads(line) for line in catalog.read_text().splitlines()]
     rows[1] = meta
-    catalog.write_text("".join(json.dumps(row) + "\\n" for row in rows))
+    catalog.write_text("".join(json.dumps(row) + "\n" for row in rows))
     report = analyze_session(session)
     assert report["incomplete_recordings"] == 1
     assert any("saved count 99 differs from index count 2" in item for item in report["warnings"])
