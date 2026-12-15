@@ -201,6 +201,8 @@ def _load_recording(directory: Path, catalog: Dict[str, dict], warnings: List[st
         "duration_sec": duration,
         "frame_intervals_ms": frame_intervals,
         "pose_intervals_ms": pose_intervals,
+        "average_frame_rate_hz": frame_rate_hz,
+        "average_pose_rate_hz": pose_rate_hz,
         "pose_segment_changes": segment_changes,
         "_frame_intervals_ms": frame_positive,
         "_pose_intervals_ms": pose_positive,
@@ -334,6 +336,8 @@ def analyze_session(source: Path, frame_gap_ms: Optional[float] = None,
 
     frame_intervals = _combine_intervals(frame_rows, "frame_intervals_ms", frame_gap_ms)
     pose_intervals = _combine_intervals(pose_rows, "pose_intervals_ms", pose_gap_ms)
+    frame_rate_hz = 1000.0 / frame_intervals["mean_ms"] if frame_intervals["mean_ms"] else None
+    pose_rate_hz = 1000.0 / pose_intervals["mean_ms"] if pose_intervals["mean_ms"] else None
     duration_stats = {
         "min_sec": min(durations) if durations else None,
         "mean_sec": total_duration / len(durations) if durations else None,
@@ -434,6 +438,10 @@ def format_session_report(report: dict, summary_only: bool = False) -> str:
         f"min={_number(stats['min_sec'])} mean={_number(stats['mean_sec'])} "
         f"median={_number(stats['median_sec'])} p95={_number(stats['p95_sec'])} "
         f"max={_number(stats['max_sec'])}"
+    )
+    lines.append(
+        f"Observed rates: main={_number(report['average_frame_rate_hz'])}Hz "
+        f"localization={_number(report['average_pose_rate_hz'])}Hz"
     )
     lines.append(_interval_line("Frame intervals", report["frame_intervals_ms"]))
     lines.append(_interval_line("Pose intervals", report["pose_intervals_ms"]))
