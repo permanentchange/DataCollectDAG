@@ -29,7 +29,7 @@
 | 输出 | `storage.py` 容量及清理，`summary.py` 摘要 |
 | 模板打包 | `config_templates.py`、`setup.py`、`MANIFEST.in` |
 | 通用工具 | `tools/toolkit.py` 分发，`tools/lib/` 实现，`tools/lib/viewer.html` 模板 |
-| Custom nuScenes | 独立 `tools/nuscenes/export.py`、`viewer.py`；`preview.py` 生成 BEV 及点数组脚本，`projection_layer.js` 负责 Canvas 投影 |
+| Custom nuScenes | `data_collect_dag tools export` 调用 `nuscenes_export.py`；`tools/nuscenes/export.py` 保留兼容入口；`viewer.py`、`preview.py` 生成离线查看器 |
 | 测试 | `tests/unit/`、`tests/functional/`；`tests/helpers.py` 共享配置及有界进程辅助，`tests/unit/config_cases.py` 存配置错误用例 |
 
 上述 Python 文件未标目录时均位于 `src/data_collect_dag/`。demo/cfg.yaml 提供 DAG 示例，车辆标定在 demo/calibration/<car-id>/cali.json；同一 cfg.yaml 的 raw Pipeline 保存连续完整组和高频定位。批量标定脚本的默认转换车辆列表不等于已打包标定列表。
@@ -57,7 +57,7 @@ PYTHONPATH=src python3 -m pytest tests/unit/test_documentation_links.py -q
 PYTHONPATH=src python3 -m data_collect_dag inspect --config demo/cfg.yaml --pipeline fps_undist_nomotion
 ```
 
-一致性检查不能证明运行语义，失败路径和多输出行为须查看拥有该行为的实现。Custom nuScenes 文档还须查看两个独立入口 --help，运行 test_nuscenes_viewer.py；工具工作流由 test_toolkit.py 等验证。
+一致性检查不能证明运行语义，失败路径和多输出行为须查看拥有该行为的实现。Custom nuScenes 文档还须检查已安装 export 子命令与 viewer 独立入口 --help，运行导出 CLI 和 test_nuscenes_viewer.py；工具工作流由 test_toolkit.py 等验证。
 
 ## 必须保持的契约
 
@@ -92,7 +92,7 @@ PYTHONPATH=src python3 -m data_collect_dag inspect --config demo/cfg.yaml --pipe
 
 ### 工具
 
-- ROS 时间诊断及录包通过已安装 CLI 运行，其他工具通过源码仓库运行。根／组帮助保持轻量，叶子帮助也不加载可选 ROS、Plotly、Open3D、Ultralytics。
+- ROS 时间诊断、录包及 Custom nuScenes RAW 导出通过已安装 CLI 运行，其他工具通过源码仓库运行。根／组帮助保持轻量，叶子帮助也不加载可选 ROS、Plotly、Open3D、Ultralytics。
 - 数据集导出仅硬链接，不静默复制；dry-run 完成索引／预检而不创建输出。保持两个 YOLO 分辨率预设、标定输出及脚本参数兼容。
 - 点云 HTML 嵌入本地 Plotly；Custom nuScenes 使用原生 Canvas/JS/DecompressionStream，相对引用交付 JPEG，原图为不透明底层，不能描述为 Plotly 页面或包含复制图片的独立包。
 - Custom nuScenes 投影按双方观测位姿对齐；CLI 范围／点径为 HTML 初始设置，可在页内调整，颜色和 BEV 为生成时预设。
