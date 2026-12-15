@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from data_collect_dag.session_stats import analyze_session, format_session_report
+from data_collect_dag.session_stats import analyze_session, format_session_report, write_session_report
 
 
 def _make_recording(root, token, frame_times, pose_times, *, reason="external_stop",
@@ -134,6 +134,19 @@ def test_format_session_report_includes_per_recording_and_summary_only(tmp_path)
     assert "recordin" in detailed
     assert "Per-recording:" not in summary
     assert "continuous_sum=0.300s" in summary
+
+
+def test_json_report_does_not_overwrite_raw_files_or_existing_output(tmp_path):
+    session = _make_session(tmp_path)
+    report = analyze_session(session)
+    raw_root = session / "raw_recordings"
+    with pytest.raises(ValueError, match="outside raw_recordings"):
+        write_session_report(report, raw_root / "stats.json")
+    output = tmp_path / "session_stats.json"
+    assert write_session_report(report, output) == output
+    assert json.loads(output.read_text())["recording_count"] == 2
+    with pytest.raises(ValueError, match="already exists"):
+        write_session_report(report, output)
 
 
 def test_stats_cli_arguments_and_dispatch(monkeypatch, capsys, tmp_path):
