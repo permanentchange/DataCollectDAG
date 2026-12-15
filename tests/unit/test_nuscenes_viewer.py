@@ -371,6 +371,8 @@ except SystemExit as exc: assert exc.code == 0
         result = subprocess.run([sys.executable, '-c', code, str(ROOT/'tools/nuscenes'/name)],
                                 cwd='/tmp', capture_output=True, text=True, timeout=10)
         assert result.returncode == 0, result.stderr
+        if name == 'viewer.py':
+            assert '--workers' in result.stdout
     result = subprocess.run([sys.executable, str(ROOT/'tools/toolkit.py'), 'nuscenes', 'export', '--help'],
                             cwd='/tmp', capture_output=True, text=True, timeout=10)
     assert result.returncode == 2 and 'invalid choice' in result.stderr
