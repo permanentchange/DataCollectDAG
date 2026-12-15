@@ -139,10 +139,28 @@ def _calibration(recording, key, sensor, params, dimensions):
 
 
 def export_dataset(source: Path, output: Path, dry_run: bool = False,
-                   camera_map: Optional[Dict[str, str]] = None, lidar_name: str = "LIDAR") -> Dict[str, Any]:
+                   camera_map: Optional[Dict[str, str]] = None, lidar_name: str = "LIDAR",
+                   meets_target_only: bool = False) -> Dict[str, Any]:
     source = source.expanduser().resolve()
-    root = source / "raw_recordings" if (source / "raw_recordings").is_dir() else source
-    manifest = _json(root / "manifest.json")
+    if not source.is_dir():
+        raise ValueError("source directory does not exist: " + str(source))
+
+    # A recording owns frame/index/pose files, while manifest and calibration
+    # are session-level files in its parent raw_recordings directory.
+    single_recording = (source / "recording_meta.json").is_file()
+    if single_recording:
+        root = source.parent
+        directories = [source]
+        source_mode = "recording"
+    else:
+        root = source / "raw_recordings" if (source / "raw_recordings").is_dir() else source
+        directories = sorted(path.parent for path in root.glob("*/recording_meta.json"))
+        source_mode = "session"
+
+    manifest_path = root / "manifest.json"
+    if not manifest_path.is_file():
+        raise ValueError("RAW session manifest not found: " + str(manifest_path))
+    manifest = _json(manifest_path)
     if manifest["format_version"] != 2:
         raise ValueError("unsupported raw recording format")
     capture = manifest["recording"]
@@ -160,24 +178,38 @@ def export_dataset(source: Path, output: Path, dry_run: bool = False,
     output_names[None] = validate_storage_name(lidar_name)
     if len(set(output_names.values())) != len(output_names):
         raise ValueError("camera and fused lidar output names must be unique")
-    directories = sorted(path.parent for path in root.glob("*/recording_meta.json"))
     if not directories:
         raise ValueError("no recordings found")
+
     eligible = []
     excluded = []
     for directory in directories:
-        meta = _json(directory / "recording_meta.json")
-        if not meta["closed"]:
+        meta_path = directory / "recording_meta.json"
+        meta = _json(meta_path)
+        token = str(meta.get("token") or directory.name)
+        if meta.get("closed") is not True:
             raise ValueError("recording is incomplete: " + str(directory))
-        if meta.get("meets_target") is True and not meta.get("error"):
-            eligible.append(directory)
-        else:
-            excluded.append({"recording_token": meta["token"], "duration_sec": meta.get("duration_sec"),
-                             "reason": "recording_below_target_or_invalid"})
+        if meta.get("error"):
+            excluded.append({"recording_token": token, "duration_sec": meta.get("duration_sec"),
+                             "reason": "recording_error"})
+            continue
+        if meets_target_only and meta.get("meets_target") is not True:
+            excluded.append({"recording_token": token, "duration_sec": meta.get("duration_sec"),
+                             "reason": "recording_below_target"})
+            continue
+        eligible.append(directory)
     if not eligible:
-        raise ValueError("no closed recordings meeting target_sec")
-    calibration = _json(root / "calibration.json")
+        if meets_target_only:
+            raise ValueError("no closed recordings meeting target_sec")
+        raise ValueError("no closed, error-free recordings to export")
+
+    calibration_path = root / "calibration.json"
+    if not calibration_path.is_file():
+        raise ValueError("RAW session calibration not found: " + str(calibration_path))
+    calibration = _json(calibration_path)
     output = output.expanduser().resolve()
+    if output == root or root in output.parents:
+        raise ValueError("delivery output must be outside raw_recordings")
     partial = output.with_name(output.name + ".partial")
     report_path = output.with_name(output.name + ".report.json")
     if output.exists() or partial.exists() or report_path.exists():
@@ -187,8 +219,14 @@ def export_dataset(source: Path, output: Path, dry_run: bool = False,
     if not dry_run:
         partial.mkdir(parents=True)
     tables = _Tables(None if dry_run else partial)
-    report = {"camera_profile": "seven" if len(cameras) == 7 else "five_camera_transition",
-              "candidates": 0, "saved": 0, "skipped": [], "excluded_recordings": excluded}
+    report = {
+        "camera_profile": "seven" if len(cameras) == 7 else "five_camera_transition",
+        "source_mode": source_mode,
+        "meets_target_only": meets_target_only,
+        "selected_recordings": [str(_json(path / "recording_meta.json").get("token") or path.name)
+                                for path in eligible],
+        "candidates": 0, "saved": 0, "skipped": [], "excluded_recordings": excluded,
+    }
     try:
         for directory in eligible:
             _export_recording(directory, manifest, output_names, topics, calibration, tables,
@@ -201,7 +239,6 @@ def export_dataset(source: Path, output: Path, dry_run: bool = False,
         with report_path.open("x", encoding="utf-8") as handle:
             json.dump(report, handle, ensure_ascii=False, indent=2)
     return report
-
 
 def _export_recording(directory, manifest, names, topics, calibration, tables, output, report):
     recording = _json(directory / "recording_meta.json")["token"]
