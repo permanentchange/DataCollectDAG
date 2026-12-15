@@ -142,6 +142,14 @@ def test_saved_groups_export_and_preview(collection, tmp_path):
     verify_segment(session, row)
     result = export_dataset(session.session_root, tmp_path / "delivery")
     assert result["saved"] == 4 and not result["skipped"]
+    assert result["source_mode"] == "session"
+    [recording] = segments(session)
+    single = export_dataset(
+        session.recording.root / recording["token"], tmp_path / "single_delivery", dry_run=True
+    )
+    assert single["source_mode"] == "recording"
+    assert single["selected_recordings"] == [recording["token"]]
+    assert single["saved"] == 4 and not single["skipped"]
     assert generate_preview(tmp_path / "delivery").is_file()
 
 
@@ -362,7 +370,7 @@ def test_recording_gate_drains_and_rewarms_after_sync_failure(collection):
     assert not any(row["meets_target"] for row in rows)
     output = session.session_root.parent / "invalid_delivery"
     with pytest.raises(ValueError, match="no closed recordings meeting target_sec"):
-        export_dataset(session.session_root, output)
+        export_dataset(session.session_root, output, meets_target_only=True)
     assert not output.exists()
     assert not output.with_name(output.name + ".partial").exists()
 
@@ -382,5 +390,13 @@ def test_export_excludes_short_recording(collection, tmp_path):
     rows = segments(session)
     assert [row["meets_target"] for row in rows] == [True, False]
     report = export_dataset(session.session_root, tmp_path / "delivery", dry_run=True)
-    assert report["saved"] == 3
-    assert [row["recording_token"] for row in report["excluded_recordings"]] == [rows[1]["token"]]
+    assert report["source_mode"] == "session"
+    assert report["selected_recordings"] == [row["token"] for row in rows]
+    assert report["candidates"] == 4
+    assert not report["excluded_recordings"]
+
+    target_only = export_dataset(
+        session.session_root, tmp_path / "target_only", dry_run=True, meets_target_only=True
+    )
+    assert target_only["saved"] == 3
+    assert [row["recording_token"] for row in target_only["excluded_recordings"]] == [rows[1]["token"]]
