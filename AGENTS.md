@@ -29,7 +29,7 @@
 | 输出 | `storage.py` 容量及清理，`summary.py` 摘要 |
 | 模板打包 | `config_templates.py`、`setup.py`、`MANIFEST.in` |
 | 通用工具 | `tools/toolkit.py` 分发，`tools/lib/` 实现，`tools/lib/viewer.html` 模板 |
-| Custom nuScenes | `data_collect_dag tools export` 调用 `nuscenes_export.py`；`tools/nuscenes/export.py` 保留兼容入口；`viewer.py`、`preview.py` 生成离线查看器 |
+| Custom nuScenes | `data_collect_dag tools export` 调用 `nuscenes_export.py`；支持 Session 全部 Recording 或单个 Recording；默认导出关闭且无错误片段，`--meets-target-only` 才筛选目标时长；`tools/nuscenes/export.py` 保留兼容入口；`viewer.py`、`preview.py` 生成离线查看器 |
 | 测试 | `tests/unit/`、`tests/functional/`；`tests/helpers.py` 共享配置及有界进程辅助，`tests/unit/config_cases.py` 存配置错误用例 |
 
 上述 Python 文件未标目录时均位于 `src/data_collect_dag/`。demo/cfg.yaml 提供 DAG 示例，车辆标定在 demo/calibration/<car-id>/cali.json；同一 cfg.yaml 的 raw Pipeline 保存连续完整组和高频定位。批量标定脚本的默认转换车辆列表不等于已打包标定列表。
@@ -57,7 +57,7 @@ PYTHONPATH=src python3 -m pytest tests/unit/test_documentation_links.py -q
 PYTHONPATH=src python3 -m data_collect_dag inspect --config demo/cfg.yaml --pipeline fps_undist_nomotion
 ```
 
-一致性检查不能证明运行语义，失败路径和多输出行为须查看拥有该行为的实现。Custom nuScenes 文档还须检查已安装 export 子命令与 viewer 独立入口 --help，运行导出 CLI 和 test_nuscenes_viewer.py；工具工作流由 test_toolkit.py 等验证。
+一致性检查不能证明运行语义，失败路径和多输出行为须查看拥有该行为的实现。Custom nuScenes 文档还须检查已安装 export 子命令与 viewer 独立入口 --help，运行单 Recording、Session 多 Recording、短片段筛选及 test_nuscenes_viewer.py；工具工作流由 test_toolkit.py 等验证。
 
 ## 必须保持的契约
 
