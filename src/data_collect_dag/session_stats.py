@@ -139,13 +139,18 @@ def _load_recording(directory: Path, catalog: Dict[str, dict], warnings: List[st
 
     frame_timestamps, index_count = _read_index(directory / "index.jsonl", warnings, token)
     pose_timestamps, segment_changes = _read_poses(directory / "odom.csv", warnings, token)
-    frame_intervals, _ = _interval_report(frame_timestamps, frame_gap_ms)
-    pose_intervals, _ = _interval_report(pose_timestamps, pose_gap_ms)
+    frame_intervals, frame_positive = _interval_report(frame_timestamps, frame_gap_ms)
+    pose_intervals, pose_positive = _interval_report(pose_timestamps, pose_gap_ms)
 
     start_ns = meta.get("start_timestamp_ns")
     end_ns = meta.get("end_timestamp_ns")
-    start_ns = int(start_ns) if start_ns not in (None, "") else (frame_timestamps[0] if frame_timestamps else None)
-    end_ns = int(end_ns) if end_ns not in (None, "") else (frame_timestamps[-1] if frame_timestamps else None)
+    try:
+        start_ns = int(start_ns) if start_ns not in (None, "") else (frame_timestamps[0] if frame_timestamps else None)
+        end_ns = int(end_ns) if end_ns not in (None, "") else (frame_timestamps[-1] if frame_timestamps else None)
+    except (ValueError, TypeError):
+        warnings.append(f"{token}: invalid start/end timestamp in recording metadata")
+        start_ns = frame_timestamps[0] if frame_timestamps else None
+        end_ns = frame_timestamps[-1] if frame_timestamps else None
     duration = meta.get("duration_sec")
     if duration is None and start_ns is not None and end_ns is not None:
         duration = max(0.0, (end_ns - start_ns) / 1e9)
@@ -185,6 +190,8 @@ def _load_recording(directory: Path, catalog: Dict[str, dict], warnings: List[st
         "frame_intervals_ms": frame_intervals,
         "pose_intervals_ms": pose_intervals,
         "pose_segment_changes": segment_changes,
+        "_frame_intervals_ms": frame_positive,
+        "_pose_intervals_ms": pose_positive,
     }
 
 
@@ -236,10 +243,11 @@ def analyze_session(source: Path, frame_gap_ms: Optional[float] = None,
 
     warnings: List[str] = []
     catalog = _read_catalog(root / "recordings.jsonl", warnings)
-    directories = sorted(path for path in root.iterdir()
-                         if path.is_dir() and path.name not in {".pending"}
-                         and (path / "recording_meta.json").is_file()
-                         or path.is_dir() and (path / "index.jsonl").is_file())
+    directories = sorted(
+        path for path in root.iterdir()
+        if path.is_dir() and path.name != ".pending"
+        and ((path / "recording_meta.json").is_file() or (path / "index.jsonl").is_file())
+    )
     # Include catalog entries whose directory exists even if its metadata file
     # was lost; do not synthesize recordings for directories with no raw data.
     known = {path.name for path in directories}
@@ -251,12 +259,12 @@ def analyze_session(source: Path, frame_gap_ms: Optional[float] = None,
 
     recordings = []
     for directory in directories:
-        row = _load_recording(directory, catalog, warnings, frame_gap_ms, pose_gap_ms)
-        frame_times, _ = _read_index(directory / "index.jsonl", [], row["token"])
-        pose_times, _ = _read_poses(directory / "odom.csv", [], row["token"])
-        row["_frame_intervals_ms"] = [(b - a) / 1e6 for a, b in zip(frame_times, frame_times[1:]) if b > a]
-        row["_pose_intervals_ms"] = [(b - a) / 1e6 for a, b in zip(pose_times, pose_times[1:]) if b > a]
-        recordings.append(row)
+        recordings.append(_load_recording(
+            directory, catalog, warnings, frame_gap_ms, pose_gap_ms
+        ))
+    for token in catalog:
+        if not (root / token).is_dir():
+            warnings.append(f"{token}: catalog entry has no recording directory")
 
     recordings.sort(key=lambda row: (
         int(row["start_timestamp_ns"]) if row["start_timestamp_ns"] is not None else 2**63,
@@ -288,12 +296,14 @@ def analyze_session(source: Path, frame_gap_ms: Optional[float] = None,
     frame_rows = []
     pose_rows = []
     total_saved = total_index = total_poses = total_odom = 0
+    total_pose_segment_changes = 0
     closed_count = target_count = error_count = incomplete_count = 0
     for row in recordings:
         total_saved += row["saved"]
         total_index += row["index_frames"]
         total_poses += row["poses"]
         total_odom += row["odom_rows"]
+        total_pose_segment_changes += row["pose_segment_changes"]
         closed_count += row["closed"] is True
         target_count += row["meets_target"] is True
         error_count += bool(row["error"])
@@ -340,6 +350,7 @@ def analyze_session(source: Path, frame_gap_ms: Optional[float] = None,
         "indexed_frames": total_index,
         "poses_saved": total_poses,
         "odom_rows": total_odom,
+        "pose_segment_changes": total_pose_segment_changes,
         "continuous_duration_sec": total_duration,
         "wall_clock_span_sec": wall_span,
         "inter_recording_gaps": {
@@ -410,6 +421,7 @@ def format_session_report(report: dict, summary_only: bool = False) -> str:
     )
     lines.append(_interval_line("Frame intervals", report["frame_intervals_ms"]))
     lines.append(_interval_line("Pose intervals", report["pose_intervals_ms"]))
+    lines.append(f"Pose segment changes: {report['pose_segment_changes']}")
     if report["end_reasons"]:
         lines.append("End reasons: " + ", ".join(
             f"{key}={value}" for key, value in report["end_reasons"].items()
@@ -428,7 +440,7 @@ def format_session_report(report: dict, summary_only: bool = False) -> str:
             closed = "-" if row["closed"] is None else str(row["closed"])
             target = "-" if row["meets_target"] is None else str(row["meets_target"])
             lines.append(
-                f"{index:3d} {row['saved']:7d} {row['poses']:7d} {row['duration_sec']:10.3f} "
+                f"{index:3d} {row['token'][:8]:>10} {row['saved']:7d} {row['poses']:7d} {row['duration_sec']:10.3f} "
                 f"{_local_time(row['start_timestamp_ns']):>29} "
                 f"{_local_time(row['end_timestamp_ns']):>29} "
                 f"{closed:>8} {target:>7} {row['end_reason'] or '-'}"
