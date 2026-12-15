@@ -23,7 +23,7 @@
 | 配置与类型 | `config.py`、`models.py`、`status.py`；`config_summary.py` 生成离线摘要 |
 | 节点 | `nodes/`；新增类型注册到轻量 `node_registry.py::NODE_TYPES` |
 | ROS | `ros_adapter.py`、`ros_messages.py`、`ros_env.py` |
-| 已安装 ROS 工具 | `ros_tools.py`、`ros_observe.py`、`timing_report.py`、`sync_report.py` |
+| 已安装工具 | `ros_tools.py`、`session_stats.py`、`nuscenes_export.py`；ROS 诊断实现还包括 `ros_observe.py`、`timing_report.py`、`sync_report.py` |
 | 图像依赖 | `camera_calibration.py` 共享畸变校验，`opencv_compat.py` 延迟加载 OpenCV |
 | 连续采集 | `recording.py`、`recording_files.py`、`nodes/recording.py`、`raw_data.py`、`input_recovery.py` |
 | 输出 | `storage.py` 容量及清理，`summary.py` 摘要 |
@@ -92,7 +92,7 @@ PYTHONPATH=src python3 -m data_collect_dag inspect --config demo/cfg.yaml --pipe
 
 ### 工具
 
-- ROS 时间诊断、录包及 Custom nuScenes RAW 导出通过已安装 CLI 运行，其他工具通过源码仓库运行。根／组帮助保持轻量，叶子帮助也不加载可选 ROS、Plotly、Open3D、Ultralytics。
+- ROS 时间诊断、录包、RAW Session 统计及 Custom nuScenes RAW 导出通过已安装 CLI 运行，其他工具通过源码仓库运行。根／组帮助保持轻量，叶子帮助也不加载可选 ROS、Plotly、Open3D、Ultralytics。
 - 数据集导出仅硬链接，不静默复制；dry-run 完成索引／预检而不创建输出。保持两个 YOLO 分辨率预设、标定输出及脚本参数兼容。
 - 点云 HTML 嵌入本地 Plotly；Custom nuScenes 使用原生 Canvas/JS/DecompressionStream，相对引用交付 JPEG，原图为不透明底层，不能描述为 Plotly 页面或包含复制图片的独立包。
 - Custom nuScenes 投影按双方观测位姿对齐；CLI 范围／点径为 HTML 初始设置，可在页内调整，颜色和 BEV 为生成时预设。
