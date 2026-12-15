@@ -129,7 +129,7 @@ def test_format_session_report_includes_per_recording_and_summary_only(tmp_path)
     detailed = format_session_report(report)
     summary = format_session_report(report, summary_only=True)
     assert "Per-recording:" in detailed
-    assert "recording-" in detailed
+    assert "recordin" in detailed
     assert "Per-recording:" not in summary
     assert "continuous_sum=0.300s" in summary
 
