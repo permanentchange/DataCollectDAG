@@ -1,10 +1,12 @@
 """Build static, per-frame previews while retaining references to delivery JPEGs."""
 from collections import defaultdict
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 import base64
 import gzip
 import json
 import os
 from pathlib import Path
+import shutil
 from typing import Any, Dict, Optional, Sequence
 from urllib.parse import quote
 
@@ -125,11 +127,15 @@ def generate_preview(dataset: Path, output: Optional[Path] = None,
                      bounds: Sequence[float] = (-20., 30., -20., 20.),
                      z_range: Sequence[float] = (-2., 3.), resolution: float = .1,
                      pcd_range: Sequence[float] = (-50.,50.,-50.,50.,-3.,5.),
-                     color_by: str = "d", color_range: Sequence[float] = (0.,70.), point_size: float = 1) -> Path:
+                     color_by: str = "d", color_range: Sequence[float] = (0.,70.),
+                     point_size: float = 1, workers: int = 4) -> Path:
+    """Generate an offline viewer, processing independent frames in a bounded thread pool."""
     root = dataset.expanduser().resolve()
     output = (root.with_name(root.name+"_viewer") if output is None else output.expanduser().resolve())
     if output.exists():
         raise ValueError("preview output already exists: " + str(output))
+    if isinstance(workers, bool) or not isinstance(workers, int) or workers < 1:
+        raise ValueError("workers must be a positive integer")
     values = (*bounds, *z_range, resolution)
     if (len(bounds) != 4 or len(z_range) != 2 or not np.isfinite(values).all() or resolution <= 0
             or bounds[0] >= bounds[1] or bounds[2] >= bounds[3] or z_range[0] >= z_range[1]):
@@ -146,7 +152,8 @@ def generate_preview(dataset: Path, output: Optional[Path] = None,
         raise ValueError("finite increasing projection bounds required")
     if (color_by not in ("x","y","z","d") or len(color_range) != 2
             or not np.isfinite(color_range).all() or color_range[0] >= color_range[1]
-            or isinstance(point_size, bool) or not isinstance(point_size, (int, float)) or not np.isfinite(point_size) or not .5 <= point_size <= 8):
+            or isinstance(point_size, bool) or not isinstance(point_size, (int, float))
+            or not np.isfinite(point_size) or not .5 <= point_size <= 8):
         raise ValueError("valid color mode/range and point size in 0.5–8 screen pixels required")
     projection = {"pcd_range": list(pcd_range), "color_by": color_by,
                   "color_range": list(color_range), "point_size": point_size}
@@ -163,7 +170,10 @@ def generate_preview(dataset: Path, output: Optional[Path] = None,
         if sample["recording_token"] not in recordings:
             raise ValueError("sample references unknown recording: " + sample["recording_token"])
         samples[sample["recording_token"]].append(sample)
-    output.mkdir(parents=True)
+
+    # Build tasks in the same deterministic recording/frame order as the serial
+    # implementation. Each task owns one sample token and therefore one assets dir.
+    tasks = []
     preview = {"dataset": root.name, "bounds": list(bounds), "z_range": list(z_range),
                "resolution": resolution, "projection": projection, "recordings": [], "frames": []}
     for recording, record in recordings.items():
@@ -174,18 +184,98 @@ def generate_preview(dataset: Path, output: Optional[Path] = None,
         local_sensors = {key: value for key, value in sensors.items() if key in tokens}
         preview["recordings"].append({"token": recording, "count": len(selected)})
         for sample in selected:
-            frame = _frame_preview(root, output, sample, observations[sample["token"]], local_sensors,
-                                   calibrations, poses, bounds, z_range, resolution, projection)
-            preview["frames"].append(frame)
-            number = len(preview["frames"])
-            if frame["error"] or any(camera["error"] for camera in frame["cameras"]):
-                print("Frame {}: {}".format(sample["token"], frame["error"] or
-                      "; ".join(camera["channel"]+": "+camera["error"] for camera in frame["cameras"] if camera["error"])))
-            if number == 1 or number % 10 == 0:
-                print("Prepared {}/{} frames".format(number, len(tables["sample"])), flush=True)
+            tasks.append((sample, observations[sample["token"]], local_sensors))
+
+    output.mkdir(parents=True)
+
+    def process_frame(sample, rows, local_sensors):
+        try:
+            return _frame_preview(root, output, sample, rows, local_sensors,
+                                  calibrations, poses, bounds, z_range,
+                                  resolution, projection)
+        except Exception as exc:
+            # A corrupt/unreadable frame should be visible in the report without
+            # discarding completed work for every other frame.
+            assets = output/"assets"/_safe_asset_token(sample["token"])
+            shutil.rmtree(assets, ignore_errors=True)
+            message = "{}: {}".format(type(exc).__name__, exc)
+            return {
+                "token": sample["token"],
+                "recording_token": sample["recording_token"],
+                "frame_index": sample["frame_index"],
+                "timestamp_ns": sample.get("timestamp_ns"),
+                "bev": None,
+                "input_points": 0,
+                "bev_points": 0,
+                "error": "frame processing failed: " + message,
+                "cameras": [
+                    {"channel": sensor["channel"], "sensor_token": sensor["token"],
+                     "timestamp_ns": None, "image": None, "overlay": None,
+                     "error": "frame processing failed", "points_in_image": None,
+                     "offset_ms": None}
+                    for sensor in local_sensors.values()
+                    if sensor["modality"] == "camera"
+                ],
+                "projection_data": None,
+            }
+
+    total = len(tasks)
+    frames = [None] * total
+    worker_count = min(workers, total)
+    completed = 0
+    frame_errors = 0
+    next_task = 0
+    with ThreadPoolExecutor(max_workers=worker_count, thread_name_prefix="nuscenes-viewer") as executor:
+        pending = {}
+
+        # Keep at most worker_count frames in flight. Point-cloud arrays and
+        # compressed projection payloads can be large, so do not enqueue the
+        # entire dataset in the executor at once.
+        while next_task < total and len(pending) < worker_count:
+            sample, rows, local_sensors = tasks[next_task]
+            future = executor.submit(process_frame, sample, rows, local_sensors)
+            pending[future] = next_task
+            next_task += 1
+
+        while pending:
+            done, _ = wait(pending, return_when=FIRST_COMPLETED)
+            for future in done:
+                index = pending.pop(future)
+                sample = tasks[index][0]
+                try:
+                    frame = future.result()
+                except Exception as exc:
+                    # Covers executor/future failures outside process_frame.
+                    frame = process_frame(sample, tasks[index][1], tasks[index][2])
+                    if frame.get("error") is None:
+                        frame["error"] = "worker failed: {}: {}".format(type(exc).__name__, exc)
+                frames[index] = frame
+                completed += 1
+                errors = []
+                if frame.get("error"):
+                    errors.append(frame["error"])
+                errors.extend(camera["channel"] + ": " + camera["error"]
+                              for camera in frame.get("cameras", []) if camera.get("error"))
+                if errors:
+                    frame_errors += 1
+                    print("Frame {}: {}".format(sample["token"], "; ".join(errors)), flush=True)
+                if completed == 1 or completed % 10 == 0 or completed == total:
+                    print("Prepared {}/{} frames ({} errors, {} workers)".format(
+                        completed, total, frame_errors, worker_count), flush=True)
+
+                if next_task < total:
+                    next_sample, next_rows, next_sensors = tasks[next_task]
+                    next_future = executor.submit(process_frame, next_sample, next_rows, next_sensors)
+                    pending[next_future] = next_task
+                    next_task += 1
+
+    preview["frames"] = frames
     content = json.dumps(preview, ensure_ascii=False, allow_nan=False).replace("<", "\\u003c")
     template = Path(__file__).with_name("viewer.html").read_text(encoding="utf-8")
     index = output/"index.html"
-    index.write_text(template.replace("__PREVIEW_DATA__", content).replace("__PROJECTION_JS__", Path(__file__).with_name("projection_layer.js").read_text(encoding="utf-8")), encoding="utf-8")
-    print("Prepared {} frames; original images are referenced, not copied".format(len(preview["frames"])))
+    index.write_text(template.replace("__PREVIEW_DATA__", content).replace(
+        "__PROJECTION_JS__",
+        Path(__file__).with_name("projection_layer.js").read_text(encoding="utf-8")
+    ), encoding="utf-8")
+    print("Prepared {} frames; original images are referenced, not copied".format(len(frames)))
     return index
