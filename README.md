@@ -215,10 +215,12 @@ data_collect_dag status
 
 正常停止后检查 `session_summary.json` 和 `raw_recordings/recordings.jsonl`：`samples_saved` 包含短片段内成功提交的组；正式交付还需检查每段 `closed`、`meets_target`、`error`、`duration_sec` 和实际索引。参数、门控行为及性能指标见 [运行参考](docs/architecture.md#连续原始采集)。
 
-在源码 checkout 中可用片段随附的标定与元数据生成交付。导出要求已发现的片段全部关闭，仅选取 `meets_target: true` 且无错误的片段；短片段保留用于诊断，无合格片段时拒绝导出。离线补偿还可能排除候选组，须再次核对交付连续性。在同一文件系统中选择新的交付目录，导出器会硬链接 JPEG，并生成补偿融合点云。
+RAW 会话停止后，可直接使用已安装 CLI 导出 Custom nuScenes 交付。导出要求已发现的片段全部关闭，仅选取 `meets_target: true` 且无错误的片段；短片段保留用于诊断，无合格片段时拒绝导出。离线补偿还可能排除候选组，须再次核对交付连续性。在同一文件系统中选择新的交付目录，导出器会硬链接 JPEG，并生成补偿融合点云。
 
 ```bash
-python3 tools/nuscenes/export.py RAW_SESSION -o DELIVERY_DIR
+data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR
+# 先检查而不创建交付目录：
+data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR --dry-run
 python3 tools/nuscenes/viewer.py DELIVERY_DIR -o DELIVERY_DIR_viewer --open
 ```
 
@@ -248,7 +250,7 @@ data_collect_dag tools ros sync --config ~/data_collect_config/cfg.yaml --pipeli
 data_collect_dag tools ros record --config ~/data_collect_config/cfg.yaml --pipeline raw --output sa9_test
 ```
 
-点云查看、投影、数据集处理、标定转换、Jetson 监测及 Custom nuScenes 通过源码仓库的现有入口运行。参数见 [仓库工具指南](tools/README.md)。
+点云查看、投影、数据集处理、标定转换、Jetson 监测及 Custom nuScenes 离线查看器通过源码仓库的现有入口运行。RAW 导出已集成到安装后的 `data_collect_dag tools export`。参数见 [仓库工具指南](tools/README.md)。
 
 ```bash
 source "$HOME/venvs/dcd/bin/activate"
