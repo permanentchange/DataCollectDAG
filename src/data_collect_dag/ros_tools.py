@@ -1,4 +1,4 @@
-"""Installed entry points for ROS timing, synchronization and recording."""
+"""Installed data utilities and ROS timing, synchronization and recording commands."""
 
 from __future__ import annotations
 
@@ -61,7 +61,7 @@ def stats_session(args: argparse.Namespace) -> int:
 
 
 def add_ros_tools(parser: argparse.ArgumentParser) -> None:
-    tools = parser.add_parser("tools", help="installed diagnostic tools")
+    tools = parser.add_parser("tools", help="installed data and diagnostic tools")
     groups = tools.add_subparsers(dest="tool_group")
     tools.set_defaults(handler=lambda _: tools.print_help() or 0)
 
