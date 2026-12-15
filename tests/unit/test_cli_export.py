@@ -47,7 +47,7 @@ def test_export_help_does_not_import_optional_ros_or_visualization_dependencies(
             if fullname.split(".")[0] in {"rclpy", "rosbag2_py", "cv2", "plotly", "open3d", "torch", "ultralytics"}:
                 raise AssertionError(fullname)
 
-    sys.meta_path.insert(0, Block())
+    monkeypatch.setattr(sys, "meta_path", [Block(), *sys.meta_path])
     monkeypatch.setattr(sys, "argv", ["data_collect_dag", "tools", "export", "--help"])
     with pytest.raises(SystemExit) as exc:
         main()
