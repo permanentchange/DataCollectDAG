@@ -2,7 +2,7 @@
 
 本文对应当前 `src/data_collect_dag/` 实现。安装和 CLI 示例见 [README](../README.md)；ROS 控制消息格式见 [外部接口](ros_external_system_architecture.md)。
 
-仓库通用工具由 `python3 tools/toolkit.py` 调用，实现位于 `tools/lib/`；Custom nuScenes 导出和查看器使用 `tools/nuscenes/` 下的独立脚本入口。它们离线读写文件，不通过采集程序的控制队列执行。命令参数和输出约定见 [工具指南](../tools/README.md)。
+仓库通用工具由 `python3 tools/toolkit.py` 调用，实现位于 `tools/lib/`；Custom nuScenes 导出通过已安装的 `data_collect_dag tools export` CLI 运行，离线查看器仍使用 `tools/nuscenes/viewer.py`。它们离线读写文件，不通过采集程序的控制队列执行。命令参数和输出约定见 [工具指南](../tools/README.md)。
 
 ## 1. 运行路径
 
