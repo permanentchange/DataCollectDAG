@@ -31,6 +31,31 @@ python3 tools/toolkit.py dataset split --help
 
 成功返回 0，参数错误通常返回 2，通用入口捕获的操作错误返回 1。下文大写路径和 `TIMESTAMP` 为占位符，后者为不含扩展名的帧文件名。
 
+## RAW Session 统计
+
+使用已安装的 CLI 从任意目录汇总某个 Session 下的所有 Recording；不需要源码 checkout、ROS 节点或采集配置：
+
+```bash
+data_collect_dag tools stats ~/DATA_COLLECT/SESSION_ID
+data_collect_dag tools stats ~/DATA_COLLECT/SESSION_ID --frame-gap-ms 150 --pose-gap-ms 100
+data_collect_dag tools stats ~/DATA_COLLECT/SESSION_ID --json session_stats.json
+data_collect_dag tools stats ~/DATA_COLLECT/SESSION_ID --summary-only
+```
+
+位置参数可以是 Session 目录，也可以是其 `raw_recordings/` 目录。
+
+| 参数 | 说明 |
+| --- | --- |
+| `source` | Session 目录或其 `raw_recordings` 目录 |
+| `--frame-gap-ms MS` | 统计主帧相邻源时间间隔严格大于阈值的次数；不指定时只输出间隔分布 |
+| `--pose-gap-ms MS` | 统计定位相邻源时间间隔严格大于阈值的次数；不指定时只输出间隔分布 |
+| `--json PATH` | 写入完整 JSON 报告，包含逐段统计和警告 |
+| `--summary-only` | 省略逐 Recording 明细表 |
+
+报告包括 Recording 数量、关闭／未完成／达标数量、结束原因分布、保存组与索引条数、定位 CSV 条数、累计连续录制时长、首末时间跨度、片段间空档、每段持续时间，以及主帧和定位时间间隔的 min/mean/p50/p95/p99/max、重复和回退计数。各段分别计算间隔，不把片段边界当作帧间隔。保存计数与索引条数、定位计数与 CSV 行数不一致时会给出警告。
+
+`continuous_sum` 是各 Recording 首末主帧时间差之和；`wall_span` 是整个 Session 最早起点到最晚终点的跨度，两者不同。间隔阈值由命令参数指定，只用于统计，不会读取或修改采集配置，也不代表自动判定数据质量。统计过程只读 manifest、recording 元数据、index.jsonl 和 odom.csv。
+
 ## Custom nuScenes 导出
 
 导出命令属于安装后的 CLI，可从任意工作目录运行，不需要源码 checkout，也不需要启动 ROS 节点。
