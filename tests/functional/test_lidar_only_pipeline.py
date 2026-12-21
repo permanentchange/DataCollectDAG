@@ -94,3 +94,8 @@ def test_lidar_only_saves_without_camera_pose_or_speed(tmp_path, monkeypatch, ro
                 assert archive["data"].dtype == np.uint8
     assert not list(recording.rglob("*.jpg"))
     assert not (recording / "odom.csv").exists()
+    from data_collect_dag.nuscenes_export import export_dataset
+
+    report = export_dataset(session.session_root, tmp_path / 'delivery')
+    assert report['saved'] == 7 and not report['skipped']
+    assert report['pointcloud_processing'] == 'static_fusion'

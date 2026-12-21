@@ -158,7 +158,8 @@ def generate_preview(dataset: Path, output: Optional[Path] = None,
         raise ValueError("valid color mode/range and point size in 0.5–8 screen pixels required")
     projection = {"pcd_range": list(pcd_range), "color_by": color_by,
                   "color_range": list(color_range), "point_size": point_size}
-    load_cv2()  # Fail before creating output when the projection dependency is absent.
+    if any(sensor["modality"] == "camera" for sensor in tables["sensor"]):
+        load_cv2()  # Camera projection only; BEV uses NumPy and Pillow.
     sensors = {row["token"]: row for row in tables["sensor"]}
     calibrations = {row["token"]: row for row in tables["calibrated_sensor"]}
     poses = {row["token"]: row for row in tables["ego_pose"]}

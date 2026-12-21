@@ -43,7 +43,7 @@ def export_nuscenes(args: argparse.Namespace) -> int:
     from data_collect_dag.nuscenes_export import format_export_summary, run_export
 
     report = run_export(args.source, args.output, args.dry_run,
-                        args.camera_map, args.lidar_name, args.meets_target_only)
+                        args.camera_map, args.lidar_name, args.meets_target_only, args.lidar_calibration_map)
     print(format_export_summary(report))
     return 0
 
@@ -69,9 +69,11 @@ def add_ros_tools(parser: argparse.ArgumentParser) -> None:
     export_parser.add_argument("source", type=Path, help="session directory, raw_recordings directory, or one recording directory")
     export_parser.add_argument("-o", "--output", type=Path, required=True, help="new delivery directory")
     export_parser.add_argument("--dry-run", action="store_true",
-                               help="check candidates and motion compensation without creating output")
+                               help="check candidates and pointcloud processing without creating output")
     export_parser.add_argument("--camera-map", action="append", default=[], metavar="OLD=NEW",
                                help="rename a captured camera directory and channel; repeat as needed")
+    export_parser.add_argument("--lidar-calibration-map", action="append", default=[], metavar="KEY=CALIBRATION_TOPIC",
+                               help="map a captured lidar key to a calibration topic; repeat as needed")
     export_parser.add_argument("--lidar-name", default="LIDAR",
                                help="fused lidar directory and channel (default: LIDAR)")
     export_parser.add_argument("--meets-target-only", action="store_true",

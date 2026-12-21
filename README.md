@@ -1,6 +1,6 @@
 # DataCollectDAG
 
-当前版本：`0.8.1`。
+当前版本：`0.8.2`。
 
 支持 ROS1 Noetic/Python 3.8 和 ROS2 Humble/Python 3.10 的传感器采集程序：用 YAML 定义 DAG，完成消息同步、筛选、处理和文件保存。每个实例同时运行一个 pipeline，支持前后台启动和 ROS 控制。
 
@@ -49,7 +49,7 @@ python3 -m pip install --no-build-isolation \
 ```bash
 python3 -m pip install --no-build-isolation \
   --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
-  /path/to/data_collect_dag-0.8.1-py3-none-any.whl
+  /path/to/data_collect_dag-0.8.2-py3-none-any.whl
 ```
 
 whl 包含采集程序、ROS 工具命令、demo YAML 和车辆标定模板。ROS、模型权重、采集数据和源码工具由各自环境提供。安装 whl 本身不编译项目源码，但其依赖仍需满足；这不是包含全部依赖的离线安装包。
@@ -80,7 +80,7 @@ PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple bash setup.bash base
 | `yolo-arm` | Jetson YOLO，使用指定的本地 PyTorch wheels，固定 `psutil==6.1.1` |
 | `yolo-dev` | YOLO 和 pytest |
 
-本地使用 `python3 -m pip install --no-build-isolation -e '.[yolo]'`；GitHub 使用 `'data-collect-dag[yolo] @ git+https://github.com/permanentchange/DataCollectDAG.git@feat/ros1-ros2-py38-py310'`；whl 使用 `'/path/to/data_collect_dag-0.8.1-py3-none-any.whl[yolo]'`。其他 extra 同理。YOLO extra 使用 pip OpenCV；模型权重与模型导出所需依赖另行准备。
+本地使用 `python3 -m pip install --no-build-isolation -e '.[yolo]'`；GitHub 使用 `'data-collect-dag[yolo] @ git+https://github.com/permanentchange/DataCollectDAG.git@feat/ros1-ros2-py38-py310'`；whl 使用 `'/path/to/data_collect_dag-0.8.2-py3-none-any.whl[yolo]'`。其他 extra 同理。YOLO extra 使用 pip OpenCV；模型权重与模型导出所需依赖另行准备。
 
 Jetson 可在已激活的 `dcd` 环境中从 checkout 执行。
 
@@ -266,7 +266,7 @@ data_collect_dag tools stats ~/DATA_COLLECT/SESSION_ID --frame-gap-ms 150 --pose
 
 默认逐段输出；`--summary-only` 只显示汇总。统计只读 RAW 索引和定位 CSV，不修改采集数据。
 
-RAW 会话停止后，可直接使用已安装 CLI 导出 Custom nuScenes 交付。输入可以是整个 Session，也可以是其中一个 Recording 目录。默认导出所有已关闭且无错误的 Recording，包括短片段；可用 `--meets-target-only` 仅导出达到 `continuity.target_sec` 的片段。离线补偿还可能排除候选组，须再次核对交付连续性。交付目录必须位于 `raw_recordings/` 之外，并与原始数据处于同一文件系统；导出器会硬链接 JPEG，并生成补偿融合点云。
+RAW 会话停止后，可直接使用已安装 CLI 导出 Custom nuScenes 交付。输入可以是整个 Session，也可以是其中一个 Recording 目录。默认导出所有已关闭且无错误的 Recording，包括短片段；可用 `--meets-target-only` 仅导出达到 `continuity.target_sec` 的片段。离线补偿还可能排除候选组，须再次核对交付连续性。交付目录必须位于 `raw_recordings/` 之外。含相机时硬链接 JPEG，要求与原图位于同一文件系统，并生成运动补偿融合点云。`lidar_only` 没有定位源时按外参静态融合到 `base_link`，无需图像、轨迹或逐点时间，不执行运动补偿，也没有同文件系统限制。
 
 ```bash
 # 导出整个 Session 的全部可用 Recording
@@ -277,6 +277,9 @@ data_collect_dag tools export RAW_SESSION/raw_recordings/RECORDING_ID -o RECORDI
 
 # 先检查而不创建交付目录
 data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR --dry-run
+
+# 雷达 topic 改名时，显式复用同一台雷达的标定（须确认物理雷达相同）
+data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR --lidar-calibration-map top_lidar=/rslidar_points
 
 # 可选：只导出达到 target_sec 的 Recording
 data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR --meets-target-only

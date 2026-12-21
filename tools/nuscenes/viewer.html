@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Custom nuScenes 数据预览</title>
 <style>
+[hidden]{display:none!important}
 :root{color-scheme:dark;--bg:#0d141d;--panel:#151f2b;--line:#2a3847;--muted:#99acbe;--text:#e8eff5;--accent:#8de0c1;--overlay-opacity:.5}
 *{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:14px/1.5 system-ui,sans-serif}
 header,main,footer{max-width:1680px;margin:auto;padding:22px 28px}header{padding-bottom:12px}
@@ -157,6 +158,12 @@ function card(title, image, overlay, metadata, error) {
 function render() {
     if (dialog.open) dialog.close();
     const frame = data.frames[selection[position]];
+    const hasCameras = frame.cameras.length > 0;
+    document.querySelectorAll('.projection-settings, #thumbnails, #calibration-info, .legend > :not(#bev-settings)').forEach(el => { el.hidden = !hasCameras; });
+    for (const id of ["show-overlay", "opacity", "point-size"]) byId(id).parentElement.hidden = !hasCameras;
+    byId("views").style.gridTemplateColumns = hasCameras ? "" : "1fr";
+    document.querySelector("header .subtle").textContent = hasCameras ? "同步多视角 · 融合点云 BEV · 相机投影" : "纯雷达 · 融合点云 BEV";
+    document.querySelector("footer").textContent = hasCameras ? "滚轮缩放 · 拖动平移 · 双击复位 · ← / → 翻帧。BEV 灰度表示高度，图像投影按预设范围着色。预览引用原图，移动时保持相对目录。" : "滚轮缩放 · 拖动平移 · 双击复位 · ← / → 翻帧。BEV 灰度表示高度。";
     byId("position").textContent = `${position+1} / ${selection.length}`;
     byId("frame-slider").value = String(position);
     byId("previous").disabled = position === 0;

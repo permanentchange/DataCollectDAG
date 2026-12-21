@@ -288,7 +288,7 @@ JPEG 质量为 95。ASCII PCD 字段为 `x y z intensity has_intensity`：有效
 
 `lidar_only` 复用连续采集机制，以顶置雷达为主帧，四路角雷达分别在主帧 ±20 ms 内匹配；每路匹配最多等待 1000 ms，缺少任一路便不保存该组。只对五路雷达进行预检查和连续性预热（500 ms），无速度门控、FPS 限频、相机或定位依赖，不执行坐标变换、融合或运动补偿。连续性间隔、目标时长、反压与输入恢复沿用 raw 的配置和语义。
 
-会话 setup 创建 RAW 元数据；成功提交完整组时，将五路 PointCloud2 原始数据及字段描述分别写入 `raw_recordings/<recording>/frames/<frame>/lidars/<sensor_name>.npz`，并写组索引；不写 JPEG 或轨迹 CSV。正常停止关闭片段并写会话摘要，失败残留遵循本节连续采集契约。目标 10 秒用于片段达标判断，不是定时切段或自动停止。此纯雷达输出用于保留原始点云；当前 Custom nuScenes 导出要求相机和定位，不能直接导出此 pipeline 的结果。
+会话 setup 创建 RAW 元数据；成功提交完整组时，将五路 PointCloud2 原始数据及字段描述分别写入 `raw_recordings/<recording>/frames/<frame>/lidars/<sensor_name>.npz`，并写组索引；不写 JPEG 或轨迹 CSV。正常停止关闭片段并写会话摘要，失败残留遵循本节连续采集契约。目标 10 秒用于片段达标判断，不是定时切段或自动停止。此纯雷达输出保留原始点云，可通过 [Custom nuScenes 导出](../tools/README.md#custom-nuscenes-导出) 按外参静态融合为 `base_link` 点云，不执行运动补偿。导出不修改采集文件；topic 改名可显式映射到快照中的对应标定。
 
 #### 队列、写入和观测
 

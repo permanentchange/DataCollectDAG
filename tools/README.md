@@ -90,7 +90,7 @@ data_collect_dag tools export \
 
 采集在 `ros.topics.<key>` 下用 `topic` 指定 ROS 来源、`sensor_name` 指定存储名称；未填名称时使用 key。名称不推断安装方向，须与车辆接线及标定核对。当前格式的完整组位于 `<recording>/frames/<frame_token>/`，包含 `frame.json`、全部 `images/<sensor_name>.jpg` 和 `lidars/<sensor_name>.npz`，组索引为 `index.jsonl`，连续定位为 `odom.csv`。详细结构见 [运行参考](../docs/architecture.md#连续原始采集)。
 
-支持五相机或七相机、五雷达。相机默认保留录制名称，融合点云使用 `samples/LIDAR/`。重命名同时作用于目录和 `sensor.json` 的 `channel`：
+支持零相机、五相机或七相机，均为五雷达。相机默认保留录制名称，融合点云使用 `samples/LIDAR/`。重命名同时作用于目录和 `sensor.json` 的 `channel`：
 
 ```bash
 data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR \
@@ -99,15 +99,29 @@ data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR \
 
 未指定的相机保留原名；最终相机和融合雷达名称须唯一，且为非空单层目录名。录制快照保存媒体名称、topic、各组实际同步关系及标定，后续配置编辑不修改已录制组。导出按组读取已选媒体，不跨组重新匹配。
 
-五路点云通过位置插值、四元数 SLERP 补偿至参考源时刻的 `base_link`。逐点时间来自 `timestamp` 字段，识别秒／纳秒量级；缺失媒体、点时间、位姿覆盖或跨位姿段会排除候选，报告保留其索引。非有限 XYZ 和无效点时间只从派生融合点云移除，原始 NPZ 不变；任一路无有效点也排除候选。在线媒体齐全不保证位姿足以导出。
+含相机或声明了 `pose_source` 时，五路点云通过位置插值、四元数 SLERP 补偿至参考源时刻的 `base_link`。逐点时间来自 `timestamp` 字段，识别秒／纳秒量级；缺失媒体、点时间、位姿覆盖或跨位姿段会排除候选，报告保留其索引。非有限 XYZ 和无效点时间只从派生融合点云移除，原始 NPZ 不变；任一路无有效点也排除候选。在线媒体齐全不保证位姿足以导出。
 
-交付包括七张 JSON 数组表：`recording`、`scene`、`sensor`、`calibrated_sensor`、`sample`、`sample_data`、`ego_pose`，以及 `samples/<channel>/` 媒体。每个 recording 对应一个 scene。相机保留自己的观测时间；融合点云为二进制 PCD，坐标为参考时刻 `base_link`。位姿对应各观测时刻，四元数为 wxyz；相机外参转换为 sensor-to-base，内参按保存分辨率缩放，宽高比变化拒绝导出；`equidistant` 对应 `opencv_fisheye`。原始雷达和连续 CSV 留在采集目录。
+零相机且未配置定位源时，导出器自动按五路雷达的 sensor-to-base 外参静态融合到 `base_link`，每组生成一个二进制 XYZ PCD；不要求 `odom.csv` 或逐点时间，不执行运动补偿。非有限 XYZ 从派生点云移除，任一路无有效点、文件缺失或损坏会排除该组。已经声明定位源的数据仍要求有效轨迹，不能因轨迹缺失自动回退到静态融合。
 
-Session 模式会检查发现的所有 Recording；单段模式只检查指定 Recording。所选 Recording 必须标记 `closed: true`，未正常关闭时拒绝导出。默认导出全部已关闭且无错误的片段，短片段也会尝试导出；指定 `--meets-target-only` 时才筛选 `meets_target: true`。有错误的片段不会导出，并在报告的 `excluded_recordings` 中说明原因。输出目录、同名 `.partial` 目录及 `.report.json` 旁路报告均须不存在。图像只硬链接，要求同一文件系统，无复制回退。转换先写 `.partial`，完成后重命名为交付目录，再写旁路报告；失败可能留下临时目录，报告写入失败也可能留下已完成交付。相同录制重复导出的 token 稳定，重命名不改变 token。
+标定默认按录制 topic 查找。topic 改名但物理雷达和外参不变时，可重复指定 `--lidar-calibration-map KEY=CALIBRATION_TOPIC`，其中 KEY 为录制的逻辑雷达名，而非存储目录名。例如主雷达从 `/rslidar_points` 改名为 `/tanway/scope`：
+
+```bash
+data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR \
+  --lidar-calibration-map top_lidar=/rslidar_points
+```
+
+映射使用录制快照 `calibration.json` 中的外参，不修改快照或原始媒体；不自动猜测不同 topic 对应的物理雷达。重复或未知逻辑名、缺失目标标定、非有限或非 4×4 齐次矩阵均在创建输出前报错，并提示缺失项。`--camera-map` 仍只重命名相机输出，不改变标定匹配。
+
+交付包括七张 JSON 数组表：`recording`、`scene`、`sensor`、`calibrated_sensor`、`sample`、`sample_data`、`ego_pose`，以及 `samples/<channel>/` 媒体。每个 recording 对应一个 scene。相机保留自己的观测时间；融合点云为二进制 PCD，坐标为参考时刻 `base_link`。位姿对应各观测时刻，四元数为 wxyz；相机外参转换为 sensor-to-base，内参按保存分辨率缩放，宽高比变化拒绝导出；`equidistant` 对应 `opencv_fisheye`。原始雷达和连续 CSV 留在采集目录。静态纯雷达交付保留这七张表，但 `calibrated_sensor.json` 和 `ego_pose.json` 为空数组；只有融合雷达的传感器与媒体记录，`sample_data` 省略 `ego_pose_token`，不生成相机目录或虚构位姿。
+
+Session 模式会检查发现的所有 Recording；单段模式只检查指定 Recording。所选 Recording 必须标记 `closed: true`，未正常关闭时拒绝导出。默认导出全部已关闭且无错误的片段，短片段也会尝试导出；指定 `--meets-target-only` 时才筛选 `meets_target: true`。有错误的片段不会导出，并在报告的 `excluded_recordings` 中说明原因。输出目录、同名 `.partial` 目录及 `.report.json` 旁路报告均须不存在。图像只硬链接，要求同一文件系统，无复制回退；无相机时只生成派生点云和 JSON，无此文件系统限制。转换先写 `.partial`，完成后重命名为交付目录，再写旁路报告；失败可能留下临时目录，报告写入失败也可能留下已完成交付。相同录制重复导出的 token 稳定，重命名不改变 token。
 
 | 导出报告字段 | 含义 |
 | --- | --- |
-| `camera_profile` | 五相机过渡或七相机配置 |
+| `camera_profile` | `lidar_only`、`five_camera_transition` 或 `seven` |
+| `pointcloud_processing` | `static_fusion` 或 `motion_compensated` |
+| `pointcloud_frame` | 融合点云坐标系 `base_link` |
+| `lidar_calibration_map` | 各录制逻辑雷达名实际使用的快照标定 topic |
 | `source_mode` | `session` 表示整段 Session，`recording` 表示单个 Recording |
 | `selected_recordings` | 本次选中的 Recording token |
 | `meets_target_only` | 是否启用了目标时长筛选 |
@@ -116,7 +130,7 @@ Session 模式会检查发现的所有 Recording；单段模式只检查指定 R
 | `saved` | 实际成功导出的组数 |
 | `skipped` | 候选组排除记录；终端仅显示数量，成功正式导出的旁路报告保留明细 |
 
-dry-run 执行相同的片段筛选和补偿检查，不创建交付目录及旁路报告；无达标片段时同样报错。采集片段达标不表示离线导出后仍满足同样的连续时长，转换不跨片段拼接，也不自动按缺失候选重新切分或再次验收目标时长。交付前检查排除报告、sample 时间戳及实际媒体。
+dry-run 执行相同的片段筛选和点云处理检查，不创建交付目录及旁路报告；无达标片段时同样报错。采集片段达标不表示离线导出后仍满足同样的连续时长，转换不跨片段拼接，也不自动按缺失候选重新切分或再次验收目标时长。交付前检查排除报告、sample 时间戳及实际媒体。
 
 ## Custom nuScenes 离线查看器
 
@@ -142,7 +156,7 @@ python3 tools/nuscenes/viewer.py DELIVERY_DIR -o DELIVERY_DIR_viewer --workers 4
 
 逐帧生成 `assets/<sample-token>/bev.png` 和 gzip/base64 点数组脚本 `projection.js`，默认使用 4 个线程并行处理独立帧，最多仅提交 Worker 数量的在途任务以限制点云内存占用；完成结果按 Recording／帧索引顺序写入 `index.html`。单帧意外异常会显示在该帧错误信息中，不阻止其它帧完成；顶层表、配置或输出 I/O 错误仍会终止生成。拒绝已有输出，失败可能留下资产而没有入口。JPEG 仍通过相对路径引用交付目录，移动时必须保持两目录相对位置。
 
-页面左侧 BEV、右侧所选相机，下方原图缩略图；支持 recording／帧切换、缩放和平移。原图始终为不透明底图，投影是独立透明 Canvas 层，初始不透明度 50%。XYZ 范围为融合 `base_link` 坐标的闭区间，点径保持 CSS 像素、不随缩放改变。无效范围保留上次有效设置；有效范围没有点时显示原图及零计数。
+纯雷达交付只显示 BEV、序列和帧切换，不要求 OpenCV，隐藏相机区域与投影控件。含相机时，页面左侧 BEV、右侧所选相机，下方原图缩略图；支持 recording／帧切换、缩放和平移。原图始终为不透明底图，投影是独立透明 Canvas 层，初始不透明度 50%。XYZ 范围为融合 `base_link` 坐标的闭区间，点径保持 CSS 像素、不随缩放改变。无效范围保留上次有效设置；有效范围没有点时显示原图及零计数。
 
 “全部可投影”统计范围过滤前的有效画内点，“当前范围”统计 XYZ 过滤后点数；两者均不等于缩放视口内可见点数。取消“显示点云投影”查看同一缩放下原图，“重置参数”恢复 CLI 初始范围、点径及 50% 不透明度。参数跨帧保留，刷新后重置，不写回文件。颜色和 BEV 是生成时预设，修改需生成到新目录。
 

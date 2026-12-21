@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 import uuid
 from typing import Any, Dict, Optional
+from zipfile import BadZipFile
 
 import numpy as np
 
@@ -73,6 +74,15 @@ def _compensate(message, extrinsic, trajectory, reference_ns):
     world = np.einsum("nij,nj->ni", quaternion_to_rotation_matrix_many(quaternions[:-1]), base) + positions[:-1]
     compensated = (world-positions[-1]) @ quaternion_to_rotation_matrix(quaternions[-1])
     return compensated, segment
+
+
+def _static_cloud(message, extrinsic):
+    """Transform finite XYZ into base_link without requiring time or poses."""
+    points, _, _, _ = _parse_pointcloud_message(message)
+    points = points[np.isfinite(points).all(axis=1)]
+    if not len(points):
+        raise ValueError("lidar has no valid XYZ points")
+    return points @ extrinsic[:3, :3].T + extrinsic[:3, 3]
 
 
 def _binary_pcd(path: Path, points: np.ndarray) -> None:
@@ -140,7 +150,8 @@ def _calibration(recording, key, sensor, params, dimensions):
 
 def export_dataset(source: Path, output: Path, dry_run: bool = False,
                    camera_map: Optional[Dict[str, str]] = None, lidar_name: str = "LIDAR",
-                   meets_target_only: bool = False) -> Dict[str, Any]:
+                   meets_target_only: bool = False,
+                   lidar_calibration_map: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
     source = source.expanduser().resolve()
     if not source.is_dir():
         raise ValueError("source directory does not exist: " + str(source))
@@ -165,8 +176,8 @@ def export_dataset(source: Path, output: Path, dry_run: bool = False,
         raise ValueError("unsupported raw recording format")
     capture = manifest["recording"]
     cameras, lidars = capture["cameras"], capture["lidars"]
-    if len(cameras) not in (5, 7) or len(lidars) != 5:
-        raise ValueError("expected five/seven cameras and five lidars")
+    if len(cameras) not in (0, 5, 7) or len(lidars) != 5:
+        raise ValueError("expected zero/five/seven cameras and five lidars")
     captured = manifest["sensors"]
     names = {key: validate_storage_name(captured[key]["sensor_name"]) for key in cameras + lidars}
     topics = {key: captured[key]["topic"] for key in cameras + lidars}
@@ -207,6 +218,23 @@ def export_dataset(source: Path, output: Path, dry_run: bool = False,
     if not calibration_path.is_file():
         raise ValueError("RAW session calibration not found: " + str(calibration_path))
     calibration = _json(calibration_path)
+    mapping = {} if lidar_calibration_map is None else dict(lidar_calibration_map)
+    unknown = set(mapping) - set(lidars)
+    if unknown:
+        raise ValueError("unknown captured lidar key: " + ", ".join(sorted(unknown)))
+    resolved = {key: mapping.get(key, topics[key]) for key in lidars}
+    extrinsics = {}
+    for key, topic in resolved.items():
+        if topic not in calibration.get("pointclouds", {}):
+            raise ValueError(
+                "lidar calibration missing for {} ({}); use --lidar-calibration-map "
+                "KEY=CALIBRATION_TOPIC; available: {}".format(
+                    key, topic, ", ".join(sorted(calibration.get("pointclouds", {})))))
+        matrix = np.asarray(calibration["pointclouds"][topic], dtype=np.float64)
+        if matrix.shape != (4, 4) or not np.isfinite(matrix).all() or not np.allclose(matrix[3], [0, 0, 0, 1]):
+            raise ValueError("invalid lidar extrinsic: " + topic)
+        extrinsics[key] = matrix
+    static_fusion = not cameras and not capture.get("pose_source")
     output = output.expanduser().resolve()
     if output == root or root in output.parents:
         raise ValueError("delivery output must be outside raw_recordings")
@@ -214,13 +242,16 @@ def export_dataset(source: Path, output: Path, dry_run: bool = False,
     report_path = output.with_name(output.name + ".report.json")
     if output.exists() or partial.exists() or report_path.exists():
         raise ValueError("output, partial directory or report already exists")
-    if root.stat().st_dev != nearest_existing_path(output.parent).stat().st_dev:
+    if cameras and root.stat().st_dev != nearest_existing_path(output.parent).stat().st_dev:
         raise ValueError("delivery must be on the same filesystem as raw images (hard links only)")
     if not dry_run:
         partial.mkdir(parents=True)
     tables = _Tables(None if dry_run else partial)
     report = {
-        "camera_profile": "seven" if len(cameras) == 7 else "five_camera_transition",
+        "camera_profile": ("seven" if len(cameras) == 7 else "five_camera_transition") if cameras else "lidar_only",
+        "pointcloud_processing": "static_fusion" if static_fusion else "motion_compensated",
+        "pointcloud_frame": "base_link",
+        "lidar_calibration_map": resolved,
         "source_mode": source_mode,
         "meets_target_only": meets_target_only,
         "selected_recordings": [str(_json(path / "recording_meta.json").get("token") or path.name)
@@ -230,7 +261,7 @@ def export_dataset(source: Path, output: Path, dry_run: bool = False,
     try:
         for directory in eligible:
             _export_recording(directory, manifest, output_names, topics, calibration, tables,
-                              None if dry_run else partial, report)
+                              None if dry_run else partial, report, extrinsics, static_fusion)
     finally:
         tables.close()
     if not dry_run:
@@ -240,7 +271,9 @@ def export_dataset(source: Path, output: Path, dry_run: bool = False,
             json.dump(report, handle, ensure_ascii=False, indent=2)
     return report
 
-def _export_recording(directory, manifest, names, topics, calibration, tables, output, report):
+
+def _export_recording(directory, manifest, names, topics, calibration, tables, output, report,
+                      extrinsics, static_fusion):
     recording = _json(directory / "recording_meta.json")["token"]
     capture = manifest["recording"]
     cameras, lidars = capture["cameras"], capture["lidars"]
@@ -265,8 +298,8 @@ def _export_recording(directory, manifest, names, topics, calibration, tables, o
     if not main:
         return
     try:
-        trajectory = _poses(directory / "odom.csv")
-    except ValueError as exc:
+        trajectory = None if static_fusion else _poses(directory / "odom.csv")
+    except (ValueError, OSError) as exc:
         report["candidates"] += len(main)
         report["skipped"].extend({"recording_token": recording, "frame_index": row.get("frame_index", index),
                                   "reason": str(exc)} for index, row in enumerate(main))
@@ -286,7 +319,6 @@ def _export_recording(directory, manifest, names, topics, calibration, tables, o
                 record = _calibration(recording, key, sensors[key], params, dimensions)
                 record["token"] = _token(recording, "calibration:{}:{}x{}".format(key, *dimensions))
                 calibrations[(key, dimensions)] = record
-    extrinsics = {key: calibration["pointclouds"][topics[key]] for key in lidars}
     tables.add("recording", {"token": recording, "sensor_tokens": list(sensors.values())})
     tables.add("scene", {"token": _token(recording, "scene"), "recording_token": recording,
                          "start_frame_index": main[0].get("frame_index", 0),
@@ -310,18 +342,22 @@ def _export_recording(directory, manifest, names, topics, calibration, tables, o
             clouds = []
             segments = []
             for key, row in matched_lidars.items():
-                cloud, segment = _compensate(load_raw_cloud(directory / row["filename"]),
-                                             extrinsics[key], trajectory, timestamp)
+                message = load_raw_cloud(directory / row["filename"])
+                if static_fusion:
+                    cloud = _static_cloud(message, extrinsics[key])
+                else:
+                    cloud, segment = _compensate(message, extrinsics[key], trajectory, timestamp)
+                    segments.append(segment)
                 clouds.append(cloud)
-                segments.append(segment)
             observation_times = [int(matched_cameras[k]["timestamp_ns"]) for k in cameras] + [timestamp]
-            position, quaternion, segment = _pose_at(trajectory, observation_times)
-            if any(value != segment for value in segments):
-                raise ValueError("pose segment boundary")
+            if not static_fusion:
+                position, quaternion, segment = _pose_at(trajectory, observation_times)
+                if any(value != segment for value in segments):
+                    raise ValueError("pose segment boundary")
             for row in matched_cameras.values():
                 if not (directory / row["filename"]).is_file():
                     raise ValueError("image file missing")
-        except (ValueError, OSError) as exc:
+        except (ValueError, OSError, KeyError, TypeError, EOFError, BadZipFile) as exc:
             report["skipped"].append({"recording_token": recording, "frame_index": index, "reason": str(exc)})
             continue
         finally:
@@ -332,17 +368,20 @@ def _export_recording(directory, manifest, names, topics, calibration, tables, o
             _binary_pcd(output / fusion_path, np.vstack(clouds))
         for i, key in enumerate(delivered):
             stamp = observation_times[i]
-            pose = _token(recording, "pose:" + str(stamp))
-            if pose not in emitted_poses:
-                q = quaternion[i]
-                tables.add("ego_pose", {"token": pose, "recording_token": recording,
-                                        "timestamp_ns": str(stamp), "translation": position[i].tolist(),
-                                        "rotation": [q[3], *q[:3]], "pose_segment": segment})
-                emitted_poses.add(pose)
+            if not static_fusion:
+                pose = _token(recording, "pose:" + str(stamp))
+                if pose not in emitted_poses:
+                    q = quaternion[i]
+                    tables.add("ego_pose", {"token": pose, "recording_token": recording,
+                                            "timestamp_ns": str(stamp), "translation": position[i].tolist(),
+                                            "rotation": [q[3], *q[:3]], "pose_segment": segment})
+                    emitted_poses.add(pose)
             identity = "camera:" + key if key is not None else "lidar_fusion"
             record = {"token": _token(recording, "data:" + sample + ":" + identity),
                       "sample_token": sample, "sensor_token": sensors[key],
-                      "timestamp_ns": str(stamp), "ego_pose_token": pose, "valid": True}
+                      "timestamp_ns": str(stamp), "valid": True}
+            if not static_fusion:
+                record["ego_pose_token"] = pose
             if key in cameras:
                 row = matched_cameras[key]
                 relative = Path("samples") / names[key] / (row["token"] + ".jpg")
@@ -361,28 +400,30 @@ def _export_recording(directory, manifest, names, topics, calibration, tables, o
 
 
 
-def parse_camera_map(items) -> Dict[str, str]:
-    """Parse repeated OLD=NEW camera channel mappings."""
+def parse_camera_map(items, option="--camera-map") -> Dict[str, str]:
+    """Parse repeated source=target mappings, rejecting duplicate sources."""
     camera_map = {}
     for item in items:
         old, separator, new = item.partition("=")
         if not separator or not old or not new:
-            raise ValueError("--camera-map requires OLD=NEW")
+            syntax = "OLD=NEW" if option == "--camera-map" else "KEY=CALIBRATION_TOPIC"
+            raise ValueError(option + " requires " + syntax)
         if old in camera_map:
-            raise ValueError("duplicate --camera-map source: " + old)
+            raise ValueError("duplicate " + option + " source: " + old)
         camera_map[old] = new
     return camera_map
 
 
 def run_export(source: Path, output: Path, dry_run: bool = False,
                camera_map_items=(), lidar_name: str = "LIDAR",
-               meets_target_only: bool = False) -> Dict[str, Any]:
+               meets_target_only: bool = False, lidar_calibration_map_items=()) -> Dict[str, Any]:
     """Shared export entry used by the installed CLI and compatibility script."""
     return export_dataset(
         source, output, dry_run,
         camera_map=parse_camera_map(camera_map_items),
         lidar_name=lidar_name,
         meets_target_only=meets_target_only,
+        lidar_calibration_map=parse_camera_map(lidar_calibration_map_items, "--lidar-calibration-map"),
     )
 
 
@@ -400,18 +441,21 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="process candidates without creating output")
     parser.add_argument("--camera-map", action="append", default=[], metavar="OLD=NEW",
                         help="rename a captured camera directory and channel; repeat for multiple cameras")
+    parser.add_argument("--lidar-calibration-map", action="append", default=[], metavar="KEY=CALIBRATION_TOPIC",
+                        help="map a captured lidar key to a calibration topic; repeat as needed")
     parser.add_argument("--lidar-name", default="LIDAR", help="fused lidar directory and channel (default: LIDAR)")
     parser.add_argument("--meets-target-only", action="store_true",
                         help="export only recordings with meets_target=true (default: include all closed, error-free recordings)")
     args = parser.parse_args()
     try:
         camera_map = parse_camera_map(args.camera_map)
+        lidar_map = parse_camera_map(args.lidar_calibration_map, "--lidar-calibration-map")
     except ValueError as exc:
         parser.error(str(exc))
     try:
         report = export_dataset(args.source, args.output, args.dry_run,
                                 camera_map=camera_map, lidar_name=args.lidar_name,
-                                meets_target_only=args.meets_target_only)
+                                meets_target_only=args.meets_target_only, lidar_calibration_map=lidar_map)
     except (ValueError, OSError, ImportError, RuntimeError) as exc:
         print("error: " + str(exc), file=sys.stderr)
         return 1

@@ -416,3 +416,23 @@ def test_viewer_cli_runs_outside_checkout_and_refuses_existing_output(tmp_path):
     assert (root.with_name('delivery_viewer')/'index.html').is_file()
     result = subprocess.run(command, cwd='/tmp', capture_output=True, text=True, timeout=15)
     assert result.returncode == 1 and 'already exists' in result.stderr
+
+
+@pytest.mark.parametrize('workers', [1, 4])
+def test_lidar_only_preview_without_cv2_or_poses(tmp_path, monkeypatch, workers):
+    root = tmp_path/'delivery'
+    tables = make_delivery(root, camera_count=0)
+    tables['ego_pose'] = []
+    for row in tables['sample_data']:
+        row.pop('ego_pose_token')
+    write_tables(root, tables)
+
+    def unexpected_cv2():
+        raise AssertionError('pure lidar preview must not load OpenCV')
+
+    monkeypatch.setattr(preview_module, 'load_cv2', unexpected_cv2)
+    html, data = preview_data(generate(root, workers=workers))
+    assert len(data['frames']) == 3
+    assert all(frame['bev'] and not frame['error'] and frame['cameras'] == [] for frame in data['frames'])
+    assert [frame['frame_index'] for frame in data['frames']] == [2, 5, 2]
+    assert 'const hasCameras = frame.cameras.length > 0' in html
