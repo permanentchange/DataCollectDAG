@@ -1,13 +1,25 @@
 from pathlib import Path
+import json
 import sys
 
 import pytest
 import yaml
 
 from data_collect_dag.app import load_calibration
+from data_collect_dag import __version__
 from data_collect_dag.cli import main
 from data_collect_dag.config import load_app_config
 from data_collect_dag.config_templates import available_car_ids, export_config_templates, read_templates
+
+
+def assert_calibration_matches_source(path: Path, payload: bytes) -> None:
+    source = json.loads(payload)
+    loaded = load_calibration(path)
+    assert loaded["images"] == source["images"]
+    assert loaded["pointclouds"] == {
+        topic: entry["sensor2base"] for topic, entry in source["pointclouds"].items()
+    }
+    assert loaded["pointclouds"]
 
 
 def test_export_rewrites_paths_and_loads_config_and_calibrations(tmp_path, monkeypatch):
@@ -45,7 +57,7 @@ def test_export_rewrites_paths_and_loads_config_and_calibrations(tmp_path, monke
     for name, payload in templates.items():
         if name.endswith(".json"):
             assert (destination / name).read_bytes() == payload
-            assert load_calibration(destination / name)["images"]
+            assert_calibration_matches_source(destination / name, payload)
 
 
 def test_conflict_is_preflighted_before_any_writes(tmp_path):
@@ -170,6 +182,15 @@ def test_cli_exports_without_runtime_and_reports_conflicts(tmp_path, monkeypatch
     assert main() == 0
 
 
+@pytest.mark.parametrize("car_id", ["sa3", "sa5", "sa7", "sa8", "sa10", "sa12", "sa13", "sa15"])
+def test_lidar_only_templates_are_available(car_id):
+    templates = read_templates()
+    assert car_id in available_car_ids(templates)
+    calibration = json.loads(templates[f"calibration/{car_id}/cali.json"])
+    assert calibration["images"] == {}
+    assert len(calibration["pointclouds"]) == 5
+
+
 @pytest.mark.parametrize("car_id", available_car_ids(read_templates()))
 def test_each_available_car_can_be_exported_alone(tmp_path, car_id):
     templates = read_templates()
@@ -178,11 +199,11 @@ def test_each_available_car_can_be_exported_alone(tmp_path, car_id):
     assert (destination / "calibration" / car_id / "cali.json").read_bytes() == templates[f"calibration/{car_id}/cali.json"]
     config = load_app_config(destination / "cfg.yaml")
     assert config.calibration_path == destination / "calibration" / car_id / "cali.json"
-    assert load_calibration(config.calibration_path)["images"]
+    assert_calibration_matches_source(config.calibration_path, templates[f"calibration/{car_id}/cali.json"])
     assert (destination / "models").is_dir()
 
 
-@pytest.mark.parametrize("car_id,normalized", [("SA14", "sa14"), ("sA4", "sa4")])
+@pytest.mark.parametrize("car_id,normalized", [("SA14", "sa14"), ("sA4", "sa4"), ("SA15", "sa15"), ("sa15", "sa15")])
 def test_car_selection_is_case_insensitive(tmp_path, car_id, normalized):
     destination = export_config_templates(tmp_path / "demo", car_id=car_id)
     config = load_app_config(destination / "cfg.yaml")
@@ -197,6 +218,8 @@ def test_invalid_car_fails_before_writes_and_lists_available_cars(tmp_path, car_
         export_config_templates(destination, car_id=car_id)
     assert "available car IDs:" in str(error.value)
     assert "sa4" in str(error.value) and "sa14" in str(error.value)
+    assert f"installed template version: {__version__}" in str(error.value)
+    assert "same Python environment" in str(error.value)
     assert not destination.exists()
 
 

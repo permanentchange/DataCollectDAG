@@ -13,6 +13,8 @@ from zipfile import ZipFile
 
 import yaml
 
+from data_collect_dag import __version__
+
 
 DEFAULT_CAR_ID = "sa4"
 
@@ -95,7 +97,11 @@ def export_config_templates(destination: Path, force: bool = False, car_id: Opti
     cars = available_car_ids(templates)
     config_car = DEFAULT_CAR_ID if car_id is None else car_id.lower()
     if config_car not in cars:
-        raise ValueError(f"unknown car ID {config_car!r}; available car IDs: {', '.join(cars) or '(none)'}")
+        raise ValueError(
+            f"unknown car ID {config_car!r}; available car IDs: {', '.join(cars) or '(none)'}; "
+            f"installed template version: {__version__}. "
+            "If the expected car is missing, update data-collect-dag in the same Python environment."
+        )
     files: Dict[Path, bytes] = {}
     for name, payload in templates.items():
         relative = Path(name)

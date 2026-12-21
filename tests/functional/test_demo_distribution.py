@@ -15,6 +15,7 @@ from packaging.requirements import Requirement
 
 
 ROOT = Path(__file__).resolve().parents[2]
+LIDAR_ONLY_CARS = ("sa3", "sa5", "sa7", "sa8", "sa10", "sa12", "sa13", "sa15")
 
 
 def _project_version():
@@ -78,6 +79,8 @@ def test_sdist_wheel_and_offline_demo_export(tmp_path):
         assert any(name.endswith("demo/cfg.yaml") for name in names)
         assert any(name.endswith("demo/calibration/sa4/cali.json") for name in names)
         assert any(name.endswith("demo/calibration/sa14/cali.json") for name in names)
+        for car in LIDAR_ONLY_CARS:
+            assert any(name.endswith(f"demo/calibration/{car}/cali.json") for name in names)
         assert not any(name.endswith("_cali.json") for name in names)
         assert not any("private" in name or "OUTPUT" in name for name in names)
         metadata_file = next(name for name in names if name.count("/") == 1 and name.endswith("/PKG-INFO"))
@@ -110,6 +113,8 @@ def test_sdist_wheel_and_offline_demo_export(tmp_path):
                 for path in list(demo.glob("*.yaml")) + list(demo.glob("*.yml"))
                 + list((demo / "calibration").rglob("*.json"))}
     assert bundled == expected
+    for car in LIDAR_ONLY_CARS:
+        assert f"calibration/{car}/cali.json" in bundled
     run(["-m", "pip", "wheel", "--no-deps", "--no-build-isolation", "--wheel-dir", str(tmp_path / "direct-wheels"), "."], source)
     with ZipFile(next((tmp_path / "direct-wheels").glob("*.whl"))) as distribution:
         with ZipFile(io.BytesIO(distribution.read("data_collect_dag/_demo.zip"))) as bundle:
@@ -142,6 +147,8 @@ export_config_templates(Path("editable-export"))
 assert Path("editable-export/live.yaml").read_text() == "editable_revision: live\n"
 export_config_templates(Path("editable-sa14"), car_id="SA14")
 assert {path.name for path in Path("editable-sa14/calibration").iterdir()} == {"sa14"}
+export_config_templates(Path("editable-sa15"), car_id="SA15")
+assert {path.name for path in Path("editable-sa15/calibration").iterdir()} == {"sa15"}
 '''], tmp_path, python=editable_python)
     installed = tmp_path / "installed"
     run(["-m", "pip", "install", "--no-deps", "--target", str(installed), str(wheel)], tmp_path)
@@ -152,6 +159,7 @@ assert {path.name for path in Path("editable-sa14/calibration").iterdir()} == {"
     env["DCD_INSTALLED"] = str(installed)
     script = r'''
 import builtins
+import json
 import os
 import sys
 from pathlib import Path
@@ -198,13 +206,21 @@ assert refreshed.calibration_path == Path.cwd() / "exported/calibration/sa20/cal
 assert Path("exported/custom.txt").read_bytes() == b"user data"
 assert Path("exported/models/yolo26m.pt").read_bytes() == b"user weights"
 assert Path("exported/calibration/sa4/cali.json").read_bytes() == b"user SA4 calibration"
-for car in ["sa4", "sa14"]:
+for car in available_car_ids(read_templates()):
     sys.argv = ["data_collect_dag", "init", car, "--car-id", car.upper()]
     assert main() == 0
     config = load_app_config(Path(car) / "cfg.yaml")
     assert config.calibration_path == Path.cwd() / car / "calibration" / car / "cali.json"
-    assert load_calibration(config.calibration_path)["images"]
+    original = json.loads(read_templates()[f"calibration/{car}/cali.json"])
+    calibration = load_calibration(config.calibration_path)
+    assert calibration["images"] == original["images"]
+    assert calibration["pointclouds"] == {
+        topic: entry["sensor2base"] for topic, entry in original["pointclouds"].items()
+    }
+    assert calibration["pointclouds"]
     assert {path.name for path in (Path(car) / "calibration").iterdir()} == {car}
+    sys.argv = ["data_collect_dag", "inspect", "--config", str(Path(car) / "cfg.yaml")]
+    assert main() == 0
 assert not blocked.intersection(sys.modules)
 '''
     run(["-c", script], tmp_path)
@@ -218,9 +234,14 @@ def test_vcs_install_replaces_lower_version_without_upgrade_flag(tmp_path):
     current_project = project.read_text(encoding="utf-8")
     current_package = package.read_text(encoding="utf-8")
     version = _project_version()
-    # Simulate an older release without depending on historical Git objects.
-    project.write_text(current_project.replace('version = {}'.format(version), 'version = 0.4.0'), encoding="utf-8")
-    package.write_text(current_package.replace('__version__ = "{}"'.format(version), '__version__ = "0.4.0"'), encoding="utf-8")
+    # Simulate 0.6.0 before lidar-only templates were added.
+    added_calibrations = {}
+    for car in LIDAR_ONLY_CARS:
+        path = source / "demo/calibration" / car / "cali.json"
+        added_calibrations[path] = path.read_bytes()
+        shutil.rmtree(path.parent)
+    project.write_text(current_project.replace('version = {}'.format(version), 'version = 0.6.0'), encoding="utf-8")
+    package.write_text(current_package.replace('__version__ = "{}"'.format(version), '__version__ = "0.6.0"'), encoding="utf-8")
     env = os.environ.copy()
     env.pop("PYTHONPATH", None)
     env["PIP_NO_INDEX"] = "1"
@@ -271,9 +292,14 @@ import data_collect_dag
 assert data_collect_dag.__version__ == metadata.version("data-collect-dag") == sys.argv[1]
 assert str(Path(data_collect_dag.__file__).resolve()).startswith(str(Path(sys.prefix).resolve()) + "/")
 '''
-    run([python, "-c", verify, "0.4.0"])
+    run([python, "-c", verify, "0.6.0"])
+    run([python, "-c", 'from data_collect_dag.config_templates import available_car_ids, read_templates; '
+         'assert "sa15" not in available_car_ids(read_templates())'])
     project.write_text(current_project, encoding="utf-8")
     package.write_text(current_package, encoding="utf-8")
+    for path, payload in added_calibrations.items():
+        path.parent.mkdir(parents=True)
+        path.write_bytes(payload)
     commit("current release")
     # The exact same command must install the changed version, with neither
     # --upgrade nor --force-reinstall. Dependencies stay untouched.
@@ -284,12 +310,18 @@ assert str(Path(data_collect_dag.__file__).resolve()).startswith(str(Path(sys.pr
     assert "inspect" in help_text
     assert "--car-id CAR_ID" in run([python, "-m", "data_collect_dag", "init", "--help"])
     destination = tmp_path / "exported"
-    run([python, "-m", "data_collect_dag", "init", str(destination), "--car-id", "sa14"])
-    assert {path.name for path in (destination / "calibration").iterdir()} == {"sa14"}
+    run([python, "-m", "data_collect_dag", "init", "--car-id", "sa15", str(destination)])
+    assert {path.name for path in (destination / "calibration").iterdir()} == {"sa15"}
     run([python, "-c", r'''
 import sys
 from pathlib import Path
 from data_collect_dag.config import load_app_config
+from data_collect_dag.app import load_calibration
+from data_collect_dag.config_templates import available_car_ids, read_templates
 root = Path(sys.argv[1])
-assert load_app_config(root / "cfg.yaml").calibration_path == root / "calibration/sa14/cali.json"
-''', str(destination)])
+assert set(sys.argv[2:]).issubset(available_car_ids(read_templates()))
+calibration_path = load_app_config(root / "cfg.yaml").calibration_path
+assert calibration_path == root / "calibration/sa15/cali.json"
+calibration = load_calibration(calibration_path)
+assert calibration["images"] == {} and len(calibration["pointclouds"]) == 5
+''', str(destination), *LIDAR_ONLY_CARS])

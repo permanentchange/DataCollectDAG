@@ -1,6 +1,6 @@
 # DataCollectDAG
 
-当前版本：`0.6.0`。
+当前版本：`0.6.1`。
 
 基于 Python 3.8 / ROS1 Noetic 的传感器采集程序：用 YAML 定义 DAG，完成消息同步、筛选、处理和文件保存。每个实例同时运行一个 pipeline，支持前后台启动和 ROS 控制。
 
@@ -41,12 +41,12 @@ python3 -m pip install --no-build-isolation \
 
 ### 2. 安装发布的 whl
 
-从 [GitHub Releases](https://github.com/permanentchange/DataCollectDAG/releases) 下载所需版本实际提供的 `.whl` 附件；下例以 `0.6.0` 为例，路径和版本须与实际下载文件一致；附件由维护者发布后提供：
+从 [GitHub Releases](https://github.com/permanentchange/DataCollectDAG/releases) 下载所需版本实际提供的 `.whl` 附件；下例以 `0.6.1` 为例，路径和版本须与实际下载文件一致；附件由维护者发布后提供：
 
 ```bash
 python3 -m pip install --no-build-isolation \
   --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
-  /path/to/data_collect_dag-0.6.0-py3-none-any.whl
+  /path/to/data_collect_dag-0.6.1-py3-none-any.whl
 ```
 
 whl 包含程序、demo YAML 和车辆标定模板，不包含 ROS、模型权重、采集数据或仓库工具。安装 whl 本身不编译项目源码，但其依赖仍需满足；这不是包含全部依赖的离线安装包。
@@ -77,7 +77,7 @@ python3 -m pip config --user set global.index-url https://pypi.tuna.tsinghua.edu
 | `yolo-arm` | Jetson YOLO，使用指定的本地 PyTorch wheels，固定 `psutil==6.1.1` |
 | `yolo-dev` | YOLO 和 pytest |
 
-本地使用 `python3 -m pip install --no-build-isolation -e '.[yolo]'`；GitHub 使用 `'data-collect-dag[yolo] @ git+https://github.com/permanentchange/DataCollectDAG.git@master'`；whl 使用 `'/path/to/data_collect_dag-0.6.0-py3-none-any.whl[yolo]'`。其他 extra 同理。YOLO extra 使用 pip OpenCV；模型权重与模型导出所需依赖另行准备。
+本地使用 `python3 -m pip install --no-build-isolation -e '.[yolo]'`；GitHub 使用 `'data-collect-dag[yolo] @ git+https://github.com/permanentchange/DataCollectDAG.git@master'`；whl 使用 `'/path/to/data_collect_dag-0.6.1-py3-none-any.whl[yolo]'`。其他 extra 同理。YOLO extra 使用 pip OpenCV；模型权重与模型导出所需依赖另行准备。
 
 Jetson 推荐从 checkout 执行：
 
@@ -107,6 +107,26 @@ data_collect_dag inspect --config ~/data_collect_config/cfg.yaml
 
 升级时重新运行所选安装命令并添加 `--upgrade --upgrade-strategy only-if-needed`。同版本的新提交可能不会触发 VCS 重装；确认依赖已满足后，可用 `--force-reinstall --no-deps` 仅重装项目。升级后重启采集进程；已导出的配置需单独维护。
 
+若 `init --car-id` 报未知车辆，以当前安装包内的模板列表为准。先在运行采集程序的同一 Python 环境核验版本和安装位置：
+
+```bash
+python3 -m data_collect_dag --version
+python3 -m pip show data-collect-dag
+```
+
+确认已有依赖满足要求后，可仅更新项目包，再在新目录验证所需车型：
+
+```bash
+python3 -m pip install --upgrade --no-deps --no-build-isolation \
+  --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
+  'git+https://github.com/permanentchange/DataCollectDAG.git@master'
+python3 -m data_collect_dag --version
+python3 -m data_collect_dag init ~/data_collect_config_sa15 --car-id sa15
+python3 -m data_collect_dag inspect --config ~/data_collect_config_sa15/cfg.yaml
+```
+
+车辆标定模板的增删和更新随新版本交付；已安装的旧包不会因仓库更新自动获得新标定。
+
 ### 构建与手动发布 whl
 
 在准备发布的 master checkout 中，同步修改 `setup.cfg` 和 `src/data_collect_dag/__init__.py` 的版本号，使用未发布过的版本及对应标签，再构建：
@@ -119,12 +139,14 @@ python3 -m pip wheel --no-deps --no-build-isolation --wheel-dir dist .
 
 ## 配置初始化与检查
 
-`init DIR [--car-id CAR_ID] [--force]` 导出所有 demo YAML、所选车辆标定及空 `models/` 目录。车辆 ID 不区分大小写；省略时导出全部可用标定并选择 SA4，未知 ID 在写入前报错并列出可选值。
+`init DIR [--car-id CAR_ID] [--force]` 导出所有 demo YAML、所选车辆标定及空 `models/` 目录。车辆 ID 不区分大小写；省略时导出全部可用标定并选择 SA4，未知 ID 在写入前报错，列出可选值、当前模板版本及安装更新提示。
 
 ```bash
 data_collect_dag init ~/data_collect_config --car-id sa4
 data_collect_dag inspect --config ~/data_collect_config/cfg.yaml --pipeline fps_undist_nomotion
 ```
+
+无相机车辆可正常导出空 `images` 和雷达标定。选择车型只切换标定引用，demo pipeline 仍按原模板导出，须按实际硬件调整 topic、主帧、同步及保存节点；初始化和静态检查通过不代表相机采集流程能在无相机车辆运行。
 
 标定和 demo 模型引用转换为绝对路径，输出设置保留原值。模板重名时须加 `--force`，它覆盖模板文件，保留无关文件、其他车辆标定和权重。覆盖前自行保留配置改动；移动导出目录后需更新绝对引用。
 
