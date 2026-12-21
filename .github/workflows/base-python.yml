@@ -3,7 +3,7 @@ name: Humble and Python 3.10
 on:
   pull_request:
   push:
-    branches: [feat/ros2-py310, ros2/humble]
+    branches: [feat/ros2-py310, ros2/humble, feat/ros1-ros2-py38-py310]
 
 jobs:
   base-without-inference:

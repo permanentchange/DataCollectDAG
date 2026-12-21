@@ -91,13 +91,13 @@ def parse_camera_yaml(yaml_path: Path) -> Dict[str, Dict[str, Any]]:
 
 
 def parse_camera_dir(camera_dir: Path) -> Dict[str, Dict[str, Any]]:
+    if not camera_dir.exists():
+        return {}
     if not camera_dir.is_dir():
         raise NotADirectoryError(f"camera dir not found: {camera_dir}")
 
     merged: Dict[str, Dict[str, Any]] = {}
     yaml_files = sorted(camera_dir.glob("*.yaml"))
-    if not yaml_files:
-        raise FileNotFoundError(f"no yaml found in dir: {camera_dir}")
 
     for yaml_file in yaml_files:
         parsed = parse_camera_yaml(yaml_file)
