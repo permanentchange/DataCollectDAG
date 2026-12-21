@@ -39,6 +39,8 @@ def load_calibration(calibration_path: Path) -> Dict[str, Any]:
 class AppRuntime:
     def __init__(self, config_path: Path, pipeline_name: str) -> None:
         self.app_config = load_app_config(config_path)
+        from data_collect_dag.ros_env import validate_runtime
+        validate_runtime(self.app_config.ros_version)
         configure_logging("DEBUG" if self.app_config.runtime.debug else None)
         self.logger = logging.getLogger("data_collect_dag.app")
         self.pipeline_name = pipeline_name

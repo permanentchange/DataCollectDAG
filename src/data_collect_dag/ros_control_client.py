@@ -37,6 +37,11 @@ def run_control_command(
     timeout: float = DEFAULT_TIMEOUT_SEC,
 ) -> None:
     """Send one command or print one existing status snapshot; no runtime import."""
+    from data_collect_dag.ros_env import select_ros_version, validate_runtime
+    if select_ros_version() == 1:
+        validate_runtime(1)
+        from data_collect_dag.ros1_control_client import run_control_command as send
+        return send(command, pipeline_name, control_topic=control_topic, status_topic=status_topic, timeout=timeout)
     deadline = time.monotonic() + timeout
     with ros_node(f"data_collect_dag_cli_{uuid4().hex}") as node:
         from rclpy.duration import Duration

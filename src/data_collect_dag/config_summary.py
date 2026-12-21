@@ -25,6 +25,7 @@ def format_config(config: AppConfig, pipeline_name: Optional[str] = None) -> str
         f"Storage limit: {storage(config.disk_storage_limit_gb)}",
         f"Minimum free:  {storage(config.disk_storage_need_gb)}",
         f"Calibration:  {display(config.calibration_path)}",
+        f"ROS version:  {config.ros_version}",
         f"ROS node:     {config.ros_node_name}",
         f"Control topic: {display(config.control.control_topic)}",
         f"Status topic:  {display(config.control.status_topic)}",
@@ -63,8 +64,11 @@ def format_config(config: AppConfig, pipeline_name: Optional[str] = None) -> str
         rows.append("Edges:")
         for source, targets in pipeline.successors.items():
             rows.extend(f"  {source} -> {target}" for target in targets)
-    rows.append("ROS input QoS (keep_last):")
+    rows.append("ROS input QoS (keep_last):" if config.ros_version == 2 else "ROS1 subscriber queues / buffers:")
     for key, topic in config.topics.items():
+        if config.ros_version == 1:
+            rows.append(f"  {key}: {topic.msg_type}, queue={topic.subscriber_queue_size}, buffer={topic.subscriber_buff_size_bytes}")
+            continue
         qos = topic.qos
         rows.append(f"  {key}: {topic.msg_type}, depth={qos.depth}, {qos.reliability}, {qos.durability}")
     rows.extend([

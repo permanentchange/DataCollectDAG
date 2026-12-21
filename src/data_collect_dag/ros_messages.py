@@ -35,6 +35,9 @@ POINT_FIELD_DTYPES = {
 
 @lru_cache(maxsize=None)
 def resolve_message_class(msg_type: str):
+    if "/msg/" not in msg_type:
+        from data_collect_dag.ros1_messages import resolve_message_class as resolve
+        return resolve(msg_type)
     utilities = import_ros_module("rosidl_runtime_py.utilities")
     type_support = import_ros_module("rclpy.type_support")
     message_class = utilities.get_message(msg_type)
@@ -43,6 +46,10 @@ def resolve_message_class(msg_type: str):
 
 
 def deserialize_message(msg_type: str, serialized: bytes):
+    if "/msg/" not in msg_type:
+        message = resolve_message_class(msg_type)()
+        message.deserialize(serialized)
+        return message
     serialization = import_ros_module("rclpy.serialization")
     return serialization.deserialize_message(serialized, resolve_message_class(msg_type))
 
@@ -51,7 +58,8 @@ def require_positive_stamp_ns(msg: Any) -> int:
     stamp = getattr(getattr(msg, "header", None), "stamp", None)
     if stamp is None:
         raise ValueError("message missing header.stamp")
-    value = int(stamp.sec) * 1_000_000_000 + int(stamp.nanosec)
+    value = (int(stamp.sec) * 1_000_000_000 + int(stamp.nanosec)
+             if hasattr(stamp, "sec") else int(stamp.secs) * 1_000_000_000 + int(stamp.nsecs))
     if value <= 0:
         raise ValueError("message header.stamp must be positive")
     return value

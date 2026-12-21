@@ -697,8 +697,8 @@ class SessionRuntime:
             write_json(path, {"items": []})
             return
         temporary = path.with_suffix(".tmp")
-        with (temporary.open("w", encoding="utf-8") as output,
-              self._sample_records.open(encoding="utf-8") as source):
+        with temporary.open("w", encoding="utf-8") as output, \
+                self._sample_records.open(encoding="utf-8") as source:
             output.write('{"items": [')
             for index, line in enumerate(source):
                 if index:

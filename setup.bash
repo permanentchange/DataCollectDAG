@@ -71,10 +71,23 @@ from pathlib import Path
 import sys
 
 from pip._vendor.packaging.tags import sys_tags
-from pip._vendor.packaging.utils import InvalidWheelFilename, parse_wheel_filename
+try:
+    from pip._vendor.packaging.utils import InvalidWheelFilename, parse_wheel_filename
+except ImportError:
+    # Noetic pip may vendor packaging without the wheel-filename helper.
+    from itertools import product
+    from pip._vendor.packaging.tags import Tag
+    class InvalidWheelFilename(ValueError):
+        pass
+    def parse_wheel_filename(filename):
+        parts = filename[:-4].split("-") if filename.endswith(".whl") else []
+        if len(parts) not in (5, 6) or any(not part for part in parts):
+            raise InvalidWheelFilename(filename)
+        tags = {Tag(*items) for items in product(*(part.split(".") for part in parts[-3:]))}
+        return parts[0], parts[1], (), tags
 
-if sys.version_info[:2] != (3, 10):
-    sys.exit("The installer requires Python 3.10")
+if sys.version_info[:2] not in ((3, 8), (3, 10)):
+    sys.exit("The installer requires Python 3.8 or 3.10")
 supported = set(sys_tags())
 constraints = []
 for package, filename in zip(("torch", "torchvision"), sys.argv[2:]):

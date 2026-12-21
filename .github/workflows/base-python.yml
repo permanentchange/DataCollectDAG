@@ -1,4 +1,4 @@
-name: Humble and Python 3.10
+name: Noetic Python 3.8 and Humble Python 3.10
 
 on:
   pull_request:
@@ -64,3 +64,26 @@ jobs:
           .venv/bin/python -m pip install --no-build-isolation -e '.[yolo-dev]'
       - name: Exercise real CPU inference
         run: DCD_TEST_YOLO_CPU=1 .venv/bin/python -m pytest tests/functional/test_yolo_cpu_integration.py -q
+
+  noetic-python38:
+    runs-on: ubuntu-22.04
+    container: ros:noetic-ros-base-focal
+    env:
+      PIP_INDEX_URL: https://pypi.tuna.tsinghua.edu.cn/simple
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Noetic test dependencies
+        run: |
+          apt-get update
+          apt-get install -y python3-pip python3-opencv python3-venv python3-wheel
+          python3 -m pip install --no-build-isolation -e '.[dev]'
+      - name: Check Python 3.8 core and offline compatibility
+        run: |
+          python3 -m pytest tests/unit/test_dual_ros.py tests/unit/test_cache.py tests/unit/test_dag.py tests/unit/test_ros_messages.py tests/unit/test_raw_data.py tests/unit/test_cali_parser.py tests/unit/test_session_stats.py tests/functional/test_nuscenes_collection.py tests/functional/test_demo_distribution.py -q
+      - name: Check native Noetic control
+        run: |
+          source /opt/ros/noetic/setup.bash
+          DCD_TEST_REAL_ROS1=1 python3 -m pytest tests/functional/test_ros1_cli_integration.py -q

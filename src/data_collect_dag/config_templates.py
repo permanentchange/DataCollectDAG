@@ -51,10 +51,23 @@ def available_car_ids(templates: Dict[str, bytes]) -> List[str]:
     return sorted(cars)
 
 
-def _rewrite_config(payload: bytes, destination: Path, car_id: str) -> bytes:
+def _rewrite_config(payload: bytes, destination: Path, car_id: str, ros_version: Optional[int] = None) -> bytes:
     config = yaml.safe_load(payload)
     if not isinstance(config, dict):
         raise ValueError("configuration template must be a YAML mapping")
+    if ros_version is not None and isinstance(config.get("ros"), dict):
+        ros = config["ros"]
+        ros["version"] = ros_version
+        if ros_version == 1:
+            aliases = {"bdstar/msg/String": "bdstar/string", "igv_msgs/msg/Location": "igv_msgs/location"}
+            for topic in ros.get("topics", {}).values():
+                name = topic["msg_type"]
+                topic["msg_type"] = aliases.get(name, name.replace("/msg/", "/"))
+                topic.pop("qos", None)
+                topic["subscriber_queue_size"] = 50
+                topic["subscriber_buff_size_bytes"] = 16 * 1024 * 1024
+                if topic.get("role") == "vehicle_status":
+                    topic["speed_field"] = "Current_Speed"
     calibration = config.get("calibration")
     if isinstance(calibration, dict) and "path" in calibration:
         calibration["path"] = str(destination / "calibration" / car_id / "cali.json")
@@ -89,7 +102,9 @@ def _check_directory(directory: Path, destination: Path) -> None:
             raise ValueError(f"dangling directory symlink: {ancestor}")
 
 
-def export_config_templates(destination: Path, force: bool = False, car_id: Optional[str] = None) -> Path:
+def export_config_templates(destination: Path, force: bool = False, car_id: Optional[str] = None, ros_version: Optional[int] = None) -> Path:
+    from data_collect_dag.ros_env import select_ros_version
+    ros_version = select_ros_version(ros_version)
     destination = destination.expanduser().resolve()
     templates = read_templates()
     if not templates:
@@ -118,7 +133,7 @@ def export_config_templates(destination: Path, force: bool = False, car_id: Opti
             raise ValueError(f"template destination is a directory: {target}")
         if not force and (target.exists() or target.is_symlink()):
             raise ValueError(f"configuration template already exists: {target}; choose another directory or use --force")
-        files[target] = _rewrite_config(payload, destination, config_car) if relative.suffix in {".yaml", ".yml"} else payload
+        files[target] = _rewrite_config(payload, destination, config_car, ros_version) if relative.suffix in {".yaml", ".yml"} else payload
     models = destination / "models"
     _check_directory(models, destination)
 

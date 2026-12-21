@@ -5,7 +5,7 @@ from __future__ import annotations
 from bisect import bisect_left
 from collections import Counter
 from dataclasses import dataclass
-from graphlib import TopologicalSorter
+from data_collect_dag.topology import TopologicalSorter
 import math
 from typing import Dict, List, Optional, Tuple
 

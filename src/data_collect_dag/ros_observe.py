@@ -126,6 +126,11 @@ def append_observation(stream: Stream, message: Any, clock_ns: int, receive_ns: 
 
 
 def read_live(topics: List[TopicConfig], duration: float, requested: List[int]) -> Capture:
+    if topics and all("/msg/" not in spec.msg_type for spec in topics):
+        from data_collect_dag.ros1_observe import read_live as observe
+        return observe(topics, duration, requested)
+    from data_collect_dag.ros_env import validate_runtime
+    validate_runtime(2)
     from data_collect_dag.media_cdr import STANDARD_MEDIA
     from data_collect_dag.ros_env import missing_topic_reason, qos_profile, ros_node
     from data_collect_dag.ros_messages import resolve_message_class
@@ -173,6 +178,9 @@ def read_live(topics: List[TopicConfig], duration: float, requested: List[int]) 
 
 
 def read_bag(path: Path, topics: List[TopicConfig], requested: List[int]) -> Capture:
+    if topics and all("/msg/" not in spec.msg_type for spec in topics):
+        from data_collect_dag.ros1_observe import read_bag as read
+        return read(path, topics, requested)
     from data_collect_dag.ros_env import import_ros_module
     from data_collect_dag.ros_messages import resolve_message_class
 

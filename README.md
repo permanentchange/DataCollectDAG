@@ -1,14 +1,14 @@
 # DataCollectDAG
 
-当前版本：`0.7.1`。
+当前版本：`0.8.0`。
 
-基于 Python 3.10 / ROS2 Humble 的传感器采集程序：用 YAML 定义 DAG，完成消息同步、筛选、处理和文件保存。每个实例同时运行一个 pipeline，支持前后台启动和 ROS 控制。
+支持 ROS1 Noetic/Python 3.8 和 ROS2 Humble/Python 3.10 的传感器采集程序：用 YAML 定义 DAG，完成消息同步、筛选、处理和文件保存。每个实例同时运行一个 pipeline，支持前后台启动和 ROS 控制。
 
 ## 环境要求
 
-- Ubuntu 22.04（x86_64 或 Jetson ARM64）和系统 Python 3.10。使用 `venv` 创建 `~/venvs/dcd`，安装和运行均使用该环境。
-- 启动及控制需要 ROS2 Humble。应用启动加载配置中所有 topic 的消息类型，自定义消息须先构建并加载工作空间。实车 `demo/cfg.yaml` 需要 `bdstar/msg/String`、`vcu_msgs/msg/ICCPStatus` 和 `igv_msgs/msg/Location`；请加载车辆工作空间。
-- 基础 pip 依赖为 NumPy、PyYAML、Pillow。图像处理可复用系统 OpenCV 4.2 或更新版本。缺少 `cv2` 时可通过 apt 安装 `python3-opencv`，也可选择 `opencv` extra。
+- ROS1：Ubuntu 20.04、Noetic、Python 3.8；ROS2：Ubuntu 22.04、Humble、Python 3.10。支持 x86_64 和 Jetson ARM64。使用 `venv` 创建 `~/venvs/dcd`，安装和运行均使用该环境。
+- 启动及控制需要先 source 对应 ROS 环境，程序依据 ROS_VERSION 和 ROS_DISTRO 选择后端，并校验 Python 版本。应用启动加载配置中所有 topic 的消息类型，自定义消息须先构建并加载工作空间。ROS2 实车 `demo/cfg.yaml` 需要 `bdstar/msg/String`、`vcu_msgs/msg/ICCPStatus` 和 `igv_msgs/msg/Location`；请加载车辆工作空间。
+- 基础 pip 依赖为 NumPy、PyYAML、Pillow；Python 3.8 另安装 rospkg。图像处理可复用系统 OpenCV 4.2 或更新版本。缺少 `cv2` 时可通过 apt 安装 `python3-opencv`，也可选择 `opencv` extra。
 - 源码安装和构建使用 `--no-build-isolation`，复用已有的 `setuptools>=45.2.0` 和 `wheel>=0.34.2`。采用 PEP 660 的 pip 可编辑安装需要 setuptools 64 或更高版本。
 
 `init`、`inspect`、`clean` 可以离线运行。模型权重、bag 和车辆标定源目录由使用者提供。
@@ -17,7 +17,7 @@
 
 ### 创建并激活 dcd 环境
 
-首次安装时用系统 Python 3.10 创建环境。若系统缺少 `venv` 模块，先运行 `sudo apt install python3-venv`。环境已创建时，直接激活即可。
+首次安装时使用对应 ROS 发行版的系统 Python 创建环境：Noetic 为 3.8，Humble 为 3.10。若系统缺少 `venv` 模块，先运行 `sudo apt install python3-venv`。环境已创建时，直接激活即可。
 
 ```bash
 /usr/bin/python3 --version
@@ -44,12 +44,12 @@ python3 -m pip install --no-build-isolation \
 
 ### 2. 安装 whl
 
-使用从本分支构建的 whl，或从 [GitHub Releases](https://github.com/permanentchange/DataCollectDAG/releases) 下载面向 Humble 和 Python 3.10 的发行附件。下例的路径和版本须与实际文件一致。
+使用从本分支构建的 whl，或从 [GitHub Releases](https://github.com/permanentchange/DataCollectDAG/releases) 下载支持上述两组环境的发行附件。下例的路径和版本须与实际文件一致。
 
 ```bash
 python3 -m pip install --no-build-isolation \
   --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
-  /path/to/data_collect_dag-0.7.1-py3-none-any.whl
+  /path/to/data_collect_dag-0.8.0-py3-none-any.whl
 ```
 
 whl 包含采集程序、ROS 工具命令、demo YAML 和车辆标定模板。ROS、模型权重、采集数据和源码工具由各自环境提供。安装 whl 本身不编译项目源码，但其依赖仍需满足；这不是包含全部依赖的离线安装包。
@@ -80,7 +80,7 @@ PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple bash setup.bash base
 | `yolo-arm` | Jetson YOLO，使用指定的本地 PyTorch wheels，固定 `psutil==6.1.1` |
 | `yolo-dev` | YOLO 和 pytest |
 
-本地使用 `python3 -m pip install --no-build-isolation -e '.[yolo]'`；GitHub 使用 `'data-collect-dag[yolo] @ git+https://github.com/permanentchange/DataCollectDAG.git@feat/ros1-ros2-py38-py310'`；whl 使用 `'/path/to/data_collect_dag-0.7.1-py3-none-any.whl[yolo]'`。其他 extra 同理。YOLO extra 使用 pip OpenCV；模型权重与模型导出所需依赖另行准备。
+本地使用 `python3 -m pip install --no-build-isolation -e '.[yolo]'`；GitHub 使用 `'data-collect-dag[yolo] @ git+https://github.com/permanentchange/DataCollectDAG.git@feat/ros1-ros2-py38-py310'`；whl 使用 `'/path/to/data_collect_dag-0.8.0-py3-none-any.whl[yolo]'`。其他 extra 同理。YOLO extra 使用 pip OpenCV；模型权重与模型导出所需依赖另行准备。
 
 Jetson 可在已激活的 `dcd` 环境中从 checkout 执行。
 
@@ -140,11 +140,11 @@ source "$HOME/venvs/dcd/bin/activate"
 python3 -m pip wheel --no-deps --no-build-isolation --wheel-dir dist .
 ```
 
-在独立的 Python 3.10 环境安装生成的 whl，验证 `--version`、`init`、`inspect` 和模板完整性后，手动在 GitHub Releases 选择对应版本标签、填写简短说明并上传该 whl。下载后按方式 2 安装。发布不应覆盖已有版本或移动已有标签；构建不会自动上传附件。
+分别在 Python 3.8 和 Python 3.10 环境安装生成的 whl，验证 `--version`、`init`、`inspect` 和模板完整性后，手动在 GitHub Releases 选择对应版本标签、填写简短说明并上传该 whl。下载后按方式 2 安装。发布不应覆盖已有版本或移动已有标签；构建不会自动上传附件。
 
 ## 配置初始化与检查
 
-`init DIR [--car-id CAR_ID] [--force]` 导出所有 demo YAML、所选车辆标定及空 `models/` 目录。车辆 ID 不区分大小写；省略时导出全部可用标定并选择 SA4，未知 ID 在写入前报错，列出可选值、当前模板版本及安装更新提示。
+`init DIR [--car-id CAR_ID] [--ros-version {1,2}] [--force]` 导出所有 demo YAML、所选车辆标定及空 `models/` 目录。车辆 ID 不区分大小写；省略时导出全部可用标定并选择 SA4，未知 ID 在写入前报错，列出可选值、当前模板版本及安装更新提示。
 
 ```bash
 data_collect_dag init ~/data_collect_config --car-id sa4
@@ -152,6 +152,15 @@ data_collect_dag inspect --config ~/data_collect_config/cfg.yaml --pipeline fps_
 ```
 
 无相机车辆可正常导出空 `images` 和雷达标定。选择车型只切换标定引用，demo pipeline 仍按原模板导出，须按实际硬件调整 topic、主帧、同步及保存节点；初始化和静态检查通过不代表相机采集流程能在无相机车辆运行。
+
+初始化时可用 `--ros-version 1` 或 `--ros-version 2` 显式选择目标配置。省略时优先依据已 source 的 ROS 环境，无 ROS 环境时按 Python 3.8 选择 ROS1、Python 3.10 选择 ROS2。初始化不导入 ROS，允许在任一受支持解释器中为另一环境生成模板。
+
+```bash
+source /opt/ros/noetic/setup.bash
+python3 -m data_collect_dag init ~/data_collect_config --car-id sa15 --ros-version 1
+```
+
+ROS2 使用 `/opt/ros/humble/setup.bash` 和 `--ros-version 2`。运行前还须 source 自定义消息工作空间。ROS1 使用 `package/Type`，ROS2 使用 `package/msg/Type`；不同消息定义的大小写必须与工作空间一致。
 
 标定和 demo 模型引用转换为绝对路径，输出设置保留原值。模板重名时须加 `--force`，它覆盖模板文件，保留无关文件、其他车辆标定和权重。覆盖前自行保留配置改动；移动导出目录后需更新绝对引用。
 

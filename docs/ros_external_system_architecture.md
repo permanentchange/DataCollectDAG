@@ -148,3 +148,8 @@ ros2 topic echo --qos-reliability reliable --qos-durability transient_local /dat
 发送 stop 前记录 current_session_id，等待 IDLE，再读取对应会话的 session_summary.json，检查 end_status、end_reason、last_error 和 save_outputs。正常停止的 saved_samples.json 顶层为 `{"items": [...]}`，setup 失败不生成；文件写入错误可能使其缺失。
 
 IDLE 仅表示无活动会话，不保证输出写入成功。shutdown 或 ROS 关闭时也可能没有最终 IDLE 消息，须结合进程退出、日志及文件确认。Xtreme1 保存失败可留下部分帧，使用 dataset check 检查文件集合。对于 raw，检查 `raw_recordings/recordings.jsonl` 中每段 `closed: true`、`meets_target: true`、`error: null`、`duration_sec` 以及对应组索引和定位覆盖；正常结束的 Session 也可能没有达标片段。短片段保留供诊断，nuScenes 导出仅处理满足验收条件的片段，并可能再排除无法补偿的组。门控和保存统计位于 `session_summary.json` 的 `metrics.performance`，不属于 ROS 状态 JSON。输出格式见 [运行参考](architecture.md#4-数据与文件)，诊断工具见 [工具指南](../tools/README.md)。
+
+
+## ROS1 控制传输
+
+Noetic/Python 3.8 使用 rospy，Humble/Python 3.10 使用 rclpy。两端共享现有命令 topic、JSON 和 Trigger 服务语义。ROS1 状态使用 latched 发布，ROS2 状态使用 transient-local；命令发送成功均只表示异步提交。先 source 目标 ROS 环境，再执行控制命令；不同 ROS 版本之间不直接通信。

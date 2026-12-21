@@ -23,7 +23,12 @@ def sensor_message(role, message_type, stamp_ns, elapsed, image_size):
         message.car_pose.orientation.w = 1.0
         message.vel.x = 1.0
         return message
-    message.header.stamp.sec, message.header.stamp.nanosec = divmod(stamp_ns, 1_000_000_000)
+    seconds, nanos = divmod(stamp_ns, 1_000_000_000)
+    stamp = message.header.stamp
+    if hasattr(stamp, "sec"):
+        stamp.sec, stamp.nanosec = seconds, nanos
+    else:
+        stamp.secs, stamp.nsecs = seconds, nanos
     message.header.frame_id = "demo_world" if role in {"localization", "odometry"} else "demo_sensor"
     if role == "image":
         message.width, message.height = image_size
@@ -45,8 +50,8 @@ def sensor_message(role, message_type, stamp_ns, elapsed, image_size):
         message.data = b"".join(struct.pack("<fffd", x, y, z, stamp_ns / 1e9)
                                 for x, y, z in [(5, 0, 0), (6, 0.5, 0), (7, -0.5, 0)])
         message.is_dense = True
-    elif role == "vehicle_status" and hasattr(message, "current_speed"):
-        message.current_speed = 1.0
+    elif role == "vehicle_status" and (hasattr(message, "current_speed") or hasattr(message, "Current_Speed")):
+        setattr(message, "current_speed" if hasattr(message, "current_speed") else "Current_Speed", 1.0)
     elif role in {"localization", "odometry", "vehicle_status"}:
         message.header.frame_id = "demo_world"
         message.child_frame_id = "base_link"
@@ -56,7 +61,7 @@ def sensor_message(role, message_type, stamp_ns, elapsed, image_size):
     elif role == "imu":
         message.orientation.w = 1.0
     elif role == "nmea":
-        message.sentence = "$GNGGA"
+        setattr(message, "sentence" if hasattr(message, "sentence") else "data", "$GNGGA")
     return message
 
 
@@ -87,6 +92,44 @@ def serialized_media(message, point_data):
     return update
 
 
+def publish_ros1(config, calibration, args):
+    from data_collect_dag.ros_env import validate_runtime
+    from data_collect_dag.ros1_messages import import_rospy, resolve_message_class
+    validate_runtime(1)
+    rospy = import_rospy()
+    rospy.init_node("dcd_demo_source", anonymous=True, disable_signals=True)
+    keys = config.pipelines[args.pipeline].topics if args.pipeline else config.topics
+    publishers = []
+    started = time.monotonic()
+    try:
+        for key in keys:
+            spec = config.topics[key]
+            cls = resolve_message_class(spec.msg_type)
+            publisher = rospy.Publisher(spec.topic, cls, queue_size=spec.subscriber_queue_size)
+            publishers.append((spec, cls, publisher))
+        while not rospy.is_shutdown():
+            stamp = time.time_ns()
+            for spec, cls, publisher in publishers:
+                width, height = calibration["images"].get(spec.topic, {}).get("resolution", (640, 480))
+                scale = args.image_scale if args.full_size else min(1.0, 160 / width)
+                message = sensor_message(spec.role, cls, stamp, time.monotonic() - started,
+                                         (max(1, int(width * scale)), max(1, int(height * scale))))
+                if spec.role == "vehicle_status" and spec.speed_field:
+                    value = message
+                    parts = spec.speed_field.split(".")
+                    for name in parts[:-1]:
+                        value = getattr(value, name)
+                    setattr(value, parts[-1], 3.6 if spec.speed_unit == "km/h" else 1.0)
+                publisher.publish(message)
+            time.sleep(.01)
+    except KeyboardInterrupt:
+        pass
+    finally:
+        for _, _, publisher in publishers:
+            publisher.unregister()
+    return 0
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pipeline", help="publish only the selected pipeline topics")
@@ -106,6 +149,8 @@ def main():
     calibration = load_calibration(config.calibration_path)
     import numpy as np
 
+    if config.ros_version == 1:
+        return publish_ros1(config, calibration, args)
     keys = config.pipelines[args.pipeline].topics if args.pipeline else config.topics
     with ros_node("dcd_demo_source") as node:
         media, poses = [], []

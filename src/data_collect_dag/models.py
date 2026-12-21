@@ -185,6 +185,8 @@ class TopicConfig:
     qos: TopicQoS = field(default_factory=TopicQoS)
     speed_field: Optional[str] = None
     speed_unit: Optional[str] = None
+    subscriber_queue_size: int = 50
+    subscriber_buff_size_bytes: int = 16 * 1024 * 1024
 
 
 @dataclass
@@ -269,6 +271,7 @@ class AppConfig:
     calibration_path: Optional[Path] = None
     disk_storage_limit_gb: Optional[float] = None
     disk_storage_need_gb: Optional[float] = None
+    ros_version: int = 2
 
 
 @dataclass

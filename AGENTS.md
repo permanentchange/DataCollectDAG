@@ -17,7 +17,7 @@
 | 子系统 | 入口／职责 |
 | --- | --- |
 | CLI | `cli.py` 解析、分发、前后台启动及离线操作；`app.py::build_parser` 导出同一解析器 |
-| 进程互斥 | `instance_guard.py`，按 DDS 域和包含 ROS_NAMESPACE 的完整 ROS 节点名加锁 |
+| 进程互斥 | `instance_guard.py`，ROS1 按完整节点名，ROS2 按 DDS 域和包含 ROS_NAMESPACE 的完整节点名加锁 |
 | 控制客户端 | `ros_control_client.py`，匿名 ROS 节点发送命令、查询一次状态 |
 | 运行生命周期 | `app.py`、`session.py`、`dag.py` |
 | 配置与类型 | `config.py`、`models.py`、`status.py`；`config_summary.py` 生成离线摘要 |
@@ -36,7 +36,7 @@
 
 ## 开发与验证
 
-目标 Ubuntu 22.04（x86_64 / Jetson ARM64）、Python `>=3.10,<3.11` 和 ROS2 Humble。按 [README 的安装步骤](README.md#安装) 用系统 Python 创建可复用系统包的 `~/venvs/dcd`。本地安装、运行和验证均使用激活后的解释器。构建使用 `--no-build-isolation`，具体构建工具要求见 README。
+目标 Noetic/Ubuntu 20.04/Python 3.8 和 Humble/Ubuntu 22.04/Python 3.10（x86_64 / Jetson ARM64）。按 [README 的安装步骤](README.md#安装) 用系统 Python 创建可复用系统包的 `~/venvs/dcd`。本地安装、运行和验证均使用激活后的解释器。构建使用 `--no-build-isolation`，具体构建工具要求见 README。
 
 ```bash
 source "$HOME/venvs/dcd/bin/activate"
@@ -63,8 +63,8 @@ PYTHONPATH=src python3 -m data_collect_dag inspect --config demo/cfg.yaml --pipe
 
 ### 安装与资源
 
-- 基础依赖仅 NumPy、PyYAML、Pillow，不安装或导入 torch、torchvision、Ultralytics、ONNX。OpenCV 延迟导入，缺失时给出安装提示；复用系统 cv2，pip-only opencv extra 为 opencv-python>=4.2,<4.12，YOLO 保留该约束。
-- setup.bash 模式为 base、yolo、yolo-arm、dev、yolo-dev；dev 仅增加 pytest。脚本使用 PATH 上的 Python 3.10 `python`。
+- 基础依赖为 NumPy、PyYAML、Pillow，Python 3.8 另含 rospkg，不安装或导入 torch、torchvision、Ultralytics、ONNX。OpenCV 延迟导入，缺失时给出安装提示；复用系统 cv2，pip-only opencv extra 为 opencv-python>=4.2,<4.12，YOLO 保留该约束。
+- setup.bash 模式为 base、yolo、yolo-arm、dev、yolo-dev；dev 仅增加 pytest。脚本使用 PATH 上的 Python 3.8 或 3.10 `python`。
 - Jetson yolo-arm 先解析两份本地 wheel，再卸载包，--no-deps 安装 torch/torchvision，后续依赖解析约束到精确本地文件。禁止远端 wheel 回退。psutil==6.1.1 用 --no-binary=psutil 源码编译，需要 C 编译器及 Python 开发头文件；远端 pip 安装须同时显式提供两份 wheel 及该参数，extra 不扫描目录或强制源码编译。
 - init 的车辆 ID 不区分大小写，省略则导出全部标定、选择 SA4；标定及 demo 模型引用为绝对路径。force 保留无关文件、其他标定和权重。打包仅收录模板，不包含权重、bag、采集输出或仓库工具。同步修改 __version__ 和 setup.cfg 才能变更版本。
 
@@ -72,7 +72,7 @@ PYTHONPATH=src python3 -m data_collect_dag inspect --config demo/cfg.yaml --pipe
 
 - run launch、inspect、clean 必须提供 --config；clean 另需 --keep-days。launch 创建进程并默认 init；run start NAME 控制已有进程，无实例时失败；裸 run 显示帮助返回 0。pause/resume/stop 位于 run，status/shutdown 位于根级。
 - 参数置于叶子命令后。--background 和隐藏 --instance-lock-fd 仅用于 launch 且互斥；--pipeline 仅用于 launch/inspect。四个 pipeline 控制及 shutdown 接受 --control-topic/--timeout，status 接受 --status-topic/--timeout，超时默认 5 秒。保持已有 topic 和 JSON 协议。
-- 每个 DDS 域和完整 ROS 节点名对应一个本机实例，包括 IDLE；构造运行时前加锁。后台以 python -m data_collect_dag run launch 继承锁描述符，仅关闭描述符，不显式解锁共享文件描述或删除锁文件。
+- ROS1 按完整节点名、ROS2 按 DDS 域和完整节点名对应一个本机实例，包括 IDLE；构造运行时前加锁。后台以 python -m data_collect_dag run launch 继承锁描述符，仅关闭描述符，不显式解锁共享文件描述或删除锁文件。
 - start 必须先验证名称再停止活动会话。ROS 关闭通知进入标准库命令队列，启动阶段关闭后不得再启动 pipeline。
 - setup 失败与正常停止共用资源释放，但保持摘要语义不同。容量准入失败不创建会话目录；目录创建后 setup 失败尝试写 setup_failed 摘要，不写样本索引；正常停止尝试写两者，失败通过日志／状态报告。
 - recent_session_status 保留最近结束结果，启动不清空；RUNNING 与先前 STOPPED 可并存。发布命令成功仅表示异步提交，IDLE 不保证输出写入成功。

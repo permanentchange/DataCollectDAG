@@ -134,18 +134,26 @@ def load_output_config(path: Path) -> Tuple[Path, Optional[float], Optional[floa
 def load_app_config(path: Path) -> AppConfig:
     raw = _read_config(path)
     _validate_structure(raw)
+    if any("raw_recording" in pipeline for pipeline in (raw.get("pipelines") or {}).values()):
+        raise ConfigError("unknown field raw_recording; use init to export the current raw DAG template")
     output_root, storage_limit, storage_need = parse_output_config(raw.get("output"))
     ros = raw.get("ros") or {}
     cache = raw.get("cache") or {}
     runtime = raw.get("runtime") or {}
     pipelines = raw.get("pipelines") or {}
     calibration = raw.get("calibration") or {}
-    topics = _parse_topics(ros.get("topics") or {})
+    raw_topics = ros.get("topics") or {}
+    versions = {2 if "/msg/" in str(topic.get("msg_type", "")) else 1 for topic in raw_topics.values()}
+    version = ros.get("version", next(iter(versions), 2))
+    if type(version) is not int or version not in (1, 2) or versions - {version}:
+        raise ConfigError("ros.version must be 1 or 2 and all message types must match it")
+    topics = _parse_topics(raw_topics, version)
     cache_policies = _parse_cache_policies(cache, topics)
     runtime_config = _parse_runtime(runtime)
     compiled_pipelines = _parse_pipelines(pipelines, topics, runtime_config)
     return AppConfig(
         config_path=path.resolve(),
+        ros_version=version,
         output_root_dir=output_root,
         disk_storage_limit_gb=storage_limit,
         disk_storage_need_gb=storage_need,
@@ -197,7 +205,7 @@ def _parse_control_config(raw_control: Dict[str, Any]) -> ControlConfig:
     return ControlConfig(**raw_control)
 
 
-def _parse_topics(raw_topics: Dict[str, Any]) -> Dict[str, TopicConfig]:
+def _parse_topics(raw_topics: Dict[str, Any], version: int = 2) -> Dict[str, TopicConfig]:
     if not raw_topics:
         raise ConfigError("ros.topics must not be empty")
     topics: Dict[str, TopicConfig] = {}
@@ -209,14 +217,20 @@ def _parse_topics(raw_topics: Dict[str, Any]) -> Dict[str, TopicConfig]:
             raise ConfigError(f"ros.topics.{topic_key}.sensor_name must be a non-empty string")
         location = f"ros.topics.{topic_key}"
         obsolete = {"subscriber_queue_size", "subscriber_buff_size_bytes"} & payload.keys()
-        if obsolete:
+        if obsolete and version == 2:
             raise ConfigError(f"{location}: replace {', '.join(sorted(obsolete))} with qos settings")
         msg_type = payload["msg_type"]
-        if not re.fullmatch(r"[a-z][a-z0-9_]*/msg/[A-Z][A-Za-z0-9]*", msg_type):
-            raise ConfigError(f"{location}.msg_type must use ROS2 package/msg/Type format")
+        pattern = r"[a-z][a-z0-9_]*/msg/[A-Z][A-Za-z0-9]*" if version == 2 else r"[a-z][a-z0-9_]*/[A-Za-z][A-Za-z0-9_]*"
+        if not re.fullmatch(pattern, msg_type):
+            raise ConfigError(f"{location}.msg_type must use ROS2 package/msg/Type format" if version == 2 else f"{location}.msg_type must use ROS1 package/Type format")
         role = payload["role"]
         if role not in ("image", "pointcloud", "imu", "odometry", "localization", "vehicle_status", "nmea"):
             raise ConfigError(f"{location}.role is unsupported: {role}")
+        if version == 1 and "qos" in payload:
+            raise ConfigError(f"{location}: qos requires ROS2")
+        for field in ("subscriber_queue_size", "subscriber_buff_size_bytes"):
+            if field in payload and (type(payload[field]) is not int or payload[field] < 1):
+                raise ConfigError(f"{location}.{field} must be a positive integer")
         qos = _mapping(payload.get("qos"), f"{location}.qos")
         unknown = qos.keys() - {"depth", "reliability", "durability"}
         if unknown:
@@ -232,6 +246,8 @@ def _parse_topics(raw_topics: Dict[str, Any]) -> Dict[str, TopicConfig]:
             raise ConfigError(f"{location}.qos.durability must be volatile or transient_local")
         speed_field = payload.get("speed_field")
         speed_unit = payload.get("speed_unit")
+        if version == 1 and msg_type == "vcu_msgs/ICCPStatus" and speed_field is None:
+            speed_field, speed_unit = "Current_Speed", "m/s"
         if role == "vehicle_status":
             if not isinstance(speed_field, str) or not re.fullmatch(r"[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*", speed_field, re.ASCII):
                 raise ConfigError(f"{location}.speed_field must be a dotted field path")
@@ -242,6 +258,8 @@ def _parse_topics(raw_topics: Dict[str, Any]) -> Dict[str, TopicConfig]:
         topics[topic_key] = TopicConfig(
             topic_key=topic_key, topic=payload["topic"], msg_type=msg_type, role=role,
             sensor_name=sensor_name, qos=TopicQoS(depth, reliability, durability),
+            subscriber_queue_size=payload.get("subscriber_queue_size", 50),
+            subscriber_buff_size_bytes=payload.get("subscriber_buff_size_bytes", 16 * 1024 * 1024),
             speed_field=speed_field, speed_unit=speed_unit,
         )
     return topics

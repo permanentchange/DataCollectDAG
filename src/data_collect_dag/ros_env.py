@@ -88,3 +88,73 @@ def missing_topic_reason(node: Any, topic: TopicConfig) -> str:
     if all(level == QoSCompatibility.ERROR for level, _ in results):
         return "incompatible QoS: " + ", ".join(sorted({reason for _, reason in results}))
     return "no new message"
+
+
+from pathlib import Path
+import sys
+
+ROS_PYTHON_PATH = Path("/opt/ros/noetic/lib/python3/dist-packages")
+STANDARD_MSG_ROOT = Path("/opt/ros/noetic/share")
+
+
+class MessageDefinitionNotFoundError(FileNotFoundError):
+    pass
+
+
+def ensure_ros_python_path() -> None:
+    ros_python = str(ROS_PYTHON_PATH)
+    if ros_python not in sys.path and ROS_PYTHON_PATH.exists():
+        sys.path.append(ros_python)
+
+
+def resolve_message_definition_path(msg_type: str) -> Path:
+    package, name = msg_type.split("/", 1)
+    default_path = STANDARD_MSG_ROOT / package / "msg" / f"{name}.msg"
+    if default_path.exists():
+        return default_path
+    package_root = _resolve_ros_package_path(package, msg_type)
+    msg_path = package_root / "msg" / f"{name}.msg"
+    if msg_path.exists():
+        return msg_path
+    raise MessageDefinitionNotFoundError(
+        f"message definition not found for {msg_type}: ROS package '{package}' was found at {package_root}, "
+        f"but message file was missing: {msg_path}. Rebuild/install the package and source its setup.bash before running data_collect_dag."
+    )
+
+
+def _resolve_ros_package_path(package: str, msg_type: str) -> Path:
+    try:
+        import rospkg
+    except Exception as exc:
+        raise MessageDefinitionNotFoundError(
+            f"message definition not found for {msg_type}: rospkg is unavailable ({exc}). "
+            "Install runtime dependencies and source the ROS environment before running data_collect_dag."
+        ) from exc
+    try:
+        return Path(rospkg.RosPack().get_path(package))
+    except rospkg.ResourceNotFound as exc:
+        raise MessageDefinitionNotFoundError(
+            f"message definition not found for {msg_type}: ROS package '{package}' was not found. "
+            "Install/build the package and source its setup.bash before running data_collect_dag."
+        ) from exc
+
+
+def select_ros_version(version=None) -> int:
+    """Offline selection; never import either middleware."""
+    value = version if version is not None else os.environ.get("ROS_VERSION")
+    if value is None:
+        value = {"noetic": 1, "humble": 2}.get(os.environ.get("ROS_DISTRO"))
+    if value is None:
+        value = 1 if sys.version_info[:2] == (3, 8) else 2
+    if isinstance(value, bool) or str(value) not in ("1", "2"):
+        raise ValueError("ROS version must be 1 or 2")
+    return int(value)
+
+
+def validate_runtime(version=None) -> int:
+    version = select_ros_version(version)
+    distro, python = {1: ("noetic", (3, 8)), 2: ("humble", (3, 10))}[version]
+    if (os.environ.get("ROS_VERSION") != str(version)
+            or os.environ.get("ROS_DISTRO") != distro or sys.version_info[:2] != python):
+        raise RuntimeError(f"ROS{version} requires Python {python[0]}.{python[1]}; source /opt/ros/{distro}/setup.bash and activate its Python environment")
+    return version

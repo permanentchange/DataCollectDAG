@@ -97,7 +97,7 @@ def test_sdist_wheel_and_offline_demo_export(tmp_path):
         metadata = Parser().parsestr(distribution.read(metadata_file).decode("utf-8"))
         assert metadata["Name"] == "data-collect-dag"
         assert metadata["Version"] == version
-        assert set(metadata["Requires-Python"].split(",")) == {">=3.10", "<3.11"}
+        assert set(metadata["Requires-Python"].split(",")) == {">=3.8", "<3.11", "!=3.9.*"}
         assert {extra.replace("_", "-") for extra in metadata.get_all("Provides-Extra")} == {"base", "opencv", "yolo", "yolo-arm", "dev", "yolo-dev"}
         entry_points = next(name for name in distribution.namelist() if name.endswith(".dist-info/entry_points.txt"))
         assert "data_collect_dag = data_collect_dag.cli:main" in distribution.read(entry_points).decode("utf-8")
@@ -279,7 +279,7 @@ def test_vcs_install_replaces_lower_version_without_upgrade_flag(tmp_path):
     fixtures = tmp_path / "fixtures"
     fixtures.mkdir()
     for name, release in [("numpy", "1.23.5"), ("PyYAML", "5.3.1"), ("Pillow", "9.3.0"),
-                          ("UNKNOWN", "0.0.0")]:
+                          ("rospkg", "1.6.0"), ("UNKNOWN", "0.0.0")]:
         wheel_path = fixtures / "{}-{}-py3-none-any.whl".format(name, release)
         info = "{}-{}.dist-info".format(name, release)
         with ZipFile(wheel_path, "w") as bundle:

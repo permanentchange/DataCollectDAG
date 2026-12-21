@@ -106,3 +106,8 @@ data_collect_dag tools ros record \
 | reused、blocked、Complete required groups | 识别复用、上游阻塞及媒体组的事后可匹配性，不能替代录制连续性和交付验收 |
 
 在线 `sync_miss/<topic_key>/outside_window` 表示当前缓存没有窗口内候选且最新源时间已到达或越过窗口上界；`history_evicted` 指所需范围可能已被回收，`stream_behind` 或 `no_messages` 则表示等待截止时数据尚不足。它们与事后 sync 的 outside 含义不完全相同。延长等待预算不能直接消除 outside_window，需结合源时间偏移、输入顺序和缓存覆盖判断。`pose_timeout` 与 `pose_gap` 分别需要检查定位覆盖是否及时和覆盖范围内的相邻源时间间隔。
+
+
+## 双 ROS 环境
+
+已安装的 timing、sync、record 命令依据配置的 ROS 消息类型选择后端。ROS1 使用 .bag 文件或包含 .bag 分片的目录，ROS2 使用含 metadata.yaml 的 bag 目录；bag 诊断需要相应 ROS Python 库。录包的 --output 均为新目录；ROS1 在其中写入 recording*.bag，ROS2 写入 rosbag2。--split-duration 为分片时长，--dry-run 只打印命令、不创建目录。实际运行创建目录后，失败或强制退出可能留下部分录包，工具不会删除残留。RAW Session 的 stats、export 和查看器不依赖采集端 ROS。

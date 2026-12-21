@@ -28,8 +28,11 @@ def test_source_version_matches_project_metadata():
 
 def test_runtime_dependencies_are_declared():
     requirements = metadata.requires("data-collect-dag") or []
-    names = {item.split(";")[0].split(" ")[0].split("[")[0].split(">")[0].split("<")[0].split("=")[0].strip().lower() for item in requirements if "extra ==" not in item}
-    assert names == {"numpy", "pyyaml", "pillow"}
+    names = {req.name.lower() for req in map(Requirement, requirements)
+             if req.marker is None or req.marker.evaluate({"extra": ""})}
+    import sys
+    assert names == ({"numpy", "pyyaml", "pillow", "rospkg"} if sys.version_info[:2] == (3, 8)
+                     else {"numpy", "pyyaml", "pillow"})
 
 
 def test_optional_dependency_groups_are_declared():
@@ -48,7 +51,8 @@ def test_optional_dependency_groups_are_declared():
 ])
 def test_installation_mode_dependencies(mode, expected):
     requirements = [Requirement(line) for line in metadata.requires("data-collect-dag") or []]
-    base = {requirement.name for requirement in requirements if requirement.marker is None}
+    base = {requirement.name for requirement in requirements
+            if requirement.marker is None or requirement.marker.evaluate({"extra": ""})}
     selected = {
         requirement.name for requirement in requirements
         if requirement.marker is None or _matches_extra(requirement, mode)

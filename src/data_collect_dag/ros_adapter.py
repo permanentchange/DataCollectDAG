@@ -25,6 +25,12 @@ class TopicPrecheckCancelled(RuntimeError):
 
 
 class RosAdapter:
+    def __new__(cls, topics, ros_node_name, control):
+        if cls is RosAdapter and topics and all("/msg/" not in topic.msg_type for topic in topics.values()):
+            from data_collect_dag.ros1_adapter import RosAdapter as Ros1Adapter
+            return Ros1Adapter(topics, ros_node_name, control)
+        return super().__new__(cls)
+
     def __init__(self, topics: Dict[str, TopicConfig], ros_node_name: str, control: Any) -> None:
         self._topics = dict(topics)
         self._ros_node_name = ros_node_name

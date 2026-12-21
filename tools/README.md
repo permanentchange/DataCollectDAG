@@ -304,3 +304,8 @@ PYTHONPATH=src python3 -m pytest tests/unit/test_nuscenes_viewer.py tests/unit/t
 ```
 
 测试使用小型数据集、假推理结果、时间戳和模拟生产者，不执行实车相机重启或录包，也不证明 Jetson 硬件测量精度。完整测试方式见 [README](../README.md#工具与开发)。
+
+
+## 双 ROS 环境
+
+已安装的 timing、sync、record 命令依据配置的 ROS 消息类型选择后端。ROS1 使用 .bag 文件或包含 .bag 分片的目录，ROS2 使用含 metadata.yaml 的 bag 目录；bag 诊断需要相应 ROS Python 库。录包的 --output 均为新目录；ROS1 在其中写入 recording*.bag，ROS2 写入 rosbag2。--split-duration 为分片时长，--dry-run 只打印命令、不创建目录。实际运行创建目录后，失败或强制退出可能留下部分录包，工具不会删除残留。RAW Session 的 stats、export 和查看器不依赖采集端 ROS。

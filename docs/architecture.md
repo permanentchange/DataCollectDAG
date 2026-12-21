@@ -375,3 +375,12 @@ ROS2 安装、自定义消息包、传感器 topic、标定源文件和模型权
 采集相关的 ROS 工具、RAW Session 统计和 Custom nuScenes 导出随 Python 包安装。仓库 `tools/` 下的其他工具通过源码 checkout 使用。通用点云 `cloud view` 把本地 Plotly JavaScript 嵌入 HTML；Custom nuScenes 查看器使用浏览器原生 Canvas 和 gzip 解压，不依赖 Plotly。压缩 PCD 与 YOLO 分别按需加载 Open3D 和 Ultralytics，不增加基础安装的推理依赖。Xtreme1 投影工具支持 pinhole/equidistant；Custom nuScenes 查看器按交付参数支持 opencv_pinhole、opencv_rational、opencv_fisheye。
 
 模板读取和导出实现在 `config_templates.py`。Python 接口为 `export_config_templates(destination: Path, force: bool = False, car_id: Optional[str] = None) -> Path`，返回展开用户目录并解析后的目标路径。不指定车辆时导出全部标定并选择 SA4；指定车辆时只导出对应标定，配置和模型引用改为绝对路径。覆盖前检查目标路径，每个模板文件以原子替换方式更新；无关文件、未选择车辆的标定及模型权重保留。相机标定允许为空，雷达标定仍按原内容导出；车型选择不调整 pipeline，硬件差异须由使用者修改采集配置。未知车型错误列出当前安装资源支持的车型、模板版本及更新提示。CLI 初始化成功后使用实际导出的配置显示路径、车辆和 pipeline 名称。
+
+
+## ROS1 与 ROS2 运行选择
+
+同一安装包支持 Noetic/Python 3.8 和 Humble/Python 3.10。配置可填写 `ros.version: 1` 或 `2`；省略时按所有 topic 的消息类型格式推断，不允许混用格式。静态检查不读取 ROS 环境或导入 ROS；应用启动在加载 ROS 资源和创建采集输出前检查配置、ROS_VERSION、ROS_DISTRO 与解释器是否匹配；实例锁仍在构造运行时前获取。无效组合在创建输出前失败。
+
+ROS1 topic 使用 `package/Type`，支持 `subscriber_queue_size`（默认 50）和 `subscriber_buff_size_bytes`（默认 16777216）；ROS2 topic 使用 `package/msg/Type` 和原有 QoS。两种传输配置不互相转换。ROS1 ICCPStatus 省略速度字段时使用 `Current_Speed`、m/s；新导出模板显式填写速度字段。两种时间戳都转为整数纳秒；后续同步、处理、RAW 格式版本 2、统计及导出使用同一实现。连续采集配置须使用普通 DAG、record_group 和可选 recording_gate。
+
+ROS1 后端使用 rospy，ROS2 后端使用 rclpy；仅启动选中的中间件。ROS1 实例锁保持完整节点名身份，ROS2 保持 DDS 域和完整节点名身份。ROS1 锁和旧 Noetic 程序兼容。ROS2 的 DDS QoS 和丢包事件不作为 ROS1 指标展示。

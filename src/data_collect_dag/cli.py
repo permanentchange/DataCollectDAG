@@ -35,6 +35,13 @@ def start_background(config_path: Path, pipeline_name: str, guard: InstanceGuard
 def _launch(args: argparse.Namespace) -> int:
     with InstanceGuard(load_node_name(args.config), args.instance_lock_fd) as guard:
         if args.background:
+            import yaml
+            from data_collect_dag.config import load_app_config
+            from data_collect_dag.ros_env import validate_runtime
+            raw = yaml.safe_load(args.config.read_text()) or {}
+            ros = raw.get("ros") or {}
+            if ros.get("topics") or "version" in ros:
+                validate_runtime(load_app_config(args.config).ros_version)
             return start_background(args.config, args.pipeline, guard)
         from data_collect_dag.app import AppRuntime
 
@@ -48,7 +55,7 @@ def _init(args: argparse.Namespace) -> int:
     from data_collect_dag.config import load_app_config
     from data_collect_dag.config_templates import DEFAULT_CAR_ID, export_config_templates
 
-    destination = export_config_templates(args.directory, force=args.force, car_id=args.car_id)
+    destination = export_config_templates(args.directory, force=args.force, car_id=args.car_id, ros_version=args.ros_version)
     config = load_app_config(destination / "cfg.yaml")
     config_car = DEFAULT_CAR_ID if args.car_id is None else args.car_id.lower()
     print(f"configuration templates exported to {destination}")
@@ -119,6 +126,7 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command", required=True)
     init = commands.add_parser("init", help="export bundled configuration templates offline")
     init.add_argument("directory", type=Path, metavar="DIR")
+    init.add_argument("--ros-version", type=int, choices=(1, 2), help="target ROS version; default: sourced ROS or Python version")
     init.add_argument("--car-id", metavar="CAR_ID", help="case-insensitive car ID; omitted: export all cars and select sa4")
     init.add_argument("--force", action="store_true", help="overwrite configuration template files")
     init.set_defaults(handler=_init)

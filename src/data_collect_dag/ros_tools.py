@@ -88,13 +88,13 @@ def add_ros_tools(parser: argparse.ArgumentParser) -> None:
     stats_parser.add_argument("--summary-only", action="store_true", help="omit the per-recording table")
     stats_parser.set_defaults(handler=stats_session)
 
-    ros = groups.add_parser("ros", help="ROS2 diagnostics and bag capture")
+    ros = groups.add_parser("ros", help="ROS diagnostics and bag capture")
     commands = ros.add_subparsers(dest="ros_tool")
     ros.set_defaults(handler=lambda _: ros.print_help() or 0)
     for name, help_text in (
         ("sync", "analyze source-time synchronization"),
         ("timing", "measure per-topic timestamps, frequency and gaps"),
-        ("record", "record raw ROS2 messages using rosbag2"),
+        ("record", "record raw messages using rosbag or rosbag2"),
     ):
         leaf = commands.add_parser(name, help=help_text, description=help_text)
         leaf.add_argument("--config", type=Path, required=True, metavar="CFG")
@@ -109,7 +109,7 @@ def add_ros_tools(parser: argparse.ArgumentParser) -> None:
             continue
         source = leaf.add_mutually_exclusive_group()
         source.add_argument("--duration", type=_positive, metavar="SEC", help="live observation time (default: 10)")
-        source.add_argument("--bag", type=Path, metavar="DIR", help="read a recorded rosbag2 directory")
+        source.add_argument("--bag", type=Path, metavar="PATH", help="read a ROS1 bag file/directory or ROS2 bag directory")
         leaf.add_argument("--json", type=Path, metavar="PATH", help="write the complete JSON report")
         leaf.add_argument("--reset-ms", type=_positive, default=1000, metavar="MS",
                           help="minimum backward jump classified as a reset (default: 1000)")
@@ -248,16 +248,30 @@ def record(args: argparse.Namespace) -> int:
     output = args.output.expanduser()
     command = ["ros2", "bag", "record", "--storage", "sqlite3", "--node-name", f"dcd_record_{uuid4().hex}",
                "--output", str(output), "--max-bag-duration", str(args.split_duration), *names]
+    if config.ros_version == 1:
+        from data_collect_dag.ros1_observe import record_command
+        command = record_command(output, args.split_duration, names)
     print(shlex.join(command), flush=True)
     if args.dry_run:
         return 0
     if output.exists() or output.is_symlink():
         raise ValueError(f"bag output already exists: {output}")
-    import_ros_module("ros2bag")
+    from data_collect_dag.ros_env import validate_runtime
+    validate_runtime(config.ros_version)
+    if config.ros_version == 1:
+        from data_collect_dag.ros1_messages import import_rospy
+        import_rospy()
+        output.mkdir(parents=True)
+    else:
+        import_ros_module("ros2bag")
     code = run_child(command)
     if code != 0:
         return code if code > 0 else 128 - code
-    _verify_bag(output)
+    if config.ros_version == 1:
+        from data_collect_dag.ros1_observe import verify_bag
+        verify_bag(output)
+    else:
+        _verify_bag(output)
     return 0
 
 
