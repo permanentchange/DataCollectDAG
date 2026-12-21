@@ -12,6 +12,8 @@ import tarfile
 from zipfile import ZipFile
 
 from packaging.requirements import Requirement
+import pytest
+import yaml
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -239,7 +241,8 @@ assert not blocked.intersection(sys.modules)
     run(["-c", script], tmp_path)
 
 
-def test_vcs_install_replaces_lower_version_without_upgrade_flag(tmp_path):
+@pytest.mark.parametrize("previous_version,missing_cars", [("0.7.0", True), ("0.8.0", False)])
+def test_vcs_install_replaces_lower_version_without_upgrade_flag(tmp_path, previous_version, missing_cars):
     source = tmp_path / "source"
     _copy_source(source)
     project = source / "setup.cfg"
@@ -247,14 +250,19 @@ def test_vcs_install_replaces_lower_version_without_upgrade_flag(tmp_path):
     current_project = project.read_text(encoding="utf-8")
     current_package = package.read_text(encoding="utf-8")
     version = _project_version()
-    # Simulate 0.7.0 before lidar-only templates were added.
+    # Exercise both calibration additions and a pipeline-only template update.
+    demo_path = source / "demo/cfg.yaml"
+    current_demo = demo_path.read_bytes()
+    previous_demo = yaml.safe_load(current_demo)
+    previous_demo["pipelines"].pop("lidar_only")
+    demo_path.write_text(yaml.safe_dump(previous_demo, sort_keys=False), encoding="utf-8")
     added_calibrations = {}
-    for car in LIDAR_ONLY_CARS:
+    for car in LIDAR_ONLY_CARS if missing_cars else ():
         path = source / "demo/calibration" / car / "cali.json"
         added_calibrations[path] = path.read_bytes()
         shutil.rmtree(path.parent)
-    project.write_text(current_project.replace('version = {}'.format(version), 'version = 0.7.0'), encoding="utf-8")
-    package.write_text(current_package.replace('__version__ = "{}"'.format(version), '__version__ = "0.7.0"'), encoding="utf-8")
+    project.write_text(current_project.replace('version = {}'.format(version), 'version = {}'.format(previous_version)), encoding="utf-8")
+    package.write_text(current_package.replace('__version__ = "{}"'.format(version), '__version__ = "{}"'.format(previous_version)), encoding="utf-8")
     env = os.environ.copy()
     env.pop("PYTHONPATH", None)
     env["PIP_NO_INDEX"] = "1"
@@ -305,9 +313,13 @@ import data_collect_dag
 assert data_collect_dag.__version__ == metadata.version("data-collect-dag") == sys.argv[1]
 assert str(Path(data_collect_dag.__file__).resolve()).startswith(str(Path(sys.prefix).resolve()) + "/")
 '''
-    run([python, "-c", verify, "0.7.0"])
-    run([python, "-c", 'from data_collect_dag.config_templates import available_car_ids, read_templates; '
-         'assert "sa15" not in available_car_ids(read_templates())'])
+    run([python, "-c", verify, previous_version])
+    run([python, "-c", 'import yaml; from data_collect_dag.config_templates import read_templates; '
+         'assert "lidar_only" not in yaml.safe_load(read_templates()["cfg.yaml"])["pipelines"]'])
+    if missing_cars:
+        run([python, "-c", 'from data_collect_dag.config_templates import available_car_ids, read_templates; '
+             'assert "sa15" not in available_car_ids(read_templates())'])
+    demo_path.write_bytes(current_demo)
     project.write_text(current_project, encoding="utf-8")
     package.write_text(current_package, encoding="utf-8")
     for path, payload in added_calibrations.items():
@@ -323,7 +335,7 @@ assert str(Path(data_collect_dag.__file__).resolve()).startswith(str(Path(sys.pr
     assert "inspect" in help_text
     assert "--car-id CAR_ID" in run([python, "-m", "data_collect_dag", "init", "--help"])
     destination = tmp_path / "exported"
-    run([python, "-m", "data_collect_dag", "init", "--car-id", "sa15", str(destination)])
+    run([python, "-m", "data_collect_dag", "init", "--car-id", "sa15", "--ros-version", "1", str(destination)])
     assert {path.name for path in (destination / "calibration").iterdir()} == {"sa15"}
     run([python, "-c", r'''
 import sys
@@ -333,7 +345,11 @@ from data_collect_dag.app import load_calibration
 from data_collect_dag.config_templates import available_car_ids, read_templates
 root = Path(sys.argv[1])
 assert set(sys.argv[2:]).issubset(available_car_ids(read_templates()))
-calibration_path = load_app_config(root / "cfg.yaml").calibration_path
+config = load_app_config(root / "cfg.yaml")
+assert config.ros_version == 1
+assert config.pipelines["lidar_only"].main_source == "top_lidar"
+assert len(config.pipelines["lidar_only"].topics) == 5
+calibration_path = config.calibration_path
 assert calibration_path == root / "calibration/sa15/cali.json"
 calibration = load_calibration(calibration_path)
 assert calibration["images"] == {} and len(calibration["pointclouds"]) == 5

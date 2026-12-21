@@ -67,6 +67,7 @@ PYTHONPATH=src python3 -m data_collect_dag inspect --config demo/cfg.yaml --pipe
 - setup.bash 模式为 base、yolo、yolo-arm、dev、yolo-dev；dev 仅增加 pytest。脚本使用 PATH 上的 Python 3.8 或 3.10 `python`。
 - Jetson yolo-arm 先解析两份本地 wheel，再卸载包，--no-deps 安装 torch/torchvision，后续依赖解析约束到精确本地文件。禁止远端 wheel 回退。psutil==6.1.1 用 --no-binary=psutil 源码编译，需要 C 编译器及 Python 开发头文件；远端 pip 安装须同时显式提供两份 wheel 及该参数，extra 不扫描目录或强制源码编译。
 - init 的车辆 ID 不区分大小写，省略则导出全部标定、选择 SA4；标定及 demo 模型引用为绝对路径。force 保留无关文件、其他标定和权重。打包仅收录模板，不包含权重、bag、采集输出或仓库工具。同步修改 __version__ 和 setup.cfg 才能变更版本。
+- 交付新的程序行为、demo pipeline、配置或标定模板时必须递增包版本，并同步 README 版本及 wheel 示例；仅提交模板文件不能保证同版本 VCS 安装替换旧资源。
 
 ### CLI、控制与会话
 
