@@ -1789,3 +1789,113 @@ pipelines:
       - [sync_rear_left_lidar, save]
       - [sync_rear_right_lidar, save]
       - [save, end]
+  # 仅保存五路原始雷达；顶置雷达为主帧，不依赖相机、定位或车速消息流。
+  lidar_only:
+    description: Capture synchronized raw point clouds from five lidars without cameras,
+      localization or speed gating.
+    main_source: top_lidar
+    topics:
+    - top_lidar
+    - front_right_lidar
+    - rear_right_lidar
+    - front_left_lidar
+    - rear_left_lidar
+    time_delay_ms: 600000
+    runtime:
+      debug: false
+      sample_workers: 4
+      node_workers: 8
+      main_frame_queue_size: 24
+      main_frame_delay_ms: 50
+      stop_timeout_sec: 60
+    continuity:
+      max_gap_ms: 150
+      target_sec: 10
+      save_queue_size: 128
+      save_buffer_mib: 4096
+      media_workers: 6
+      recover_after_sec: 2
+      recovery_interval_sec: 5
+    nodes:
+    - node_id: start
+      type: start
+    - node_id: recording_gate
+      type: recording_gate
+      config:
+        warmup_ms: 500
+    - node_id: sync_front_left_lidar
+      type: time_sync
+      inputs:
+        reference_frame: main_frame
+      outputs:
+        matched_frame: front_left_lidar
+      config:
+        source: front_left_lidar
+        min_offset_ms: -20
+        max_offset_ms: 20
+        wait_timeout_ms: 1000
+        required: true
+    - node_id: sync_front_right_lidar
+      type: time_sync
+      inputs:
+        reference_frame: main_frame
+      outputs:
+        matched_frame: front_right_lidar
+      config:
+        source: front_right_lidar
+        min_offset_ms: -20
+        max_offset_ms: 20
+        wait_timeout_ms: 1000
+        required: true
+    - node_id: sync_rear_left_lidar
+      type: time_sync
+      inputs:
+        reference_frame: main_frame
+      outputs:
+        matched_frame: rear_left_lidar
+      config:
+        source: rear_left_lidar
+        min_offset_ms: -20
+        max_offset_ms: 20
+        wait_timeout_ms: 1000
+        required: true
+    - node_id: sync_rear_right_lidar
+      type: time_sync
+      inputs:
+        reference_frame: main_frame
+      outputs:
+        matched_frame: rear_right_lidar
+      config:
+        source: rear_right_lidar
+        min_offset_ms: -20
+        max_offset_ms: 20
+        wait_timeout_ms: 1000
+        required: true
+    - node_id: save
+      type: record_group
+      inputs:
+        top_lidar: main_frame
+        front_right_lidar: front_right_lidar
+        rear_right_lidar: rear_right_lidar
+        front_left_lidar: front_left_lidar
+        rear_left_lidar: rear_left_lidar
+      config:
+        sources:
+        - top_lidar
+        - front_right_lidar
+        - rear_right_lidar
+        - front_left_lidar
+        - rear_left_lidar
+    - node_id: end
+      type: end
+    edges:
+      - [start, recording_gate]
+      - [recording_gate, sync_front_left_lidar]
+      - [recording_gate, sync_front_right_lidar]
+      - [recording_gate, sync_rear_left_lidar]
+      - [recording_gate, sync_rear_right_lidar]
+      - [sync_front_left_lidar, save]
+      - [sync_front_right_lidar, save]
+      - [sync_rear_left_lidar, save]
+      - [sync_rear_right_lidar, save]
+      - [save, end]

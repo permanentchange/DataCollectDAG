@@ -169,10 +169,11 @@ pipelines:
 | `fps_with_yolo` | 原图经 YOLO 筛选后，五路去畸变 | 运动补偿至 `base` 后合并 | `collect_demo` | 15 | 6,000 秒 |
 | `compare_motion` | 五路去畸变 | 分别运动补偿与静态转换，各自合并 | `collect_demo`、`collect_demo_no_motion` | 15 | 6,000 秒 |
 | `raw` | 五路原图 | 五路 PointCloud2 原始字段 | 完整组及独立定位 | 12 | 无 |
+| `lidar_only` | 无 | 五路 PointCloud2 原始字段 | 纯雷达完整组 | 5 | 无 |
 
 `fps_with_yolo` 对同步后的 `front_camera` 执行推理，需要 YOLO extra 和本地模型 `demo/models/yolo26m.pt`；其余 pipeline 不使用推理包。会话完成后程序保持可控制状态，不自动退出。
 
-`fps_undist_nomotion` 只需五路相机、五路雷达和 `/iccp_status` 的新消息，不要求定位、IMU、里程计或 NMEA 在线；全局 `ros.topics` 的消息类型仍须可解析。所有 demo pipeline 都预检查车速，`init` 不按速度筛选。配置不热加载，修改后须重新启动。
+`fps_undist_nomotion` 只需五路相机、五路雷达和 `/iccp_status` 的新消息，不要求定位、IMU、里程计或 NMEA 在线；全局 `ros.topics` 的消息类型仍须可解析。除 `lidar_only` 外，demo pipeline 都预检查车速，`init` 不按速度筛选。配置不热加载，修改后须重新启动。
 
 ## 3. 内置节点
 
@@ -282,6 +283,12 @@ JPEG 质量为 95。ASCII PCD 字段为 `x y z intensity has_intensity`：有效
 `record_group.inputs` 通过上下文键取各路处理结果，`config.sources` 指定对应媒体 topic key，要求非空且唯一、与输入名称集合一致；点云保留原始 PointCloud2。可在保存前插入筛选或图像处理节点，用处理后点云的 Pipeline 可连接 Xtreme1 保存节点。指定 `pose_source` 后，每组需要从最早媒体时间减 `pose_padding_ms` 到最晚媒体时间加该值的定位覆盖，轨迹内相邻源时间差不得超过 `pose_max_gap_ms`。每段独立写入覆盖所需的定位样本并去重，实际定位频率取决于输入；相邻片段的插值保护区可能引用同一源观测。每段拥有自己的局部坐标原点和 CSV。
 
 当前门控版本在按序处理出现普通同步/速度/定位失败、观测复用、媒体或主帧断层、定位断层或队列反压时，关闭周期并重置输入代次，排空已经接纳的完整组，重新预热后才允许下一段；未接纳的旧代次任务或触发切段的候选不会进入下一段。会话级错误和取消按停止流程处理。手动暂停、源时间重置或输入恢复也可结束片段并重置缓存，门控开启前等待旧任务排空。门控不补造缺失观测，不放宽同步或连续性阈值。
+
+#### 纯雷达连续采集
+
+`lidar_only` 复用连续采集机制，以顶置雷达为主帧，四路角雷达分别在主帧 ±20 ms 内匹配；每路匹配最多等待 1000 ms，缺少任一路便不保存该组。只对五路雷达进行预检查和连续性预热（500 ms），无速度门控、FPS 限频、相机或定位依赖，不执行坐标变换、融合或运动补偿。连续性间隔、目标时长、反压与输入恢复沿用 raw 的配置和语义。
+
+会话 setup 创建 RAW 元数据；成功提交完整组时，将五路 PointCloud2 原始数据及字段描述分别写入 `raw_recordings/<recording>/frames/<frame>/lidars/<sensor_name>.npz`，并写组索引；不写 JPEG 或轨迹 CSV。正常停止关闭片段并写会话摘要，失败残留遵循本节连续采集契约。目标 10 秒用于片段达标判断，不是定时切段或自动停止。此纯雷达输出用于保留原始点云；当前 Custom nuScenes 导出要求相机和定位，不能直接导出此 pipeline 的结果。
 
 #### 队列、写入和观测
 

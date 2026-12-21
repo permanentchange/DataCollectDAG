@@ -4,6 +4,34 @@ import pytest
 import yaml
 
 from data_collect_dag.config import ConfigError, load_app_config
+from data_collect_dag.config_templates import export_config_templates
+
+
+@pytest.mark.parametrize("ros_version", [1, 2])
+def test_lidar_only_template_has_only_five_lidar_inputs(tmp_path, ros_version):
+    root = export_config_templates(tmp_path, car_id="SA15", ros_version=ros_version)
+    config = load_app_config(root / "cfg.yaml")
+    pipeline = config.pipelines["lidar_only"]
+    lidars = {key for key, topic in config.topics.items() if topic.role == "pointcloud"}
+    assert config.ros_version == ros_version
+    assert pipeline.main_source == "top_lidar"
+    assert len(lidars) == 5 and set(pipeline.topics) == lidars
+    assert pipeline.successors["start"] == ["recording_gate"]
+    assert pipeline.nodes_by_id["recording_gate"].config["warmup_ms"] == 500
+    syncs = [node for node in pipeline.nodes_by_id.values() if node.node_type == "time_sync"]
+    assert {node.config["source"] for node in syncs} == lidars - {"top_lidar"}
+    for node in syncs:
+        assert node.inputs["reference_frame"] == "main_frame"
+        assert (node.config["min_offset_ms"], node.config["max_offset_ms"]) == (-20, 20)
+        assert node.config["required"] is True
+    sink = pipeline.nodes_by_id["save"]
+    assert sink.node_type == "record_group"
+    assert set(sink.config["sources"]) == set(sink.inputs) == lidars
+    assert sink.inputs["top_lidar"] == "main_frame"
+    assert "pose_source" not in sink.config
+    assert {node.node_type for node in pipeline.nodes_by_id.values()} == {
+        "start", "recording_gate", "time_sync", "record_group", "end",
+    }
 
 
 def test_fps_undist_preserves_fps_processing_and_saves_original_images():
