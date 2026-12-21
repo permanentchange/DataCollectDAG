@@ -198,7 +198,9 @@ python3 tools/toolkit.py calibration convert VEHICLE_DIR -o calibration.json
 bash tools/batch_cali_parser.sh --input-root /path/to/argus --output-root /tmp/calibration --python /usr/bin/python3 sa4 SA5
 ```
 
-单车输入包含 `camera/*.yaml`、`freespace/freespace.yaml` 及 `lidar.aux_lidar_calib_file` 指定的雷达文件。`-o/--output` 默认 `VEHICLE_DIR/cali.json`，`--indent` 默认 2；创建父目录，覆盖同名 JSON，保留 `images/pointclouds` 结构，浮点保留八位小数，打印相机／雷达数。
+单车输入需要 `freespace/freespace.yaml` 及 `lidar.aux_lidar_calib_file` 指定的雷达文件，`camera/*.yaml` 可选。相机目录不存在或目录内没有 `*.yaml` 时，输出 `"images": {}`，正常保存雷达标定并打印相机数 0；相机路径为普通文件、已有相机 YAML 内容错误或 topic 重复时仍报错。雷达配置及引用文件仍须通过校验，不回退到其他 freespace 配置路径。
+
+`-o/--output` 默认 `VEHICLE_DIR/cali.json`，`--indent` 默认 2；全部标定解析成功后创建父目录并覆盖同名 JSON，保留 `images/pointclouds` 结构，浮点保留八位小数，打印相机／雷达数。解析失败不创建输出目录、不修改已有输出；写入阶段失败可能留下目录或不完整 JSON。
 
 ### 批量标定转换
 

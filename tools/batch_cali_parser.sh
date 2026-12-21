@@ -18,6 +18,7 @@ Convert vehicle calibration directories to <output-root>/<car-id>/cali.json.
 CAR_ID is case-insensitive (e.g. sa4); source directory names use uppercase.
 Without CAR_ID, process the original 25-vehicle list: SA1, SA3-SA16, SA20-SA29.
 Existing cali.json files are overwritten. Other files are left in place.
+The camera/ directory is optional; freespace/freespace.yaml is required.
 
 Options:
   -i, --input-root DIR   Vehicle parent directory (default: <checkout>/../argus)
@@ -79,8 +80,13 @@ for car in "${cars[@]}"; do
     source_dir="$input_root/$car"
     output_path="$output_root/${car,,}/cali.json"
     printf '\n===== Processing %s =====\n' "$car"
-    if [[ ! -d "$source_dir/camera" || ! -f "$source_dir/freespace/freespace.yaml" ]]; then
-        printf 'Error: %s needs camera/ and freespace/freespace.yaml\n' "$source_dir" >&2
+    if [[ ! -d "$source_dir" ]]; then
+        printf 'Error: vehicle directory not found: %s\n' "$source_dir" >&2
+        failed+=("$car")
+        continue
+    fi
+    if [[ ! -f "$source_dir/freespace/freespace.yaml" ]]; then
+        printf 'Error: %s needs freespace/freespace.yaml\n' "$source_dir" >&2
         failed+=("$car")
         continue
     fi
