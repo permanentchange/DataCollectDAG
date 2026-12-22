@@ -224,9 +224,18 @@ def test_new_format_composes_lidar0_to_base_and_keeps_topics(tmp_path):
     assert clouds["/livox/lidar_lf"]["sensor2lidar0"]["qw"] == 1
 
 
-def test_new_format_requires_base_even_if_legacy_exists(tmp_path):
+def test_missing_new_localization_uses_legacy_with_warning(tmp_path):
     vehicle = make_vehicle(tmp_path / "SA15")
     make_new_vehicle(vehicle, with_base=False)
+    output = tmp_path / "cali.json"
+    result = convert(vehicle, output)
+    assert result.returncode == 0, result.stderr
+    assert "using legacy calibration" in result.stderr
+    assert set(json.loads(output.read_text())["pointclouds"]) == {"/rslidar_points", "/aux"}
+
+
+def test_missing_new_localization_without_legacy_preserves_output(tmp_path):
+    vehicle = make_new_vehicle(tmp_path / "SA15", with_base=False)
     output = tmp_path / "cali.json"
     output.write_text("keep")
     result = convert(vehicle, output)
@@ -279,11 +288,20 @@ def test_batch_mixed_formats_and_missing_localization(tmp_path):
     assert "Dry run: 1 ready, 1 failed" in dry.stdout
     assert not output.exists()
     assert "needs usr_param/localization.yaml" in dry.stderr
+    make_vehicle(source / "SA15")
+    dry = subprocess.run(command + ["--dry-run"], capture_output=True, text=True, timeout=20)
+    assert dry.returncode == 0, dry.stderr
+    assert "would use legacy calibration" in dry.stderr
+    assert not output.exists()
+    result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stderr
+    assert "using legacy calibration" in result.stderr
+    assert "/rslidar_points" in json.loads((output / "sa15/cali.json").read_text())["pointclouds"]
     make_new_vehicle(source / "SA15")
     dry = subprocess.run(command + ["--dry-run"], capture_output=True, text=True, timeout=20)
     assert dry.returncode == 0, dry.stderr
     assert "Dry run: 2 ready, 0 failed" in dry.stdout
-    assert not output.exists()
+    assert "/rslidar_points" in json.loads((output / "sa15/cali.json").read_text())["pointclouds"]
     result = subprocess.run(command, capture_output=True, text=True, timeout=20)
     assert result.returncode == 0, result.stderr
     assert "/rslidar_points" in json.loads((output / "sa3/cali.json").read_text())["pointclouds"]
@@ -381,3 +399,63 @@ def test_new_pair_takes_precedence_over_legacy(tmp_path):
     assert result.returncode == 0, result.stderr
     clouds = json.loads(output.read_text())["pointclouds"]
     assert "/tanway/scope" in clouds and "/rslidar_points" not in clouds
+
+
+@pytest.mark.parametrize("car_id", [" sa004 ", "SA4", "", None])
+def test_car_id_format_and_optional_metadata(tmp_path, car_id):
+    vehicle = make_new_vehicle(tmp_path / "SA4")
+    path = vehicle / "usr_param/lidar_extrinsic.json"
+    data = json.loads(path.read_text())
+    if car_id is None:
+        del data["car_id"]
+    else:
+        data["car_id"] = car_id
+    path.write_text(json.dumps(data))
+    output = tmp_path / "cali.json"
+    result = convert(vehicle, output)
+    assert result.returncode == 0, result.stderr
+    assert "/tanway/scope" in json.loads(output.read_text())["pointclouds"]
+    if not car_id:
+        assert "car_id missing or empty" in result.stderr
+
+
+def test_car_id_mismatch_reports_values_and_requires_explicit_override(tmp_path):
+    source = tmp_path / "argus"
+    vehicle = make_new_vehicle(make_vehicle(source / "SA4"))
+    path = vehicle / "usr_param/lidar_extrinsic.json"
+    data = json.loads(path.read_text())
+    data["car_id"] = "SA6"
+    path.write_text(json.dumps(data))
+    output = tmp_path / "output"
+    existing = output / "sa4/cali.json"
+    existing.parent.mkdir(parents=True)
+    existing.write_text("keep")
+    command = ["bash", str(ROOT / "tools/batch_cali_parser.sh"), "-i", str(source),
+               "-o", str(output), "--python", sys.executable, "SA4"]
+    result = subprocess.run(command, capture_output=True, text=True, timeout=20)
+    assert result.returncode == 1
+    assert "JSON='SA6', directory='SA4'" in result.stderr
+    assert "--allow-car-id-mismatch" in result.stderr
+    assert existing.read_text() == "keep"
+    result = subprocess.run(command + ["--allow-car-id-mismatch", "--dry-run"],
+                            capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0
+    assert "--allow-car-id-mismatch" in result.stdout
+    assert existing.read_text() == "keep"
+    result = subprocess.run(command + ["--allow-car-id-mismatch"],
+                            capture_output=True, text=True, timeout=20)
+    assert result.returncode == 0, result.stderr
+    assert "explicitly accepted" in result.stderr
+    assert "/tanway/scope" in json.loads(existing.read_text())["pointclouds"]
+
+
+def test_invalid_new_localization_does_not_fall_back_to_legacy(tmp_path):
+    vehicle = make_new_vehicle(make_vehicle(tmp_path / "SA4"))
+    (vehicle / "usr_param/localization.yaml").write_text("extrinsics: [")
+    output = tmp_path / "cali.json"
+    output.write_text("keep")
+    result = convert(vehicle, output)
+    assert result.returncode != 0
+    assert "invalid localization YAML" in result.stderr
+    assert "using legacy calibration" not in result.stderr
+    assert output.read_text() == "keep"

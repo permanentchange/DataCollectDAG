@@ -264,7 +264,9 @@ python3 tools/toolkit.py calibration convert VEHICLE_DIR -o calibration.json
 bash tools/batch_cali_parser.sh --input-root /path/to/argus --output-root /tmp/calibration --python "$HOME/venvs/dcd/bin/python3" sa4 SA5
 ```
 
-单车优先读取 `usr_param/lidar_extrinsic.json` 和 `usr_param/localization.yaml`（新版），仅当新版雷达 JSON 不存在时才读取 `freespace/freespace.yaml` 及 `lidar.aux_lidar_calib_file`（旧版）。新版雷达 JSON 存在但任一新版文件缺失或内容错误时直接失败，不回退旧版；`usr_param/freespace.yaml` 的车体范围参数不用于标定转换。`camera/*.yaml` 可选。相机目录不存在或没有 YAML 时输出 `"images": {}`；相机路径为普通文件、相机 YAML 内容错误或 topic 重复时仍报错。
+单车优先读取完整的 `usr_param/lidar_extrinsic.json` 和 `usr_param/localization.yaml`（新版）。新版雷达 JSON 不存在时使用 `freespace/freespace.yaml` 及 `lidar.aux_lidar_calib_file`（旧版）；新版 JSON 存在但新版 localization 文件缺失时，若同车旧版标定存在则打印警告并使用旧版，旧版也不存在则失败。已存在的新版文件类型错误或内容无效时不回退旧版；`usr_param/freespace.yaml` 的车体范围参数不用于标定转换。`camera/*.yaml` 可选。相机目录不存在或没有 YAML 时输出 `"images": {}`；相机路径为普通文件、相机 YAML 内容错误或 topic 重复时仍报错。
+
+新版 JSON 的 `car_id` 是来源校验元数据：缺失、null 或空字符串时警告并以车辆目录为准；字符串大小写、首尾空白和 SA 编号前导零不影响匹配。非空 ID 不匹配时默认报错，显示 JSON 值与目录名；仅在人工核实标定确实属于该车辆后，才可显式使用 `--allow-car-id-mismatch`，此时仍打印警告并保持全部外参校验。不要对未经核实的车辆批量跳过校验。
 
 新版按 `lidars[].id == 0` 找参考雷达，不依赖数组顺序；每路使用 JSON 中的实际 `topic`（如 `/tanway/scope`），其余雷达的 `extrinsic_to_lidar0.t_xyz`（米）与 `q_wxyz` 组成到参考雷达的刚体变换。四元数归一化后计算旋转，输出沿用 `pointclouds.<topic>.sensor2base`，辅助雷达另保存 `sensor2lidar0` 位姿。主雷达到车体的外参读取同车 `usr_param/localization.yaml` 的 `extrinsics.sensors.lidar_main`：要求 `extrinsics.schema_version: 2`、`parent_frame: base_link`、非空且不同于 `base_link` 的 `child_frame`，使用 `xyz_m`（米）和 `quaternion_xyzw`（注意与 JSON 的 `q_wxyz` 顺序不同）。该 `child_frame` 是定位配置中的逻辑主雷达坐标系名称，不要求等于 JSON 中的 ROS `frame_id`。ID 0 直接使用此矩阵，其余雷达按 `T_base_lidar = T_base_lidar0 @ T_lidar0_lidar` 组合。只读取 `lidar_main`，不使用 `imu`、`rtk`、`lidar.base_match`、根目录或 `common_param` 的 localization 配置。缺少外参或标定不合法时失败，不默认单位矩阵。更换主雷达 topic 后还须核对采集 YAML 中的 topic、标定引用与物理雷达一致，不自动建立旧 topic 别名。
 
@@ -278,7 +280,8 @@ bash tools/batch_cali_parser.sh --input-root /path/to/argus --output-root /tmp/c
 | `-i`、`--input-root DIR` | checkout 的相邻 `argus` 目录 |
 | `-o`、`--output-root DIR` | checkout 的 `demo/calibration` |
 | `--python PATH` | python3 |
-| `--dry-run` | 检查来源目录、新旧标定文件及新版 localization.yaml 文件是否存在，并打印命令；不运行 Python、不写输出 |
+| `--allow-car-id-mismatch` | 仅在核实标定归属后显式允许新版 JSON 的非空车辆 ID 不匹配，仍打印警告 |
+| `--dry-run` | 检查来源目录及新旧标定文件是否齐备，提示旧版回退并打印命令；不运行 Python、不写输出，不校验 `car_id` 或外参内容 |
 
 来源子目录使用大写车辆名，输出为 `<output-root>/<小写 car-id>/cali.json`；相对路径按调用者工作目录解析。默认车辆列表是转换目标，不代表随包已有标定。覆盖已有输出，保留无关文件；逐车失败继续，最终有失败返回 1，参数错误返回 2。预演不检查标定内容及依赖。
 

@@ -2,6 +2,8 @@
 
 import argparse
 import json
+import re
+import sys
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -247,13 +249,33 @@ def load_lidar0_to_base(path: Path) -> np.ndarray:
     return pose_to_matrix(tx, ty, tz, qw, qx, qy, qz)
 
 
-def parse_lidar_extrinsics(path: Path, lidar0_to_base: np.ndarray) -> Dict[str, Any]:
+def _canonical_car_id(value: str) -> str:
+    value = value.strip().upper()
+    match = re.fullmatch(r"SA0*([1-9][0-9]*)", value)
+    return "SA" + match.group(1) if match else value
+
+
+def _check_car_id(path: Path, car_id: Any, allow_mismatch: bool) -> None:
+    expected = path.parent.parent.name
+    if car_id is None or (isinstance(car_id, str) and not car_id.strip()):
+        print(f"warning: {path}: car_id missing or empty; using vehicle directory {expected!r}",
+              file=sys.stderr)
+        return
+    if isinstance(car_id, str) and _canonical_car_id(car_id) == _canonical_car_id(expected):
+        return
+    message = f"{path}: car_id mismatch: JSON={car_id!r}, directory={expected!r}"
+    if not allow_mismatch:
+        raise ValueError(message + "; use --allow-car-id-mismatch only after verifying the calibration belongs to this vehicle")
+    print("warning: " + message + "; explicitly accepted by --allow-car-id-mismatch",
+          file=sys.stderr)
+
+
+def parse_lidar_extrinsics(path: Path, lidar0_to_base: np.ndarray,
+                           allow_car_id_mismatch: bool = False) -> Dict[str, Any]:
     data = json.loads(path.read_text(encoding="utf-8"))
     if not isinstance(data, dict):
         raise ValueError(f"{path}: root must be an object")
-    car_id = data.get("car_id")
-    if not isinstance(car_id, str) or car_id.upper() != path.parent.parent.name.upper():
-        raise ValueError(f"{path}: car_id does not match vehicle directory")
+    _check_car_id(path, data.get("car_id"), allow_car_id_mismatch)
     lidars = data.get("lidars")
     if not isinstance(lidars, list) or not lidars:
         raise ValueError(f"{path}: lidars must be a non-empty list")
@@ -294,20 +316,31 @@ def parse_lidar_extrinsics(path: Path, lidar0_to_base: np.ndarray) -> Dict[str, 
     return pointclouds
 
 
-def parse_vehicle_dir(vehicle_dir: Path) -> Dict[str, Any]:
+def parse_vehicle_dir(vehicle_dir: Path, allow_car_id_mismatch: bool = False) -> Dict[str, Any]:
     camera_dir = vehicle_dir / "camera"
     freespace_path = vehicle_dir / "freespace" / "freespace.yaml"
 
     if not vehicle_dir.is_dir():
         raise NotADirectoryError(f"vehicle dir not found: {vehicle_dir}")
     new_path = vehicle_dir / "usr_param" / "lidar_extrinsic.json"
+    localization_path = new_path.with_name("localization.yaml")
     if new_path.exists() or new_path.is_symlink():
-        lidar0_to_base = load_lidar0_to_base(new_path.with_name("localization.yaml"))
-        return {
-            "images": parse_camera_dir(camera_dir),
-            "pointclouds": parse_lidar_extrinsics(new_path, lidar0_to_base),
-        }
-    if not freespace_path.exists():
+        if not new_path.is_file():
+            raise ValueError(f"invalid lidar calibration file: {new_path}")
+        if localization_path.exists() or localization_path.is_symlink():
+            lidar0_to_base = load_lidar0_to_base(localization_path)
+            return {
+                "images": parse_camera_dir(camera_dir),
+                "pointclouds": parse_lidar_extrinsics(new_path, lidar0_to_base, allow_car_id_mismatch),
+            }
+        if not freespace_path.is_file():
+            raise FileNotFoundError(
+                f"missing lidar0-to-base localization config: {localization_path}; "
+                f"legacy calibration also unavailable: {freespace_path}"
+            )
+        print(f"warning: {localization_path} missing; using legacy calibration {freespace_path}",
+              file=sys.stderr)
+    if not freespace_path.is_file():
         raise FileNotFoundError(f"no lidar calibration: expected {new_path} or {freespace_path}")
 
     images = parse_camera_dir(camera_dir)
@@ -343,6 +376,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("vehicle_dir", type=Path, help="vehicle config directory, e.g. SA1")
     parser.add_argument("-o", "--output", type=Path, default=None, help="output json path")
     parser.add_argument("--indent", type=int, default=2, help="json indent")
+    parser.add_argument("--allow-car-id-mismatch", action="store_true",
+                        help="accept a differing JSON car_id only after verifying vehicle ownership")
     return parser
 
 
@@ -351,7 +386,7 @@ def main() -> None:
     vehicle_dir = args.vehicle_dir.expanduser()
     output_path = resolve_output_path(vehicle_dir, args.output)
 
-    result = round_floats(parse_vehicle_dir(vehicle_dir))
+    result = round_floats(parse_vehicle_dir(vehicle_dir, allow_car_id_mismatch=args.allow_car_id_mismatch))
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with output_path.open("w", encoding="utf-8") as f:
