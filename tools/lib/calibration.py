@@ -211,14 +211,99 @@ def build_pointclouds_subitem(freespace_config: Dict[str, Any], lidar_ref_path: 
     return pointclouds
 
 
-def parse_vehicle_dir(vehicle_dir: Path) -> Dict[str, Any]:
+def _finite_vector(value: Any, length: int, field: str) -> np.ndarray:
+    if (not isinstance(value, list) or len(value) != length
+            or any(type(item) not in (int, float) for item in value)):
+        raise ValueError(f"{field} must contain {length} numbers")
+    result = np.asarray(value, dtype=np.float64)
+    if not np.isfinite(result).all():
+        raise ValueError(f"{field} must contain finite numbers")
+    return result
+
+
+def load_lidar0_to_base(path: Path, lidar0_is_base: bool) -> np.ndarray:
+    if lidar0_is_base:
+        if path.exists():
+            raise ValueError(f"cannot combine --lidar0-is-base with {path}")
+        return np.eye(4, dtype=np.float64)
+    if not path.is_file():
+        raise FileNotFoundError(
+            f"missing lidar0-to-base transform: {path}; provide a 4x4 JSON matrix "
+            "or use --lidar0-is-base only if lidar0 is the base frame"
+        )
+    matrix = np.asarray(json.loads(path.read_text(encoding="utf-8")), dtype=np.float64)
+    if (matrix.shape != (4, 4) or not np.isfinite(matrix).all()
+            or not np.allclose(matrix[3], [0, 0, 0, 1], atol=1e-8, rtol=0)):
+        raise ValueError(f"{path} must contain a finite 4x4 homogeneous matrix")
+    rotation = matrix[:3, :3]
+    if (not np.allclose(rotation.T @ rotation, np.eye(3), atol=1e-4, rtol=0)
+            or not np.isclose(np.linalg.det(rotation), 1.0, atol=1e-4, rtol=0)):
+        raise ValueError(f"{path} must contain a proper rotation")
+    return matrix
+
+
+def parse_lidar_extrinsics(path: Path, lidar0_to_base: np.ndarray) -> Dict[str, Any]:
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"{path}: root must be an object")
+    car_id = data.get("car_id")
+    if not isinstance(car_id, str) or car_id.upper() != path.parent.parent.name.upper():
+        raise ValueError(f"{path}: car_id does not match vehicle directory")
+    lidars = data.get("lidars")
+    if not isinstance(lidars, list) or not lidars:
+        raise ValueError(f"{path}: lidars must be a non-empty list")
+
+    pointclouds: Dict[str, Any] = {}
+    ids = set()
+    for lidar in lidars:
+        if not isinstance(lidar, dict):
+            raise ValueError(f"{path}: each lidar must be an object")
+        lidar_id = lidar.get("id")
+        if type(lidar_id) is not int or lidar_id < 0 or lidar_id in ids:
+            raise ValueError(f"{path}: invalid or duplicate lidar id {lidar_id!r}")
+        ids.add(lidar_id)
+        topic = lidar.get("topic")
+        if not isinstance(topic, str):
+            raise ValueError(f"{path}: lidar {lidar_id} requires a topic")
+        key = normalize_topic(topic)
+        if key in pointclouds:
+            raise ValueError(f"{path}: duplicate lidar topic {key}")
+        if lidar_id == 0:
+            if "extrinsic_to_lidar0" in lidar:
+                raise ValueError(f"{path}: lidar 0 must not define extrinsic_to_lidar0")
+            pointclouds[key] = {"sensor2base": lidar0_to_base.tolist()}
+            continue
+        extrinsic = lidar.get("extrinsic_to_lidar0")
+        if not isinstance(extrinsic, dict):
+            raise ValueError(f"{path}: lidar {lidar_id} requires extrinsic_to_lidar0")
+        t = _finite_vector(extrinsic.get("t_xyz"), 3, f"lidar {lidar_id}.t_xyz")
+        q = _finite_vector(extrinsic.get("q_wxyz"), 4, f"lidar {lidar_id}.q_wxyz")
+        pose = dict(zip(("tx", "ty", "tz", "qw", "qx", "qy", "qz"), (*t, *q)))
+        relative = pose_to_matrix(**pose)
+        pointclouds[key] = {
+            "sensor2base": (lidar0_to_base @ relative).tolist(),
+            "sensor2lidar0": pose,
+        }
+    if 0 not in ids:
+        raise ValueError(f"{path}: missing reference lidar id 0")
+    return pointclouds
+
+
+def parse_vehicle_dir(vehicle_dir: Path, lidar0_is_base: bool = False) -> Dict[str, Any]:
     camera_dir = vehicle_dir / "camera"
     freespace_path = vehicle_dir / "freespace" / "freespace.yaml"
 
     if not vehicle_dir.is_dir():
         raise NotADirectoryError(f"vehicle dir not found: {vehicle_dir}")
+    new_path = vehicle_dir / "usr_param" / "lidar_extrinsic.json"
+    if new_path.exists() or new_path.is_symlink():
+        lidar0_to_base = load_lidar0_to_base(new_path.with_name("lidar0_to_base.json"), lidar0_is_base)
+        return {
+            "images": parse_camera_dir(camera_dir),
+            "pointclouds": parse_lidar_extrinsics(new_path, lidar0_to_base),
+        }
     if not freespace_path.exists():
-        raise FileNotFoundError(f"freespace yaml not found: {freespace_path}")
+        raise FileNotFoundError(f"no lidar calibration: expected {new_path} or {freespace_path}")
 
     images = parse_camera_dir(camera_dir)
 
@@ -253,6 +338,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("vehicle_dir", type=Path, help="vehicle config directory, e.g. SA1")
     parser.add_argument("-o", "--output", type=Path, default=None, help="output json path")
     parser.add_argument("--indent", type=int, default=2, help="json indent")
+    parser.add_argument("--lidar0-is-base", action="store_true",
+                        help="new JSON only: explicitly use lidar0 as the existing base frame")
     return parser
 
 
@@ -261,7 +348,7 @@ def main() -> None:
     vehicle_dir = args.vehicle_dir.expanduser()
     output_path = resolve_output_path(vehicle_dir, args.output)
 
-    result = round_floats(parse_vehicle_dir(vehicle_dir))
+    result = round_floats(parse_vehicle_dir(vehicle_dir, lidar0_is_base=args.lidar0_is_base))
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with output_path.open("w", encoding="utf-8") as f:

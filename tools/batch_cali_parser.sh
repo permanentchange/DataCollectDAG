@@ -7,6 +7,7 @@ input_root="$repo_dir/../argus"
 output_root="$repo_dir/demo/calibration"
 python_bin=python3
 dry_run=false
+lidar0_is_base=false
 default_cars=(SA1 SA3 SA4 SA5 SA6 SA7 SA8 SA9 SA10 SA11 SA12 SA13 SA14 SA15 SA16 SA20 SA21 SA22 SA23 SA24 SA25 SA26 SA27 SA28 SA29)
 cars=()
 
@@ -18,12 +19,15 @@ Convert vehicle calibration directories to <output-root>/<car-id>/cali.json.
 CAR_ID is case-insensitive (e.g. sa4); source directory names use uppercase.
 Without CAR_ID, process the original 25-vehicle list: SA1, SA3-SA16, SA20-SA29.
 Existing cali.json files are overwritten. Other files are left in place.
-The camera/ directory is optional; freespace/freespace.yaml is required.
+The camera/ directory is optional. Prefer usr_param/lidar_extrinsic.json;
+otherwise use legacy freespace/freespace.yaml. New JSON requires a per-car
+usr_param/lidar0_to_base.json matrix or explicit --lidar0-is-base.
 
 Options:
   -i, --input-root DIR   Vehicle parent directory (default: <checkout>/../argus)
   -o, --output-root DIR  Output parent directory (default: <checkout>/demo/calibration)
       --python PATH     Python interpreter (default: python3)
+      --lidar0-is-base  New JSON only: explicitly use lidar0 as the existing base frame
       --dry-run         Check source directories and print commands without writing
   -h, --help            Show this help
 
@@ -48,6 +52,7 @@ while (($#)); do
             esac
             shift 2
             ;;
+        --lidar0-is-base) lidar0_is_base=true; shift ;;
         --dry-run) dry_run=true; shift ;;
         -h|--help) usage; exit 0 ;;
         --) shift; cars+=("$@"); break ;;
@@ -85,12 +90,34 @@ for car in "${cars[@]}"; do
         failed+=("$car")
         continue
     fi
-    if [[ ! -f "$source_dir/freespace/freespace.yaml" ]]; then
-        printf 'Error: %s needs freespace/freespace.yaml\n' "$source_dir" >&2
+    new_json="$source_dir/usr_param/lidar_extrinsic.json"
+    base_json="$source_dir/usr_param/lidar0_to_base.json"
+    if [[ -e "$new_json" || -L "$new_json" ]]; then
+        if [[ ! -f "$new_json" ]]; then
+            printf 'Error: invalid lidar calibration file: %s\n' "$new_json" >&2
+            failed+=("$car")
+            continue
+        fi
+        if [[ "$lidar0_is_base" == true ]]; then
+            if [[ -e "$base_json" || -L "$base_json" ]]; then
+                printf 'Error: cannot combine --lidar0-is-base with %s\n' "$base_json" >&2
+                failed+=("$car")
+                continue
+            fi
+        elif [[ ! -f "$base_json" ]]; then
+            printf 'Error: %s needs lidar0_to_base.json or explicit --lidar0-is-base\n' "$source_dir/usr_param" >&2
+            failed+=("$car")
+            continue
+        fi
+    elif [[ ! -f "$source_dir/freespace/freespace.yaml" ]]; then
+        printf 'Error: %s needs usr_param/lidar_extrinsic.json or freespace/freespace.yaml\n' "$source_dir" >&2
         failed+=("$car")
         continue
     fi
     command_args=("$python_bin" "$tool_dir/toolkit.py" calibration convert "$source_dir" -o "$output_path")
+    if [[ "$lidar0_is_base" == true ]]; then
+        command_args+=(--lidar0-is-base)
+    fi
     if [[ "$dry_run" == true ]]; then
         printf '%q ' "${command_args[@]}"
         printf '\n'

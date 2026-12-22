@@ -264,7 +264,9 @@ python3 tools/toolkit.py calibration convert VEHICLE_DIR -o calibration.json
 bash tools/batch_cali_parser.sh --input-root /path/to/argus --output-root /tmp/calibration --python "$HOME/venvs/dcd/bin/python3" sa4 SA5
 ```
 
-单车输入需要 `freespace/freespace.yaml` 及 `lidar.aux_lidar_calib_file` 指定的雷达文件，`camera/*.yaml` 可选。相机目录不存在或目录内没有 `*.yaml` 时，输出 `"images": {}`，正常保存雷达标定并打印相机数 0；相机路径为普通文件、已有相机 YAML 内容错误或 topic 重复时仍报错。雷达配置及引用文件仍须通过校验，不回退到其他 freespace 配置路径。
+单车优先读取 `usr_param/lidar_extrinsic.json`（新版），不存在才读取 `freespace/freespace.yaml` 及 `lidar.aux_lidar_calib_file`（旧版）。新版存在但内容错误时直接失败，不回退旧版；`usr_param/freespace.yaml` 的车体范围参数不用于标定转换。`camera/*.yaml` 可选。相机目录不存在或没有 YAML 时输出 `"images": {}`；相机路径为普通文件、相机 YAML 内容错误或 topic 重复时仍报错。
+
+新版按 `lidars[].id == 0` 找参考雷达，不依赖数组顺序；每路使用 JSON 中的实际 `topic`（如 `/tanway/scope`），其余雷达的 `extrinsic_to_lidar0.t_xyz`（米）与 `q_wxyz` 组成到参考雷达的刚体变换。四元数归一化后计算旋转，输出沿用 `pointclouds.<topic>.sensor2base`，辅助雷达另保存 `sensor2lidar0` 位姿。新版必须提供同车 `usr_param/lidar0_to_base.json`（一个 4×4 齐次矩阵 JSON 数组），转换公式为 `T_base_lidar = T_base_lidar0 @ T_lidar0_lidar`。仅在确认参考雷达坐标系就是现有车体、相机及定位共同使用的 base 时，才可显式传入 `--lidar0-is-base` 代替矩阵文件；两者不能同时使用。缺少外参或标定不合法时失败，不默认单位矩阵。更换主雷达 topic 后还须核对采集 YAML 中的 topic、标定引用与物理雷达一致，不自动建立旧 topic 别名。
 
 `-o/--output` 默认 `VEHICLE_DIR/cali.json`，`--indent` 默认 2；全部标定解析成功后创建父目录并覆盖同名 JSON，保留 `images/pointclouds` 结构，浮点保留八位小数，打印相机／雷达数。解析失败不创建输出目录、不修改已有输出；写入阶段失败可能留下目录或不完整 JSON。
 
@@ -276,7 +278,8 @@ bash tools/batch_cali_parser.sh --input-root /path/to/argus --output-root /tmp/c
 | `-i`、`--input-root DIR` | checkout 的相邻 `argus` 目录 |
 | `-o`、`--output-root DIR` | checkout 的 `demo/calibration` |
 | `--python PATH` | python3 |
-| `--dry-run` | 检查来源目录及 freespace 文件并打印命令，不运行 Python、不写输出 |
+| `--lidar0-is-base` | 仅新版，明确参考雷达与现有 base 坐标系相同；旧版不受影响 |
+| `--dry-run` | 检查来源目录、新旧标定文件及新版 base 矩阵文件是否存在，并打印命令；不运行 Python、不写输出 |
 
 来源子目录使用大写车辆名，输出为 `<output-root>/<小写 car-id>/cali.json`；相对路径按调用者工作目录解析。默认车辆列表是转换目标，不代表随包已有标定。覆盖已有输出，保留无关文件；逐车失败继续，最终有失败返回 1，参数错误返回 2。预演不检查标定内容及依赖。
 
