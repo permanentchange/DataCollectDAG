@@ -221,25 +221,30 @@ def _finite_vector(value: Any, length: int, field: str) -> np.ndarray:
     return result
 
 
-def load_lidar0_to_base(path: Path, lidar0_is_base: bool) -> np.ndarray:
-    if lidar0_is_base:
-        if path.exists():
-            raise ValueError(f"cannot combine --lidar0-is-base with {path}")
-        return np.eye(4, dtype=np.float64)
+def load_lidar0_to_base(path: Path) -> np.ndarray:
+    """Read the main lidar pose in base_link from the vehicle localization config."""
     if not path.is_file():
-        raise FileNotFoundError(
-            f"missing lidar0-to-base transform: {path}; provide a 4x4 JSON matrix "
-            "or use --lidar0-is-base only if lidar0 is the base frame"
-        )
-    matrix = np.asarray(json.loads(path.read_text(encoding="utf-8")), dtype=np.float64)
-    if (matrix.shape != (4, 4) or not np.isfinite(matrix).all()
-            or not np.allclose(matrix[3], [0, 0, 0, 1], atol=1e-8, rtol=0)):
-        raise ValueError(f"{path} must contain a finite 4x4 homogeneous matrix")
-    rotation = matrix[:3, :3]
-    if (not np.allclose(rotation.T @ rotation, np.eye(3), atol=1e-4, rtol=0)
-            or not np.isclose(np.linalg.det(rotation), 1.0, atol=1e-4, rtol=0)):
-        raise ValueError(f"{path} must contain a proper rotation")
-    return matrix
+        raise FileNotFoundError(f"missing lidar0-to-base localization config: {path}")
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8"))
+    except yaml.YAMLError as exc:
+        raise ValueError(f"{path}: invalid localization YAML: {exc}") from exc
+    extrinsics = data.get("extrinsics") if isinstance(data, dict) else None
+    if (not isinstance(extrinsics, dict)
+            or extrinsics.get("schema_version") != 2):
+        raise ValueError(f"{path}: expected extrinsics.schema_version: 2")
+    sensors = extrinsics.get("sensors")
+    main = sensors.get("lidar_main") if isinstance(sensors, dict) else None
+    if not isinstance(main, dict):
+        raise ValueError(f"{path}: missing extrinsics.sensors.lidar_main")
+    child = main.get("child_frame")
+    if (main.get("parent_frame") != "base_link"
+            or not isinstance(child, str) or not child.strip() or child == "base_link"):
+        raise ValueError(f"{path}: lidar_main must have parent_frame base_link and a lidar child_frame")
+    field = f"{path}: extrinsics.sensors.lidar_main"
+    tx, ty, tz = _finite_vector(main.get("xyz_m"), 3, f"{field}.xyz_m")
+    qx, qy, qz, qw = _finite_vector(main.get("quaternion_xyzw"), 4, f"{field}.quaternion_xyzw")
+    return pose_to_matrix(tx, ty, tz, qw, qx, qy, qz)
 
 
 def parse_lidar_extrinsics(path: Path, lidar0_to_base: np.ndarray) -> Dict[str, Any]:
@@ -289,7 +294,7 @@ def parse_lidar_extrinsics(path: Path, lidar0_to_base: np.ndarray) -> Dict[str, 
     return pointclouds
 
 
-def parse_vehicle_dir(vehicle_dir: Path, lidar0_is_base: bool = False) -> Dict[str, Any]:
+def parse_vehicle_dir(vehicle_dir: Path) -> Dict[str, Any]:
     camera_dir = vehicle_dir / "camera"
     freespace_path = vehicle_dir / "freespace" / "freespace.yaml"
 
@@ -297,7 +302,7 @@ def parse_vehicle_dir(vehicle_dir: Path, lidar0_is_base: bool = False) -> Dict[s
         raise NotADirectoryError(f"vehicle dir not found: {vehicle_dir}")
     new_path = vehicle_dir / "usr_param" / "lidar_extrinsic.json"
     if new_path.exists() or new_path.is_symlink():
-        lidar0_to_base = load_lidar0_to_base(new_path.with_name("lidar0_to_base.json"), lidar0_is_base)
+        lidar0_to_base = load_lidar0_to_base(new_path.with_name("localization.yaml"))
         return {
             "images": parse_camera_dir(camera_dir),
             "pointclouds": parse_lidar_extrinsics(new_path, lidar0_to_base),
@@ -338,8 +343,6 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("vehicle_dir", type=Path, help="vehicle config directory, e.g. SA1")
     parser.add_argument("-o", "--output", type=Path, default=None, help="output json path")
     parser.add_argument("--indent", type=int, default=2, help="json indent")
-    parser.add_argument("--lidar0-is-base", action="store_true",
-                        help="new JSON only: explicitly use lidar0 as the existing base frame")
     return parser
 
 
@@ -348,7 +351,7 @@ def main() -> None:
     vehicle_dir = args.vehicle_dir.expanduser()
     output_path = resolve_output_path(vehicle_dir, args.output)
 
-    result = round_floats(parse_vehicle_dir(vehicle_dir, lidar0_is_base=args.lidar0_is_base))
+    result = round_floats(parse_vehicle_dir(vehicle_dir))
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
     with output_path.open("w", encoding="utf-8") as f:

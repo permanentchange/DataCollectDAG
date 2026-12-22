@@ -197,8 +197,12 @@ def make_new_vehicle(path: Path, with_base: bool = True) -> Path:
     (params / "lidar_extrinsic.json").write_text(json.dumps(data))
     (params / "freespace.yaml").write_text("freespace:\n  self_range_front: 2.01\n")
     if with_base:
-        (params / "lidar0_to_base.json").write_text(json.dumps(
-            [[0, -1, 0, 10], [1, 0, 0, 20], [0, 0, 1, 30], [0, 0, 0, 1]]))
+        (params / "localization.yaml").write_text(yaml.safe_dump({
+            "extrinsics": {"schema_version": 2, "sensors": {"lidar_main": {
+                "parent_frame": "base_link", "child_frame": "lidar",
+                "xyz_m": [10, 20, 30], "quaternion_xyzw": [0, 0, 1, 1],
+            }}},
+        }), encoding="utf-8")
     return path
 
 
@@ -229,15 +233,6 @@ def test_new_format_requires_base_even_if_legacy_exists(tmp_path):
     assert result.returncode != 0
     assert "lidar0-to-base" in result.stderr
     assert output.read_text() == "keep"
-    result = subprocess.run(
-        [sys.executable, str(ROOT / "tools/toolkit.py"), "calibration", "convert",
-         str(vehicle), "-o", str(output), "--lidar0-is-base"],
-        capture_output=True, text=True, timeout=20,
-    )
-    assert result.returncode == 0, result.stderr
-    clouds = json.loads(output.read_text())["pointclouds"]
-    np.testing.assert_allclose(clouds["/tanway/scope"]["sensor2base"], np.eye(4))
-    np.testing.assert_allclose(np.array(clouds["/livox/lidar_rf"]["sensor2base"])[:3, 3], [2, 0, 0])
 
 
 @pytest.mark.parametrize("problem", ["missing_zero", "duplicate_id", "duplicate_topic", "zero_quaternion",
@@ -259,7 +254,10 @@ def test_invalid_new_format_preserves_existing_output(tmp_path, problem):
     elif problem == "bad_car_id":
         data["car_id"] = "SA16"
     elif problem == "bad_base":
-        (vehicle / "usr_param/lidar0_to_base.json").write_text(json.dumps(np.zeros((4, 4)).tolist()))
+        loc = vehicle / "usr_param/localization.yaml"
+        config = yaml.safe_load(loc.read_text())
+        config["extrinsics"]["sensors"]["lidar_main"]["quaternion_xyzw"] = [0, 0, 0, 0]
+        loc.write_text(yaml.safe_dump(config))
     else:
         del data["lidars"][0]["extrinsic_to_lidar0"]
     path.write_text(json.dumps(data))
@@ -269,7 +267,7 @@ def test_invalid_new_format_preserves_existing_output(tmp_path, problem):
     assert output.read_text() == "keep"
 
 
-def test_batch_mixed_formats_and_explicit_base(tmp_path):
+def test_batch_mixed_formats_and_missing_localization(tmp_path):
     source = tmp_path / "argus"
     make_vehicle(source / "SA3")
     make_new_vehicle(source / "SA15", with_base=False)
@@ -280,20 +278,106 @@ def test_batch_mixed_formats_and_explicit_base(tmp_path):
     assert dry.returncode == 1
     assert "Dry run: 1 ready, 1 failed" in dry.stdout
     assert not output.exists()
-    dry = subprocess.run(command + ["--dry-run", "--lidar0-is-base"],
-                         capture_output=True, text=True, timeout=20)
+    assert "needs usr_param/localization.yaml" in dry.stderr
+    make_new_vehicle(source / "SA15")
+    dry = subprocess.run(command + ["--dry-run"], capture_output=True, text=True, timeout=20)
     assert dry.returncode == 0, dry.stderr
     assert "Dry run: 2 ready, 0 failed" in dry.stdout
-    assert "--lidar0-is-base" in dry.stdout
     assert not output.exists()
-    result = subprocess.run(command + ["--lidar0-is-base"], capture_output=True, text=True, timeout=20)
+    result = subprocess.run(command, capture_output=True, text=True, timeout=20)
     assert result.returncode == 0, result.stderr
     assert "/rslidar_points" in json.loads((output / "sa3/cali.json").read_text())["pointclouds"]
     assert "/tanway/scope" in json.loads((output / "sa15/cali.json").read_text())["pointclouds"]
 
 
-def test_explicit_base_rejects_existing_base_matrix(tmp_path):
+@pytest.mark.parametrize("problem", ["schema", "missing_main", "parent", "child",
+                                     "xyz", "quaternion", "malformed_yaml"])
+def test_invalid_localization_does_not_overwrite_calibration(tmp_path, problem):
     vehicle = make_new_vehicle(tmp_path / "SA15")
-    parser = load_cali_parser()
-    with pytest.raises(ValueError, match="cannot combine"):
-        parser.parse_vehicle_dir(vehicle, lidar0_is_base=True)
+    loc = vehicle / "usr_param/localization.yaml"
+    data = yaml.safe_load(loc.read_text())
+    extrinsics = data["extrinsics"]
+    main = extrinsics["sensors"]["lidar_main"]
+    if problem == "schema":
+        extrinsics["schema_version"] = 1
+    elif problem == "missing_main":
+        del extrinsics["sensors"]["lidar_main"]
+    elif problem == "parent":
+        main["parent_frame"] = "lidar"
+    elif problem == "child":
+        main["child_frame"] = "base_link"
+    elif problem == "xyz":
+        main["xyz_m"] = [1, 2, float("inf")]
+    elif problem == "quaternion":
+        main["quaternion_xyzw"] = [0, 0, 1]
+    loc.write_text("extrinsics: [" if problem == "malformed_yaml" else yaml.safe_dump(data))
+    output = tmp_path / "cali.json"
+    output.write_text("keep")
+    result = convert(vehicle, output)
+    assert result.returncode != 0
+    assert output.read_text() == "keep"
+
+
+def test_sa15_calibration_with_real_layout(tmp_path):
+    # The main frame in localization is a logical alias, not the ROS frame_id.
+    vehicle = tmp_path / "SA15"
+    params = vehicle / "usr_param"
+    params.mkdir(parents=True)
+    (params / "localization.yaml").write_text("""
+extrinsics:
+  schema_version: 2
+  sensors:
+    lidar_main:
+      parent_frame: base_link
+      child_frame: lidar
+      xyz_m: [1.3373, 0.0, 1.7983]
+      quaternion_xyzw: [-0.015343275870324273, 0.010600955181365827, 0.011159137088999602, 0.9997638107544395]
+    imu:
+      parent_frame: imu
+      child_frame: base_link
+      xyz_m: [-1.473, 0.06, -0.435]
+      quaternion_xyzw: [0, 0, 0, 1]
+lidar:
+  base_match: true
+""", encoding="utf-8")
+    samples = [
+        ("lf", [0.0718111, 0.703132, -0.213762], [-0.0401901, 0.835196, 0.410295, 0.363992],
+         [1.38870146, 0.69759614, 1.56173468]),
+        ("rf", [0.078768, -0.660995, -0.178476], [-0.0258441, -0.859134, 0.357212, -0.365542],
+         [1.42727247, -0.66430498, 1.63837401]),
+        ("lb", [-1.8353, 0.681749, -0.842642], [-0.0754624, 0.341618, 0.925748, 0.143506],
+         [-0.53013691, 0.61485317, 0.97502100]),
+        ("rb", [-1.82482, -0.69027, -0.805404], [-0.0720867, -0.370634, 0.915207, -0.140814],
+         [-0.48782510, -0.75479646, 1.05377534]),
+    ]
+    lidars = [{"id": 0, "name": "tanway_scope", "topic": "/tanway/scope", "frame_id": "TanwayTP"}]
+    for idx, (name, t, q, _) in enumerate(samples, 1):
+        lidars.append({"id": idx, "name": "livox_" + name, "topic": "/livox/lidar_" + name,
+                       "frame_id": "livox_" + name, "extrinsic_to_lidar0": {"t_xyz": t, "q_wxyz": q}})
+    (params / "lidar_extrinsic.json").write_text(json.dumps({"car_id": "SA15", "lidars": lidars}))
+    output = tmp_path / "cali.json"
+    result = convert(vehicle, output)
+    assert result.returncode == 0, result.stderr
+    data = json.loads(output.read_text())
+    assert data["images"] == {}
+    clouds = data["pointclouds"]
+    assert len(clouds) == 5
+    np.testing.assert_allclose(clouds["/tanway/scope"]["sensor2base"],
+        [[0.99952619, -0.02263831, 0.02085447, 1.3373],
+         [0.02198770, 0.99928012, 0.03091590, 0.0],
+         [-0.02153934, -0.03044271, 0.99930441, 1.7983],
+         [0, 0, 0, 1]], atol=1e-8, rtol=0)
+    for name, _, _, expected in samples:
+        matrix = np.asarray(clouds["/livox/lidar_" + name]["sensor2base"])
+        np.testing.assert_allclose(matrix[:3, 3], expected, atol=1e-8, rtol=0)
+        np.testing.assert_allclose(matrix[:3, :3].T @ matrix[:3, :3], np.eye(3), atol=2e-8, rtol=0)
+
+
+def test_new_pair_takes_precedence_over_legacy(tmp_path):
+    vehicle = make_vehicle(tmp_path / "SA4")
+    make_new_vehicle(vehicle)
+    output = tmp_path / "cali.json"
+    result = convert(vehicle, output)
+    assert result.returncode == 0, result.stderr
+    clouds = json.loads(output.read_text())["pointclouds"]
+    assert "/tanway/scope" in clouds and "/rslidar_points" not in clouds
