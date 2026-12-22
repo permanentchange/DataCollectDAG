@@ -1,6 +1,6 @@
 # DataCollectDAG
 
-当前版本：`0.8.5`。
+当前版本：`0.8.6`。
 
 支持 ROS1 Noetic/Python 3.8 和 ROS2 Humble/Python 3.10 的传感器采集程序：用 YAML 定义 DAG，完成消息同步、筛选、处理和文件保存。每个实例同时运行一个 pipeline，支持前后台启动和 ROS 控制。
 
@@ -49,7 +49,7 @@ python3 -m pip install --no-build-isolation \
 ```bash
 python3 -m pip install --no-build-isolation \
   --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
-  /path/to/data_collect_dag-0.8.5-py3-none-any.whl
+  /path/to/data_collect_dag-0.8.6-py3-none-any.whl
 ```
 
 whl 包含采集程序、ROS 工具命令、demo YAML 和车辆标定模板。ROS、模型权重、采集数据和源码工具由各自环境提供。安装 whl 本身不编译项目源码，但其依赖仍需满足；这不是包含全部依赖的离线安装包。
@@ -80,7 +80,7 @@ PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple bash setup.bash base
 | `yolo-arm` | Jetson YOLO，使用指定的本地 PyTorch wheels，固定 `psutil==6.1.1` |
 | `yolo-dev` | YOLO 和 pytest |
 
-本地使用 `python3 -m pip install --no-build-isolation -e '.[yolo]'`；GitHub 使用 `'data-collect-dag[yolo] @ git+https://github.com/permanentchange/DataCollectDAG.git@feat/ros1-ros2-py38-py310'`；whl 使用 `'/path/to/data_collect_dag-0.8.5-py3-none-any.whl[yolo]'`。其他 extra 同理。YOLO extra 使用 pip OpenCV；模型权重与模型导出所需依赖另行准备。
+本地使用 `python3 -m pip install --no-build-isolation -e '.[yolo]'`；GitHub 使用 `'data-collect-dag[yolo] @ git+https://github.com/permanentchange/DataCollectDAG.git@feat/ros1-ros2-py38-py310'`；whl 使用 `'/path/to/data_collect_dag-0.8.6-py3-none-any.whl[yolo]'`。其他 extra 同理。YOLO extra 使用 pip OpenCV；模型权重与模型导出所需依赖另行准备。
 
 Jetson 可在已激活的 `dcd` 环境中从 checkout 执行。
 
@@ -281,11 +281,17 @@ data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR --dry-run
 # 雷达 topic 改名时，显式复用同一台雷达的标定（须确认物理雷达相同）
 data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR --lidar-calibration-map top_lidar=/rslidar_points
 
+# 使用核实属于采集车辆的新雷达标定重新融合，不修改原始数据
+data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR \
+  --lidar-calibration ~/data_collect_config/calibration/sa15/cali.json
+
 # 可选：只导出达到 target_sec 的 Recording
 data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR --meets-target-only
 
 python3 tools/nuscenes/viewer.py DELIVERY_DIR -o DELIVERY_DIR_viewer --open
 ```
+
+默认使用采集时的标定快照；`--lidar-calibration PATH` 可显式覆盖全部录制雷达外参，支持车辆模板和 RAW 快照 JSON，不覆盖历史相机标定。须确认新外参适用于录制时的物理安装和车体坐标系，可与 `--lidar-calibration-map` 同时使用；缺失或无效外参直接报错，不回退旧标定。报告记录雷达标定来源、绝对路径及文件 SHA-256。
 
 参数和预览交付说明见 [工具指南](tools/README.md#custom-nuscenes-导出)。
 

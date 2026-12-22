@@ -87,6 +87,8 @@ data_collect_dag tools export \
 | `--meets-target-only` | 只导出 `meets_target: true` 的 Recording；默认包含所有已关闭且无错误的 Recording，包括短片段 |
 | `--camera-map OLD=NEW` | 可重复，按录制时的相机存储名称重命名 |
 | `--lidar-name NAME` | 融合雷达目录及 channel 名，默认 `LIDAR` |
+| `--lidar-calibration PATH` | 可选，使用指定 JSON 的全部录制雷达外参，默认读取采集快照 |
+| `--lidar-calibration-map KEY=CALIBRATION_TOPIC` | 可重复，按逻辑雷达名映射到本次选用的标定 topic |
 
 采集在 `ros.topics.<key>` 下用 `topic` 指定 ROS 来源、`sensor_name` 指定存储名称；未填名称时使用 key。名称不推断安装方向，须与车辆接线及标定核对。当前格式的完整组位于 `<recording>/frames/<frame_token>/`，包含 `frame.json`、全部 `images/<sensor_name>.jpg` 和 `lidars/<sensor_name>.npz`，组索引为 `index.jsonl`，连续定位为 `odom.csv`。详细结构见 [运行参考](../docs/architecture.md#连续原始采集)。
 
@@ -110,7 +112,16 @@ data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR \
   --lidar-calibration-map top_lidar=/rslidar_points
 ```
 
-映射使用录制快照 `calibration.json` 中的外参，不修改快照或原始媒体；不自动猜测不同 topic 对应的物理雷达。重复或未知逻辑名、缺失目标标定、非有限或非 4×4 齐次矩阵均在创建输出前报错，并提示缺失项。`--camera-map` 仍只重命名相机输出，不改变标定匹配。
+默认映射使用录制快照 `calibration.json` 中的外参；指定 `--lidar-calibration PATH` 时，映射使用该文件的外参，不修改快照或原始媒体，也不自动猜测不同 topic 对应的物理雷达。支持车辆模板 `pointclouds.<topic>.sensor2base` 和 RAW 快照 `pointclouds.<topic>` 两种结构，只替换本次导出的雷达外参，相机标定仍读取原快照。指定文件须完整覆盖录制的全部雷达，缺失时不回退旧标定。重复或未知逻辑名、缺失目标标定、非有限或非 4×4 齐次矩阵均在创建输出前报错，并提示缺失项。`--camera-map` 仍只重命名相机输出，不改变标定匹配。
+
+例如 SA15 的历史 RAW 点云可以使用核实适用于采集时物理安装的新版标定重新融合：
+
+```bash
+data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR \
+  --lidar-calibration ~/data_collect_config/calibration/sa15/cali.json
+```
+
+该参数同时适用于静态融合和运动补偿；不改变原始时间戳、位姿、相机参数或同步关系。若录制 topic 与新标定 topic 不同，可同时使用 `--lidar-calibration-map`。原 Session 标定快照仍须存在。
 
 交付包括七张 JSON 数组表：`recording`、`scene`、`sensor`、`calibrated_sensor`、`sample`、`sample_data`、`ego_pose`，以及 `samples/<channel>/` 媒体。每个 recording 对应一个 scene。相机保留自己的观测时间；融合点云为二进制 PCD，坐标为参考时刻 `base_link`。位姿对应各观测时刻，四元数为 wxyz；相机外参转换为 sensor-to-base，内参按保存分辨率缩放，宽高比变化拒绝导出；`equidistant` 对应 `opencv_fisheye`。原始雷达和连续 CSV 留在采集目录。静态纯雷达交付保留这七张表，但 `calibrated_sensor.json` 和 `ego_pose.json` 为空数组；只有融合雷达的传感器与媒体记录，`sample_data` 省略 `ego_pose_token`，不生成相机目录或虚构位姿。
 
@@ -121,7 +132,10 @@ Session 模式会检查发现的所有 Recording；单段模式只检查指定 R
 | `camera_profile` | `lidar_only`、`five_camera_transition` 或 `seven` |
 | `pointcloud_processing` | `static_fusion` 或 `motion_compensated` |
 | `pointcloud_frame` | 融合点云坐标系 `base_link` |
-| `lidar_calibration_map` | 各录制逻辑雷达名实际使用的快照标定 topic |
+| `lidar_calibration_map` | 各录制逻辑雷达名实际使用的标定 topic |
+| `lidar_calibration_source` | `session_snapshot`（默认）或 `override`（指定外参文件） |
+| `lidar_calibration_path` | 本次读取的雷达标定文件绝对路径 |
+| `lidar_calibration_sha256` | 本次读取的雷达标定文件内容 SHA-256 |
 | `source_mode` | `session` 表示整段 Session，`recording` 表示单个 Recording |
 | `selected_recordings` | 本次选中的 Recording token |
 | `meets_target_only` | 是否启用了目标时长筛选 |

@@ -158,6 +158,33 @@ def test_saved_groups_export_and_preview(collection, tmp_path):
         )
     assert generate_preview(tmp_path / "delivery").is_file()
 
+    # Override only lidar extrinsics, including the motion-compensated path.
+    snapshot = session.recording.root / "calibration.json"
+    original_bytes = snapshot.read_bytes()
+    clouds = json.loads(original_bytes)["pointclouds"]
+    for matrix in clouds.values():
+        matrix[0][3] += 2.0
+    external = tmp_path / "cali.json"
+    external.write_text(json.dumps({"images": {}, "pointclouds": {
+        topic: {"sensor2base": matrix} for topic, matrix in clouds.items()
+    }}))
+    corrected = tmp_path / "corrected"
+    recalibrated = export_dataset(session.session_root, corrected, lidar_calibration=external)
+    assert recalibrated["pointcloud_processing"] == "motion_compensated"
+    assert recalibrated["saved"] == result["saved"] and not recalibrated["skipped"]
+    assert snapshot.read_bytes() == original_bytes
+    baseline = tmp_path / "delivery"
+    for name in ("calibrated_sensor.json", "ego_pose.json", "sample.json", "sample_data.json"):
+        assert (corrected / name).read_bytes() == (baseline / name).read_bytes()
+    pcds = list(baseline.rglob("*.pcd"))
+    assert len(pcds) == 4
+    for path in pcds:
+        original = np.frombuffer(path.read_bytes().split(b"DATA binary\n", 1)[1],
+                                 dtype="<f4").reshape(-1, 3)
+        updated = np.frombuffer((corrected / path.relative_to(baseline)).read_bytes().split(b"DATA binary\n", 1)[1],
+                                dtype="<f4").reshape(-1, 3)
+        np.testing.assert_allclose(updated, original + [2, 0, 0], atol=1e-5, rtol=0)
+
 
 @pytest.mark.parametrize("collection", [False, True], indirect=True)
 def test_two_long_recordings_with_blocked_media_and_out_of_order_work(collection, monkeypatch):

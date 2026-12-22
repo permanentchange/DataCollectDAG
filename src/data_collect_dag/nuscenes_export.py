@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import os
 import sys
@@ -148,10 +149,44 @@ def _calibration(recording, key, sensor, params, dimensions):
             "camera_distortion": coefficients}
 
 
+def _read_calibration(path: Path):
+    payload = path.read_bytes()
+    data = json.loads(payload)
+    if not isinstance(data, dict):
+        raise ValueError(f"calibration must be a JSON object: {path}")
+    return data, hashlib.sha256(payload).hexdigest()
+
+
+def _lidar_extrinsics(calibration, resolved):
+    clouds = calibration.get("pointclouds")
+    if not isinstance(clouds, dict):
+        raise ValueError("lidar calibration must contain a pointclouds mapping")
+    extrinsics = {}
+    for key, topic in resolved.items():
+        if topic not in clouds:
+            raise ValueError(
+                "lidar calibration missing for {} ({}); use --lidar-calibration-map "
+                "KEY=CALIBRATION_TOPIC; available: {}".format(
+                    key, topic, ", ".join(sorted(clouds))))
+        entry = clouds[topic]
+        # Accept both template cali.json entries and normalized RAW snapshots.
+        value = entry.get("sensor2base") if isinstance(entry, dict) else entry
+        try:
+            matrix = np.asarray(value, dtype=np.float64)
+        except (ValueError, TypeError, OverflowError) as exc:
+            raise ValueError("invalid lidar extrinsic: " + topic) from exc
+        if (matrix.shape != (4, 4) or not np.isfinite(matrix).all()
+                or not np.allclose(matrix[3], [0, 0, 0, 1])):
+            raise ValueError("invalid lidar extrinsic: " + topic)
+        extrinsics[key] = matrix
+    return extrinsics
+
+
 def export_dataset(source: Path, output: Path, dry_run: bool = False,
                    camera_map: Optional[Dict[str, str]] = None, lidar_name: str = "LIDAR",
                    meets_target_only: bool = False,
-                   lidar_calibration_map: Optional[Dict[str, str]] = None) -> Dict[str, Any]:
+                   lidar_calibration_map: Optional[Dict[str, str]] = None,
+                   lidar_calibration: Optional[Path] = None) -> Dict[str, Any]:
     source = source.expanduser().resolve()
     if not source.is_dir():
         raise ValueError("source directory does not exist: " + str(source))
@@ -217,23 +252,21 @@ def export_dataset(source: Path, output: Path, dry_run: bool = False,
     calibration_path = root / "calibration.json"
     if not calibration_path.is_file():
         raise ValueError("RAW session calibration not found: " + str(calibration_path))
-    calibration = _json(calibration_path)
+    calibration, snapshot_digest = _read_calibration(calibration_path)
+    lidar_path = calibration_path.resolve()
+    lidar_digest = snapshot_digest
+    lidar_params = calibration
+    if lidar_calibration is not None:
+        lidar_path = lidar_calibration.expanduser().resolve()
+        if not lidar_path.is_file():
+            raise ValueError("lidar calibration file not found: " + str(lidar_path))
+        lidar_params, lidar_digest = _read_calibration(lidar_path)
     mapping = {} if lidar_calibration_map is None else dict(lidar_calibration_map)
     unknown = set(mapping) - set(lidars)
     if unknown:
         raise ValueError("unknown captured lidar key: " + ", ".join(sorted(unknown)))
     resolved = {key: mapping.get(key, topics[key]) for key in lidars}
-    extrinsics = {}
-    for key, topic in resolved.items():
-        if topic not in calibration.get("pointclouds", {}):
-            raise ValueError(
-                "lidar calibration missing for {} ({}); use --lidar-calibration-map "
-                "KEY=CALIBRATION_TOPIC; available: {}".format(
-                    key, topic, ", ".join(sorted(calibration.get("pointclouds", {})))))
-        matrix = np.asarray(calibration["pointclouds"][topic], dtype=np.float64)
-        if matrix.shape != (4, 4) or not np.isfinite(matrix).all() or not np.allclose(matrix[3], [0, 0, 0, 1]):
-            raise ValueError("invalid lidar extrinsic: " + topic)
-        extrinsics[key] = matrix
+    extrinsics = _lidar_extrinsics(lidar_params, resolved)
     static_fusion = not cameras and not capture.get("pose_source")
     output = output.expanduser().resolve()
     if output == root or root in output.parents:
@@ -252,6 +285,9 @@ def export_dataset(source: Path, output: Path, dry_run: bool = False,
         "pointcloud_processing": "static_fusion" if static_fusion else "motion_compensated",
         "pointcloud_frame": "base_link",
         "lidar_calibration_map": resolved,
+        "lidar_calibration_source": "override" if lidar_calibration is not None else "session_snapshot",
+        "lidar_calibration_path": str(lidar_path),
+        "lidar_calibration_sha256": lidar_digest,
         "source_mode": source_mode,
         "meets_target_only": meets_target_only,
         "selected_recordings": [str(_json(path / "recording_meta.json").get("token") or path.name)
@@ -416,7 +452,8 @@ def parse_camera_map(items, option="--camera-map") -> Dict[str, str]:
 
 def run_export(source: Path, output: Path, dry_run: bool = False,
                camera_map_items=(), lidar_name: str = "LIDAR",
-               meets_target_only: bool = False, lidar_calibration_map_items=()) -> Dict[str, Any]:
+               meets_target_only: bool = False, lidar_calibration_map_items=(),
+               lidar_calibration: Optional[Path] = None) -> Dict[str, Any]:
     """Shared export entry used by the installed CLI and compatibility script."""
     return export_dataset(
         source, output, dry_run,
@@ -424,6 +461,7 @@ def run_export(source: Path, output: Path, dry_run: bool = False,
         lidar_name=lidar_name,
         meets_target_only=meets_target_only,
         lidar_calibration_map=parse_camera_map(lidar_calibration_map_items, "--lidar-calibration-map"),
+        lidar_calibration=lidar_calibration,
     )
 
 
@@ -441,6 +479,8 @@ def main() -> int:
     parser.add_argument("--dry-run", action="store_true", help="process candidates without creating output")
     parser.add_argument("--camera-map", action="append", default=[], metavar="OLD=NEW",
                         help="rename a captured camera directory and channel; repeat for multiple cameras")
+    parser.add_argument("--lidar-calibration", type=Path, metavar="PATH",
+                        help="override lidar extrinsics from a calibration JSON; keep recorded camera calibration")
     parser.add_argument("--lidar-calibration-map", action="append", default=[], metavar="KEY=CALIBRATION_TOPIC",
                         help="map a captured lidar key to a calibration topic; repeat as needed")
     parser.add_argument("--lidar-name", default="LIDAR", help="fused lidar directory and channel (default: LIDAR)")
@@ -455,7 +495,8 @@ def main() -> int:
     try:
         report = export_dataset(args.source, args.output, args.dry_run,
                                 camera_map=camera_map, lidar_name=args.lidar_name,
-                                meets_target_only=args.meets_target_only, lidar_calibration_map=lidar_map)
+                                meets_target_only=args.meets_target_only, lidar_calibration_map=lidar_map,
+                                lidar_calibration=args.lidar_calibration)
     except (ValueError, OSError, ImportError, RuntimeError) as exc:
         print("error: " + str(exc), file=sys.stderr)
         return 1

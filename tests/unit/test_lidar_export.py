@@ -1,4 +1,5 @@
 """Offline export of camera-less RAW v2 sessions, including renamed topics."""
+import hashlib
 import json
 from types import SimpleNamespace
 
@@ -63,6 +64,9 @@ def test_static_fusion_tables_coordinates_and_dry_run(raw_session, tmp_path):
     assert report['pointcloud_processing'] == 'static_fusion'
     assert report['pointcloud_frame'] == 'base_link'
     assert report['camera_profile'] == 'lidar_only'
+    assert report['lidar_calibration_source'] == 'session_snapshot'
+    assert report['lidar_calibration_path'] == str((raw_session/'calibration.json').resolve())
+    assert report['lidar_calibration_sha256'] == hashlib.sha256((raw_session/'calibration.json').read_bytes()).hexdigest()
     tables = {name: json.loads((output/(name+'.json')).read_text()) for name in TABLES}
     assert tables['ego_pose'] == tables['calibrated_sensor'] == []
     assert len(tables['sample']) == len(tables['sample_data']) == 2
@@ -146,3 +150,95 @@ def test_invalid_extrinsic_fails_before_output(raw_session, tmp_path, matrix):
     with pytest.raises(ValueError, match='invalid lidar extrinsic'):
         export(raw_session, tmp_path/'out')
     assert not (tmp_path/'out.partial').exists()
+
+
+def write_override(raw_session, path, nested=True, topic='/tanway/scope'):
+    old = json.loads((raw_session/'calibration.json').read_text())['pointclouds']
+    clouds = {}
+    for key, matrix in old.items():
+        key = topic if key == '/rslidar_points' else key
+        matrix[0][3] += 100
+        clouds[key] = {'sensor2base': matrix} if nested else matrix
+    path.write_text(json.dumps({'images': {'ignored': None}, 'pointclouds': clouds}))
+    return path
+
+
+@pytest.mark.parametrize('nested', [True, False])
+def test_override_recomputes_static_cloud_and_keeps_raw_bytes(raw_session, tmp_path, nested):
+    before = {path: hashlib.sha256(path.read_bytes()).hexdigest()
+              for path in raw_session.rglob('*') if path.is_file()}
+    override = write_override(raw_session, tmp_path/'cali.json', nested=nested)
+    output = tmp_path/'corrected'
+    dry = run_export(raw_session, output, dry_run=True, lidar_calibration=override)
+    assert not output.exists() and not output.with_suffix('.partial').exists()
+    report = run_export(raw_session, output, lidar_calibration=override)
+    assert report == dry
+    assert report['saved'] == 2 and not report['skipped']
+    assert report['lidar_calibration_source'] == 'override'
+    assert report['lidar_calibration_path'] == str(override.resolve())
+    assert report['lidar_calibration_sha256'] == hashlib.sha256(override.read_bytes()).hexdigest()
+    assert report['lidar_calibration_map']['top_lidar'] == '/tanway/scope'
+    assert json.loads(output.with_suffix('.report.json').read_text()) == report
+    for pcd in output.rglob('*.pcd'):
+        payload = pcd.read_bytes().split(b'DATA binary\n', 1)[1]
+        np.testing.assert_allclose(np.frombuffer(payload, dtype='<f4').reshape(-1, 3),
+                                   [[100+i-2, 11, 23] for i in range(5)])
+    assert len(list(output.rglob('*.pcd'))) == 2
+    assert before == {path: hashlib.sha256(path.read_bytes()).hexdigest()
+                      for path in raw_session.rglob('*') if path.is_file()}
+
+
+def test_override_combines_with_explicit_topic_mapping_for_single_recording(raw_session, tmp_path):
+    override = write_override(raw_session, tmp_path/'cali.json', topic='/new_top')
+    report = run_export(raw_session/('{:032x}'.format(1)), tmp_path/'one', dry_run=True,
+                        lidar_calibration=override,
+                        lidar_calibration_map_items=['top_lidar=/new_top'])
+    assert report['saved'] == 1 and report['source_mode'] == 'recording'
+    assert report['lidar_calibration_map']['top_lidar'] == '/new_top'
+
+
+@pytest.mark.parametrize('problem,match', [
+    ('missing_file', 'calibration file not found'),
+    ('invalid_json', 'Expecting value'),
+    ('not_object', 'JSON object'),
+    ('missing_clouds', 'pointclouds mapping'),
+    ('missing_topic', 'calibration missing'),
+    ('missing_matrix', 'invalid lidar extrinsic'),
+    ('invalid_shape', 'invalid lidar extrinsic'),
+    ('nan', 'invalid lidar extrinsic'),
+    ('last_row', 'invalid lidar extrinsic'),
+    ('nonnumeric', 'invalid lidar extrinsic'),
+])
+def test_override_errors_do_not_fall_back_or_create_output(raw_session, tmp_path, problem, match):
+    # Use an otherwise valid old mapping so any fallback would incorrectly succeed.
+    override = write_override(raw_session, tmp_path/'override.json', topic='/rslidar_points')
+    data = json.loads(override.read_text())
+    clouds = data['pointclouds']
+    if problem == 'missing_file':
+        override.unlink()
+    elif problem == 'invalid_json':
+        override.write_text('invalid')
+    elif problem == 'not_object':
+        override.write_text('[]')
+    else:
+        if problem == 'missing_clouds':
+            del data['pointclouds']
+        elif problem == 'missing_topic':
+            del clouds['/rslidar_points']
+        elif problem == 'missing_matrix':
+            clouds['/rslidar_points'] = {}
+        elif problem == 'invalid_shape':
+            clouds['/rslidar_points']['sensor2base'] = [[1]]
+        elif problem == 'nan':
+            clouds['/rslidar_points']['sensor2base'][0][0] = float('nan')
+        elif problem == 'last_row':
+            clouds['/rslidar_points']['sensor2base'][3][3] = 0
+        else:
+            clouds['/rslidar_points']['sensor2base'][0][0] = 'bad'
+        override.write_text(json.dumps(data))
+    output = tmp_path/'bad'
+    with pytest.raises(ValueError, match=match):
+        export(raw_session, output, lidar_calibration=override)
+    assert not output.exists()
+    assert not output.with_suffix('.partial').exists()
+    assert not output.with_suffix('.report.json').exists()
