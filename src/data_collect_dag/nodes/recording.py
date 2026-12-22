@@ -1,4 +1,6 @@
 """Prepare a complete output batch from the sample graph."""
+import numpy as np
+
 from data_collect_dag.models import NodeOutcome, NodeResult, PointCloudFrame
 from data_collect_dag.nodes.base import BaseNode
 from data_collect_dag.recording_files import MediaBatch
@@ -15,6 +17,24 @@ class RecordingGateNode(BaseNode):
 
 
 class RecordGroupNode(BaseNode):
+    def setup(self) -> None:
+        # RAW recordings must carry the exact extrinsics needed by their lidar topics.
+        # Reject an inconsistent snapshot before accepting any media.
+        clouds = self.session.calibration.get("pointclouds", {})
+        for key in self.config["sources"]:
+            topic = self.session.app_config.topics[key]
+            if topic.role != "pointcloud":
+                continue
+            if topic.topic not in clouds:
+                raise ValueError(
+                    f"missing pointcloud extrinsics for {key} ({topic.topic}); "
+                    "check ros.topics and calibration.path before recording"
+                )
+            matrix = np.asarray(clouds[topic.topic], dtype=np.float64)
+            if (matrix.shape != (4, 4) or not np.isfinite(matrix).all()
+                    or not np.allclose(matrix[3], [0, 0, 0, 1])):
+                raise ValueError(f"invalid pointcloud extrinsics for {key} ({topic.topic})")
+
     def run(self, sample) -> NodeOutcome:
         frames = {key: sample.get(self.inputs[key]) for key in self.config["sources"]}
         if any(frame.meta.topic_key != key for key, frame in frames.items()):

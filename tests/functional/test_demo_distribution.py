@@ -348,9 +348,13 @@ assert set(sys.argv[2:]).issubset(available_car_ids(read_templates()))
 config = load_app_config(root / "cfg.yaml")
 assert config.ros_version == 1
 assert config.pipelines["lidar_only"].main_source == "top_lidar"
+assert config.topics["top_lidar"].topic == "/tanway/scope"
 assert len(config.pipelines["lidar_only"].topics) == 5
 calibration_path = config.calibration_path
 assert calibration_path == root / "calibration/sa15/cali.json"
 calibration = load_calibration(calibration_path)
 assert calibration["images"] == {} and len(calibration["pointclouds"]) == 5
+assert "/tanway/scope" in calibration["pointclouds"]
+assert all(topic.topic in calibration["pointclouds"]
+           for topic in config.topics.values() if topic.role == "pointcloud")
 ''', str(destination), *LIDAR_ONLY_CARS])

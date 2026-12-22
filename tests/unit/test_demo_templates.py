@@ -200,6 +200,12 @@ def test_each_available_car_can_be_exported_alone(tmp_path, car_id):
     config = load_app_config(destination / "cfg.yaml")
     assert config.calibration_path == destination / "calibration" / car_id / "cali.json"
     assert_calibration_matches_source(config.calibration_path, templates[f"calibration/{car_id}/cali.json"])
+    clouds = load_calibration(config.calibration_path)["pointclouds"]
+    assert all(topic.topic in clouds for topic in config.topics.values() if topic.role == "pointcloud")
+    for pipeline in config.pipelines.values():
+        for node in pipeline.nodes_by_id.values():
+            if "sensor_topic" in node.config:
+                assert node.config["sensor_topic"] in clouds
     assert (destination / "models").is_dir()
 
 
@@ -297,3 +303,50 @@ def test_cli_selected_car_and_unknown_car_report_without_runtime(tmp_path, monke
     printed = capsys.readouterr().err
     assert "configuration export failed:" in printed and "available car IDs:" in printed
     assert not (tmp_path / "invalid").exists()
+
+
+@pytest.mark.parametrize("ros_version", [1, 2])
+def test_sa15_main_lidar_matches_calibration_in_all_pipelines(tmp_path, ros_version):
+    destination = export_config_templates(tmp_path / "sa15", car_id="SA15", ros_version=ros_version)
+    config = load_app_config(destination / "cfg.yaml")
+    assert config.ros_version == ros_version
+    assert config.topics["top_lidar"].topic == "/tanway/scope"
+    assert config.topics["top_lidar"].sensor_name == "top_lidar"
+    assert config.pipelines["lidar_only"].main_source == "top_lidar"
+    clouds = load_calibration(config.calibration_path)["pointclouds"]
+    assert "/tanway/scope" in clouds
+    assert "/rslidar_points" not in clouds
+    sensor_topics = [
+        node.config["sensor_topic"]
+        for pipeline in config.pipelines.values()
+        for node in pipeline.nodes_by_id.values()
+        if "sensor_topic" in node.config
+    ]
+    assert sensor_topics.count("/tanway/scope") == 6
+    assert "/rslidar_points" not in sensor_topics
+    assert set(sensor_topics).issubset(clouds)
+
+
+def test_switch_main_lidar_back_to_rslidar_with_force(tmp_path):
+    destination = export_config_templates(tmp_path / "demo", car_id="sa15")
+    export_config_templates(destination, car_id="sa4", force=True)
+    config = load_app_config(destination / "cfg.yaml")
+    assert config.topics["top_lidar"].topic == "/rslidar_points"
+    assert (destination / "calibration/sa15/cali.json").is_file()
+
+
+@pytest.mark.parametrize("problem", ["ambiguous", "missing"])
+def test_unclear_main_lidar_fails_before_template_writes(tmp_path, monkeypatch, problem):
+    templates = read_templates()
+    key = "calibration/sa15/cali.json"
+    payload = json.loads(templates[key])
+    if problem == "ambiguous":
+        payload["pointclouds"]["/other"] = {"sensor2base": []}
+    else:
+        payload["pointclouds"]["/tanway/scope"]["sensor2lidar0"] = {}
+    templates[key] = json.dumps(payload).encode()
+    monkeypatch.setattr("data_collect_dag.config_templates.read_templates", lambda: templates)
+    destination = tmp_path / "demo"
+    with pytest.raises(ValueError, match="exactly one main lidar"):
+        export_config_templates(destination, car_id="sa15")
+    assert not destination.exists()

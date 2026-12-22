@@ -1,4 +1,7 @@
 from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
 
 import pytest
 import yaml
@@ -47,3 +50,31 @@ def test_continuity_static_validation(tmp_path, change, message):
     path.write_text(yaml.safe_dump(payload))
     with pytest.raises(ConfigError, match=message):
         load_app_config(path)
+
+
+@pytest.mark.parametrize("pipeline_name", ["raw", "lidar_only"])
+@pytest.mark.parametrize("problem", ["missing", "shape", "nonfinite", "last_row"])
+def test_record_group_rejects_invalid_lidar_calibration(pipeline_name, problem):
+    from data_collect_dag.app import load_calibration
+    from data_collect_dag.nodes.recording import RecordGroupNode
+
+    config = load_app_config(Path("demo/cfg.yaml"))
+    calibration = load_calibration(config.calibration_path)
+    sink = next(node for node in config.pipelines[pipeline_name].nodes_by_id.values()
+                if node.node_type == "record_group")
+    session = SimpleNamespace(app_config=config, calibration=calibration)
+    node = RecordGroupNode(sink, session)
+    node.setup()
+    topic = config.topics["top_lidar"].topic
+    clouds = calibration["pointclouds"]
+    if problem == "missing":
+        del clouds[topic]
+        clouds["/different_lidar"] = np.eye(4).tolist()
+    elif problem == "shape":
+        clouds[topic] = np.eye(3).tolist()
+    elif problem == "nonfinite":
+        clouds[topic][0][0] = float("nan")
+    else:
+        clouds[topic][3][3] = 0
+    with pytest.raises(ValueError, match="pointcloud extrinsics for top_lidar"):
+        node.setup()

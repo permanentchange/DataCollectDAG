@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 import os
 import re
 import tempfile
@@ -51,7 +52,24 @@ def available_car_ids(templates: Dict[str, bytes]) -> List[str]:
     return sorted(cars)
 
 
-def _rewrite_config(payload: bytes, destination: Path, car_id: str, ros_version: Optional[int] = None) -> bytes:
+def _main_lidar_topic(payload: bytes, car_id: str) -> str:
+    """Identify the reference lidar in both supported calibration layouts."""
+    calibration = json.loads(payload)
+    clouds = calibration.get("pointclouds") if isinstance(calibration, dict) else None
+    if not isinstance(clouds, dict):
+        raise ValueError(f"calibration for {car_id} has no pointclouds mapping")
+    candidates = [
+        topic for topic, entry in clouds.items()
+        if isinstance(entry, dict) and "sensor2base" in entry
+        and "sensor2lidar0" not in entry and "sensor2rslidar" not in entry
+    ]
+    if len(candidates) != 1 or not candidates[0].startswith("/"):
+        raise ValueError(f"calibration for {car_id}: expected exactly one main lidar topic, found {candidates}")
+    return candidates[0]
+
+
+def _rewrite_config(payload: bytes, destination: Path, car_id: str,
+                    ros_version: Optional[int] = None, main_lidar_topic: Optional[str] = None) -> bytes:
     config = yaml.safe_load(payload)
     if not isinstance(config, dict):
         raise ValueError("configuration template must be a YAML mapping")
@@ -68,22 +86,35 @@ def _rewrite_config(payload: bytes, destination: Path, car_id: str, ros_version:
                 topic["subscriber_buff_size_bytes"] = 16 * 1024 * 1024
                 if topic.get("role") == "vehicle_status":
                     topic["speed_field"] = "Current_Speed"
+    old_main_topic = None
+    if main_lidar_topic is not None:
+        ros = config.get("ros")
+        if isinstance(ros, dict):
+            top_lidar = ros.get("topics", {}).get("top_lidar")
+            if isinstance(top_lidar, dict):
+                if top_lidar.get("role") != "pointcloud" or not isinstance(top_lidar.get("topic"), str):
+                    raise ValueError("template top_lidar must be a pointcloud topic")
+                old_main_topic = top_lidar["topic"]
+                top_lidar["topic"] = main_lidar_topic
+
     calibration = config.get("calibration")
     if isinstance(calibration, dict) and "path" in calibration:
         calibration["path"] = str(destination / "calibration" / car_id / "cali.json")
 
-    def rewrite_models(value: Any) -> None:
+    def rewrite_references(value: Any) -> None:
         if isinstance(value, dict):
             for key, item in value.items():
                 if key == "model_path":
                     value[key] = _demo_path(item, destination)
+                elif key == "sensor_topic" and old_main_topic is not None and item == old_main_topic:
+                    value[key] = main_lidar_topic
                 else:
-                    rewrite_models(item)
+                    rewrite_references(item)
         elif isinstance(value, list):
             for item in value:
-                rewrite_models(item)
+                rewrite_references(item)
 
-    rewrite_models(config)
+    rewrite_references(config)
     return yaml.safe_dump(config, sort_keys=False, allow_unicode=True).encode("utf-8")
 
 
@@ -117,6 +148,7 @@ def export_config_templates(destination: Path, force: bool = False, car_id: Opti
             f"installed template version: {__version__}. "
             "If the expected car is missing, update data-collect-dag in the same Python environment."
         )
+    main_lidar_topic = _main_lidar_topic(templates[f"calibration/{config_car}/cali.json"], config_car)
     files: Dict[Path, bytes] = {}
     for name, payload in templates.items():
         relative = Path(name)
@@ -133,7 +165,10 @@ def export_config_templates(destination: Path, force: bool = False, car_id: Opti
             raise ValueError(f"template destination is a directory: {target}")
         if not force and (target.exists() or target.is_symlink()):
             raise ValueError(f"configuration template already exists: {target}; choose another directory or use --force")
-        files[target] = _rewrite_config(payload, destination, config_car, ros_version) if relative.suffix in {".yaml", ".yml"} else payload
+        files[target] = (
+            _rewrite_config(payload, destination, config_car, ros_version, main_lidar_topic)
+            if relative.suffix in {".yaml", ".yml"} else payload
+        )
     models = destination / "models"
     _check_directory(models, destination)
 

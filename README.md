@@ -1,6 +1,6 @@
 # DataCollectDAG
 
-当前版本：`0.8.4`。
+当前版本：`0.8.5`。
 
 支持 ROS1 Noetic/Python 3.8 和 ROS2 Humble/Python 3.10 的传感器采集程序：用 YAML 定义 DAG，完成消息同步、筛选、处理和文件保存。每个实例同时运行一个 pipeline，支持前后台启动和 ROS 控制。
 
@@ -49,7 +49,7 @@ python3 -m pip install --no-build-isolation \
 ```bash
 python3 -m pip install --no-build-isolation \
   --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
-  /path/to/data_collect_dag-0.8.4-py3-none-any.whl
+  /path/to/data_collect_dag-0.8.5-py3-none-any.whl
 ```
 
 whl 包含采集程序、ROS 工具命令、demo YAML 和车辆标定模板。ROS、模型权重、采集数据和源码工具由各自环境提供。安装 whl 本身不编译项目源码，但其依赖仍需满足；这不是包含全部依赖的离线安装包。
@@ -80,7 +80,7 @@ PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple bash setup.bash base
 | `yolo-arm` | Jetson YOLO，使用指定的本地 PyTorch wheels，固定 `psutil==6.1.1` |
 | `yolo-dev` | YOLO 和 pytest |
 
-本地使用 `python3 -m pip install --no-build-isolation -e '.[yolo]'`；GitHub 使用 `'data-collect-dag[yolo] @ git+https://github.com/permanentchange/DataCollectDAG.git@feat/ros1-ros2-py38-py310'`；whl 使用 `'/path/to/data_collect_dag-0.8.4-py3-none-any.whl[yolo]'`。其他 extra 同理。YOLO extra 使用 pip OpenCV；模型权重与模型导出所需依赖另行准备。
+本地使用 `python3 -m pip install --no-build-isolation -e '.[yolo]'`；GitHub 使用 `'data-collect-dag[yolo] @ git+https://github.com/permanentchange/DataCollectDAG.git@feat/ros1-ros2-py38-py310'`；whl 使用 `'/path/to/data_collect_dag-0.8.5-py3-none-any.whl[yolo]'`。其他 extra 同理。YOLO extra 使用 pip OpenCV；模型权重与模型导出所需依赖另行准备。
 
 Jetson 可在已激活的 `dcd` 环境中从 checkout 执行。
 
@@ -151,7 +151,7 @@ data_collect_dag init ~/data_collect_config --car-id sa4
 data_collect_dag inspect --config ~/data_collect_config/cfg.yaml --pipeline fps_undist_nomotion
 ```
 
-无相机车辆可正常导出空 `images` 和雷达标定。选择车型只切换标定引用，demo pipeline 仍按原模板导出，须按实际硬件调整 topic、主帧、同步及保存节点；初始化和静态检查通过不代表相机采集流程能在无相机车辆运行。
+无相机车辆可正常导出空 `images` 和雷达标定。`init` 从所选车辆标定识别唯一主雷达（新版 `sensor2lidar0` 或旧版 `sensor2rslidar` 标记辅助雷达），同时更新 `ros.topics.top_lidar.topic` 和全部对应 `sensor_topic` 引用，例如 SA15 使用 `/tanway/scope`，SA4 使用 `/rslidar_points`。逻辑 topic key、存储名称和图结构不变；主雷达无法唯一识别时在写入前报错。其他硬件差异仍须按实际配置调整。初始化和静态检查通过不代表相机采集流程能在无相机车辆运行。连续采集的 `record_group` 在 session setup 阶段检查所选雷达 topic 的外参存在且为有限 4×4 齐次矩阵，不匹配则拒绝开始采集。
 
 初始化时可用 `--ros-version 1` 或 `--ros-version 2` 显式选择目标配置。省略时优先依据已 source 的 ROS 环境，无 ROS 环境时按 Python 3.8 选择 ROS1、Python 3.10 选择 ROS2。初始化不导入 ROS，允许在任一受支持解释器中为另一环境生成模板。
 
