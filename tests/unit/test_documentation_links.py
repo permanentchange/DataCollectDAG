@@ -238,3 +238,11 @@ def test_raw_reference_parameters_match_demo():
     for key in ("save_queue_size", "save_buffer_mib", "pose_queue_size", "media_workers"):
         expected[f"continuity.{key}"] = str(continuity[key])
     assert values == expected
+
+
+def test_documented_pipeline_commands_use_current_demo_names():
+    names = set(yaml.safe_load((ROOT / "demo/cfg.yaml").read_text(encoding="utf-8"))["pipelines"])
+    for document in _documents():
+        text = document.read_text(encoding="utf-8")
+        for name in re.findall(r"(?:--pipeline|run start)\s+([a-z][a-z0-9_]*)\b", text):
+            assert name in names, "{} references unknown pipeline {}".format(document, name)

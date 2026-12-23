@@ -32,10 +32,12 @@ def collection(tmp_path, monkeypatch, request):
     cfg = load_app_config(Path("demo/cfg.yaml"))
     cfg.output_root_dir = tmp_path
     cfg.disk_storage_need_gb = cfg.disk_storage_limit_gb = None
-    pipeline = cfg.pipelines["x2"]
+    mode = getattr(request, "param", False)
+    profile = "x2_v2" if mode == "x2_v2" else "x2"
+    pipeline = cfg.pipelines[profile]
     # Legacy custom continuous graphs without the optional gate remain supported.
     # Explicitly opt into the demo's gate in the new cycle tests.
-    if not getattr(request, "param", False):
+    if mode is not True:
         pipeline.nodes_by_id.pop("recording_gate")
         pipeline.predecessors.pop("recording_gate")
         pipeline.successors.pop("recording_gate")
@@ -46,6 +48,11 @@ def collection(tmp_path, monkeypatch, request):
     pipeline.continuity.recover_after_sec = 0
     pipeline.runtime.stop_timeout_sec = 5
     calibration = load_calibration(cfg.calibration_path)
+    if profile == "x2_v2":
+        # Synthetic Scope + five-camera vehicle for end-to-end coverage. This
+        # is a test fixture only, not a physical calibration conversion.
+        clouds = calibration["pointclouds"]
+        clouds["/tanway/scope"] = clouds.pop("/rslidar_points")
     adapter = RosAdapter(cfg.topics, cfg.ros_node_name, cfg.control)
     monkeypatch.setattr(adapter, "wait_for_topic_messages", lambda *args: [])
     commands = queue.Queue()
@@ -83,7 +90,7 @@ def feed(session, stamp, missing=None, *, wait=True, padding=True):
     for key in producer.sources:
         if key in {missing, producer.main_source}:
             continue
-        timestamp = stamp + (10_000_000 if key.endswith("lidar") else 0)
+        timestamp = stamp + (10_000_000 if session.app_config.topics[key].role == "pointcloud" else 0)
         frame_meta = meta(session, key, timestamp)
         if frame_meta.role == "pointcloud":
             frame = PointCloudFrame(frame_meta, None, raw_msg_ref=cloud(timestamp))
@@ -129,6 +136,7 @@ def verify_segment(session, row):
     assert np.diff(poses).tolist() == [7_000_000] * (len(poses) - 1)
 
 
+@pytest.mark.parametrize("collection", [False, "x2_v2"], indirect=True, ids=["x2", "x2_v2"])
 def test_saved_groups_export_and_preview(collection, tmp_path):
     session, _ = collection
     session.pipeline.continuity.target_sec = 0.3
@@ -140,6 +148,13 @@ def test_saved_groups_export_and_preview(collection, tmp_path):
         session.stop()
     [row] = segments(session)
     verify_segment(session, row)
+    manifest = json.loads((session.recording.root / "manifest.json").read_text())
+    top_key = "top_lidar_scope" if session.pipeline.name == "x2_v2" else "top_lidar"
+    top_topic = "/tanway/scope" if top_key == "top_lidar_scope" else "/rslidar_points"
+    assert manifest["pipeline"] == session.pipeline.name
+    assert manifest["sensors"][top_key] == {"topic": top_topic, "sensor_name": "top_lidar"}
+    assert len(manifest["recording"]["cameras"]) == len(manifest["recording"]["lidars"]) == 5
+    assert len(list(session.recording.root.rglob("top_lidar.npz"))) == 4
     result = export_dataset(session.session_root, tmp_path / "delivery")
     assert result["saved"] == 4 and not result["skipped"]
     assert result["source_mode"] == "session"

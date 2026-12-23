@@ -242,3 +242,25 @@ def test_override_errors_do_not_fall_back_or_create_output(raw_session, tmp_path
     assert not output.exists()
     assert not output.with_suffix('.partial').exists()
     assert not output.with_suffix('.report.json').exists()
+
+
+def test_scope_logical_key_is_distinct_from_storage_name(raw_session, tmp_path):
+    path = raw_session / "manifest.json"
+    manifest = json.loads(path.read_text())
+    keys = manifest["recording"]["lidars"]
+    keys[keys.index("top_lidar")] = "top_lidar_scope"
+    manifest["sensors"]["top_lidar_scope"] = manifest["sensors"].pop("top_lidar")
+    path.write_text(json.dumps(manifest))
+    for group_path in raw_session.glob("*/frame.json"):
+        group = json.loads(group_path.read_text())
+        observations = group["observations"]
+        observations["top_lidar_scope"] = observations.pop("top_lidar")
+        assert observations["top_lidar_scope"]["filename"] == "lidars/top_lidar.npz"
+        group_path.write_text(json.dumps(group))
+    with pytest.raises(ValueError, match="unknown captured lidar"):
+        export_dataset(raw_session, tmp_path / "wrong", dry_run=True,
+                       lidar_calibration_map={"top_lidar": "/rslidar_points"})
+    report = export_dataset(raw_session, tmp_path / "right", dry_run=True,
+                            lidar_calibration_map={"top_lidar_scope": "/rslidar_points"})
+    assert report["saved"] == 2 and not report["skipped"]
+    assert report["lidar_calibration_map"]["top_lidar_scope"] == "/rslidar_points"

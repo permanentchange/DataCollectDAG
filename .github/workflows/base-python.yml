@@ -82,7 +82,7 @@ jobs:
           python3 -m pip install --no-build-isolation -e '.[dev]'
       - name: Check Python 3.8 core and offline compatibility
         run: |
-          python3 -m pytest tests/unit/test_dual_ros.py tests/unit/test_cache.py tests/unit/test_dag.py tests/unit/test_ros_messages.py tests/unit/test_raw_data.py tests/unit/test_cali_parser.py tests/unit/test_session_stats.py tests/functional/test_nuscenes_collection.py tests/functional/test_demo_distribution.py -q
+          python3 -m pytest tests/unit/test_dual_ros.py tests/unit/test_demo_templates.py tests/unit/test_raw_pipeline_config.py tests/functional/test_lidar_only_pipeline.py tests/unit/test_cache.py tests/unit/test_dag.py tests/unit/test_ros_messages.py tests/unit/test_raw_data.py tests/unit/test_cali_parser.py tests/unit/test_session_stats.py tests/functional/test_nuscenes_collection.py tests/functional/test_demo_distribution.py -q
       - name: Check native Noetic control
         run: |
           source /opt/ros/noetic/setup.bash

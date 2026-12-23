@@ -82,7 +82,7 @@ data_collect_dag tools export \
 | 参数 | 说明 |
 | --- | --- |
 | `source` | Session 目录、Session 的 `raw_recordings/` 目录，或单个 Recording 目录 |
-| `-o`、`--output DIR` | 必填，新的交付目录；必须位于 `raw_recordings/` 之外，且与原始数据在同一文件系统 |
+| `-o`、`--output DIR` | 必填，新的交付目录；必须位于 `raw_recordings/` 之外，；含相机时须与原始图像在同一文件系统 |
 | `--dry-run` | 读取、匹配并执行补偿检查，不创建输出 |
 | `--meets-target-only` | 只导出 `meets_target: true` 的 Recording；默认包含所有已关闭且无错误的 Recording，包括短片段 |
 | `--camera-map OLD=NEW` | 可重复，按录制时的相机存储名称重命名 |

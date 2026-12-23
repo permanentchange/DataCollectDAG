@@ -81,3 +81,15 @@ def test_record_group_rejects_invalid_lidar_calibration(tmp_path, pipeline_name,
         clouds[topic][3][3] = 0
     with pytest.raises(ValueError, match=f"pointcloud extrinsics for {key}"):
         node.setup()
+
+
+def test_record_group_rejects_wrong_hardware_profile(tmp_path):
+    from data_collect_dag.app import load_calibration
+    from data_collect_dag.config_templates import export_config_templates
+    from data_collect_dag.nodes.recording import RecordGroupNode
+
+    config = load_app_config(export_config_templates(tmp_path, car_id="sa15") / "cfg.yaml")
+    session = SimpleNamespace(app_config=config, calibration=load_calibration(config.calibration_path))
+    with pytest.raises(ValueError, match="missing pointcloud extrinsics for top_lidar"):
+        RecordGroupNode(config.pipelines["x2"].nodes_by_id["save"], session).setup()
+    RecordGroupNode(config.pipelines["x2_v2_lidar_only"].nodes_by_id["save"], session).setup()

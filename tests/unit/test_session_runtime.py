@@ -459,3 +459,20 @@ def test_stop_reports_idle_failed_when_summary_write_fails(tmp_path):
     assert snapshot.recent_session_status.value == "FAILED"
     assert snapshot.current_session_id is None
     assert snapshot.last_error == "write_session_summary: summary disk error"
+
+
+@pytest.mark.parametrize("key", ["top_lidar", "top_lidar_scope"])
+def test_sample_index_top_lidar_offset_uses_active_sensor_key(tmp_path, key):
+    from data_collect_dag.sample_context import SampleContext
+
+    session, _ = _make_session(tmp_path)
+    session.app_config.topics["top_lidar_scope"] = TopicConfig(
+        "top_lidar_scope", "/tanway/scope", "sensor_msgs/msg/PointCloud2", "pointcloud", "top_lidar"
+    )
+    session.session_root.mkdir()
+    sample = SampleContext(sample_id="1")
+    sample.put("main_frame", _Frame(1), "main_source")
+    sample.metadata["time_offsets_ms"] = {key: 12.5}
+    session._append_sample_record(sample)
+    row = json.loads(session._sample_records.read_text())
+    assert row["top_lidar_time_offset_ms"] == 12.5

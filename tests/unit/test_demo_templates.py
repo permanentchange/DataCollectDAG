@@ -355,3 +355,16 @@ def test_unclear_main_lidar_fails_before_template_writes(tmp_path, monkeypatch, 
     with pytest.raises(ValueError, match="exactly one main lidar"):
         export_config_templates(destination, car_id="sa15")
     assert not destination.exists()
+
+
+def test_unrecognized_main_lidar_topic_is_not_silently_aliased(tmp_path, monkeypatch):
+    templates = read_templates()
+    key = "calibration/sa15/cali.json"
+    payload = json.loads(templates[key])
+    payload["pointclouds"]["/different_main"] = payload["pointclouds"].pop("/tanway/scope")
+    templates[key] = json.dumps(payload).encode()
+    monkeypatch.setattr("data_collect_dag.config_templates.read_templates", lambda: templates)
+    destination = tmp_path / "exported"
+    with pytest.raises(ValueError, match="no unique main lidar key"):
+        export_config_templates(destination, car_id="sa15")
+    assert not destination.exists()
