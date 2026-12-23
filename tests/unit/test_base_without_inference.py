@@ -1,4 +1,4 @@
-"""Base install regression: build the real demo/cfg.yaml FPS DAG without ML backends."""
+"""Base install regression: build the custom FPS DAG and demo init without ML backends."""
 
 import os
 from pathlib import Path
@@ -10,7 +10,7 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 
 
-@pytest.mark.parametrize("pipeline_name", ["fps", "fps_undist", "fps_undist_nomotion"])
+@pytest.mark.parametrize("pipeline_name", ["fps", "fps_undist", "fps_undist_nomotion", "init"])
 def test_fps_pipeline_does_not_import_optional_inference_libraries(tmp_path, pipeline_name):
     # A fresh process prevents an earlier test from hiding eager imports in
     # sys.modules. The import blocker simulates an environment without ML.
@@ -39,7 +39,8 @@ from data_collect_dag.ros_adapter import RosAdapter
 from data_collect_dag.session import SessionRuntime
 from data_collect_dag.status import StatusManager
 
-config = load_app_config(Path("demo/cfg.yaml"))
+config = load_app_config(Path("demo/cfg.yaml" if os.environ["DCD_TEST_PIPELINE"] == "init"
+                              else "tests/fixtures/legacy_processing.yaml"))
 config.output_root_dir = Path(os.environ["DCD_TEST_OUTPUT"])
 pipeline = config.pipelines[os.environ["DCD_TEST_PIPELINE"]]
 assert pipeline.nodes_by_id

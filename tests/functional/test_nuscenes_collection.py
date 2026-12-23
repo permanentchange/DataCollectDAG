@@ -32,7 +32,7 @@ def collection(tmp_path, monkeypatch, request):
     cfg = load_app_config(Path("demo/cfg.yaml"))
     cfg.output_root_dir = tmp_path
     cfg.disk_storage_need_gb = cfg.disk_storage_limit_gb = None
-    pipeline = cfg.pipelines["raw"]
+    pipeline = cfg.pipelines["x2"]
     # Legacy custom continuous graphs without the optional gate remain supported.
     # Explicitly opt into the demo's gate in the new cycle tests.
     if not getattr(request, "param", False):

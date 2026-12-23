@@ -664,10 +664,18 @@ class SessionRuntime:
         pointcloud_processing = dict(sample.metadata.get("pointcloud_processing") or {})
         aggregated = dict(sample.metadata.get("aggregated_pointcloud") or {})
         time_offsets = dict(sample.metadata.get("time_offsets_ms") or {})
+        top_lidar_offset = time_offsets.get("top_lidar")
+        if top_lidar_offset is None:
+            top_lidar_offset = next((
+                offset for key, offset in time_offsets.items()
+                if key in self.app_config.topics
+                and self.app_config.topics[key].role == "pointcloud"
+                and self.app_config.topics[key].sensor_name == "top_lidar"
+            ), None)
         record = {
             "sample_id": sample.sample_id,
             "main_source_timestamp_ns": int(sample.get("main_frame").meta.source_timestamp_ns),
-            "top_lidar_time_offset_ms": time_offsets.get("top_lidar"),
+            "top_lidar_time_offset_ms": top_lidar_offset,
             "saved_camera_topics": list(save_result.get("saved_camera_topics") or []),
             "motion_compensation_applied": bool(motion.get("applied", False)),
             "motion_compensation_reference_time_ns": motion.get("reference_time_ns"),

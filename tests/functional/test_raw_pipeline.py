@@ -23,7 +23,7 @@ from data_collect_dag.status import StatusManager
 
 @pytest.mark.parametrize("pipeline_name", ["fps_undist", "fps_undist_nomotion"])
 def test_raw_pipeline_saves_synced_original_images_and_pointclouds(tmp_path, monkeypatch, pipeline_name):
-    config = load_app_config(Path("demo/cfg.yaml"))
+    config = load_app_config(Path("tests/fixtures/legacy_processing.yaml"))
     config.output_root_dir = tmp_path
     config.disk_storage_limit_gb = None
     config.disk_storage_need_gb = None
@@ -211,6 +211,6 @@ def test_init_synchronizes_at_zero_speed(tmp_path, monkeypatch):
         assert finished.wait(3), status.snapshot().to_dict()
     finally:
         session.stop(reason="test_finished")
-    expected = {key for key, topic in config.topics.items() if topic.role in {"image", "pointcloud"}}
+    expected = {key for key in pipeline.topics if config.topics[key].role in {"image", "pointcloud"}}
     assert set(offsets) == expected - {pipeline.main_source}
     assert status.snapshot().samples_skipped == status.snapshot().samples_failed == 0

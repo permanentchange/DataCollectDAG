@@ -60,7 +60,7 @@ data_collect_dag tools stats ~/DATA_COLLECT/SESSION_ID --summary-only
 
 导出命令属于安装后的 CLI，可从任意工作目录运行，不需要源码 checkout，也不需要启动 ROS 节点。
 
-使用 [统一模板](../demo/cfg.yaml) 的 `raw` Pipeline 完成并停止会话后，可使用会话保存的 manifest 和标定导出。支持两种输入模式：
+使用 [统一模板](../demo/cfg.yaml) 的 `x2`、`x2_v2` 或 `x2_v2_lidar_only` pipeline 完成并停止会话后，可使用会话保存的 manifest 和标定导出。支持两种输入模式：
 
 ```bash
 # 导出整个 Session 下所有已关闭且无错误的 Recording（包含短片段）
@@ -105,11 +105,11 @@ data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR \
 
 零相机且未配置定位源时，导出器自动按五路雷达的 sensor-to-base 外参静态融合到 `base_link`，每组生成一个二进制 XYZ PCD；不要求 `odom.csv` 或逐点时间，不执行运动补偿。非有限 XYZ 从派生点云移除，任一路无有效点、文件缺失或损坏会排除该组。已经声明定位源的数据仍要求有效轨迹，不能因轨迹缺失自动回退到静态融合。
 
-标定默认按录制 topic 查找。topic 改名但物理雷达和外参不变时，可重复指定 `--lidar-calibration-map KEY=CALIBRATION_TOPIC`，其中 KEY 为录制的逻辑雷达名，而非存储目录名。例如主雷达从 `/rslidar_points` 改名为 `/tanway/scope`：
+标定默认按录制 topic 查找。topic 改名但物理雷达和外参不变时，可重复指定 `--lidar-calibration-map KEY=CALIBRATION_TOPIC`，其中 KEY 为 manifest 中录制的逻辑雷达 key，而非存储目录名。`x2` 和旧版录制通常使用 `top_lidar`；新版 Scope 配置使用 `top_lidar_scope`，虽然 NPZ 存储名仍为 `top_lidar`。例如新 Scope 配置录制的同一物理雷达需要引用旧 topic 标定：
 
 ```bash
 data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR \
-  --lidar-calibration-map top_lidar=/rslidar_points
+  --lidar-calibration-map top_lidar_scope=/rslidar_points
 ```
 
 默认映射使用录制快照 `calibration.json` 中的外参；指定 `--lidar-calibration PATH` 时，映射使用该文件的外参，不修改快照或原始媒体，也不自动猜测不同 topic 对应的物理雷达。支持车辆模板 `pointclouds.<topic>.sensor2base` 和 RAW 快照 `pointclouds.<topic>` 两种结构，只替换本次导出的雷达外参，相机标定仍读取原快照。指定文件须完整覆盖录制的全部雷达，缺失时不回退旧标定。重复或未知逻辑名、缺失目标标定、非有限或非 4×4 齐次矩阵均在创建输出前报错，并提示缺失项。`--camera-map` 仍只重命名相机输出，不改变标定匹配。
@@ -282,7 +282,7 @@ bash tools/batch_cali_parser.sh --input-root /path/to/argus --output-root /tmp/c
 
 新版 JSON 的 `car_id` 是来源校验元数据：缺失、null 或空字符串时警告并以车辆目录为准；字符串大小写、首尾空白和 SA 编号前导零不影响匹配。非空 ID 不匹配时默认报错，显示 JSON 值与目录名；仅在人工核实标定确实属于该车辆后，才可显式使用 `--allow-car-id-mismatch`，此时仍打印警告并保持全部外参校验。不要对未经核实的车辆批量跳过校验。
 
-新版按 `lidars[].id == 0` 找参考雷达，不依赖数组顺序；每路使用 JSON 中的实际 `topic`（如 `/tanway/scope`），其余雷达的 `extrinsic_to_lidar0.t_xyz`（米）与 `q_wxyz` 组成到参考雷达的刚体变换。四元数归一化后计算旋转，输出沿用 `pointclouds.<topic>.sensor2base`，辅助雷达另保存 `sensor2lidar0` 位姿。主雷达到车体的外参读取同车 `usr_param/localization.yaml` 的 `extrinsics.sensors.lidar_main`：要求 `extrinsics.schema_version: 2`、`parent_frame: base_link`、非空且不同于 `base_link` 的 `child_frame`，使用 `xyz_m`（米）和 `quaternion_xyzw`（注意与 JSON 的 `q_wxyz` 顺序不同）。该 `child_frame` 是定位配置中的逻辑主雷达坐标系名称，不要求等于 JSON 中的 ROS `frame_id`。ID 0 直接使用此矩阵，其余雷达按 `T_base_lidar = T_base_lidar0 @ T_lidar0_lidar` 组合。只读取 `lidar_main`，不使用 `imu`、`rtk`、`lidar.base_match`、根目录或 `common_param` 的 localization 配置。缺少外参或标定不合法时失败，不默认单位矩阵。安装更新后通过 `init --car-id` 导出配置时，会按车辆标定自动更新主雷达订阅及对应 `sensor_topic` 引用；已有配置仍须重新导出或手动核对 topic 与物理雷达一致，不自动建立旧 topic 别名。
+新版按 `lidars[].id == 0` 找参考雷达，不依赖数组顺序；每路使用 JSON 中的实际 `topic`（如 `/tanway/scope`），其余雷达的 `extrinsic_to_lidar0.t_xyz`（米）与 `q_wxyz` 组成到参考雷达的刚体变换。四元数归一化后计算旋转，输出沿用 `pointclouds.<topic>.sensor2base`，辅助雷达另保存 `sensor2lidar0` 位姿。主雷达到车体的外参读取同车 `usr_param/localization.yaml` 的 `extrinsics.sensors.lidar_main`：要求 `extrinsics.schema_version: 2`、`parent_frame: base_link`、非空且不同于 `base_link` 的 `child_frame`，使用 `xyz_m`（米）和 `quaternion_xyzw`（注意与 JSON 的 `q_wxyz` 顺序不同）。该 `child_frame` 是定位配置中的逻辑主雷达坐标系名称，不要求等于 JSON 中的 ROS `frame_id`。ID 0 直接使用此矩阵，其余雷达按 `T_base_lidar = T_base_lidar0 @ T_lidar0_lidar` 组合。只读取 `lidar_main`，不使用 `imu`、`rtk`、`lidar.base_match`、根目录或 `common_param` 的 localization 配置。缺少外参或标定不合法时失败，不默认单位矩阵。安装更新后通过 `init --car-id` 导出配置时，两套主雷达 topic 保持独立，只适配检查用 `init` pipeline。已有配置须重新导出或手动核对 topic 与物理雷达一致，不自动建立旧 topic 别名。
 
 `-o/--output` 默认 `VEHICLE_DIR/cali.json`，`--indent` 默认 2；全部标定解析成功后创建父目录并覆盖同名 JSON，保留 `images/pointclouds` 结构，浮点保留八位小数，打印相机／雷达数。解析失败不创建输出目录、不修改已有输出；写入阶段失败可能留下目录或不完整 JSON。
 
@@ -310,8 +310,10 @@ bash tools/batch_cali_parser.sh --input-root /path/to/argus --output-root /tmp/c
 ```bash
 source /opt/ros/humble/setup.bash
 source "$HOME/venvs/dcd/bin/activate"
-python3 tools/publish_demo.py --config CONFIG --pipeline raw --full-size
+python3 tools/publish_demo.py --config CONFIG --pipeline x2 --full-size
 ```
+
+Scope 车型使用 `--pipeline x2_v2` 或 `--pipeline x2_v2_lidar_only`，并确保采集端选择相同 pipeline 和匹配的车辆标定。
 
 `--full-size` 使用当前标定分辨率、带纹理的模拟图像和约 8 万主雷达／4 万每路角雷达点。媒体和车速目标 10 Hz，定位目标 140 Hz；使用采集摘要确认实际接收频率。省略全尺寸选项可快速检查通信和保存。
 

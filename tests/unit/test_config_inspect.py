@@ -71,10 +71,10 @@ def test_unknown_pipeline_and_bad_unselected_pipeline(config_file, monkeypatch, 
 
 
 def test_inspect_demo_displays_speed_gate(monkeypatch, capsys):
-    assert inspect(Path("demo/cfg.yaml"), monkeypatch, "fps") == 0
+    assert inspect(Path("demo/cfg.yaml"), monkeypatch, "x2") == 0
     output = capsys.readouterr().out
-    for expected in ("Topics:       15", "iccp_status: /iccp_status", "speed_gate: speed_gate",
-                     "start -> speed_gate", "speed_gate -> fps_guard"):
+    for expected in ("Topics:       16", "iccp_status: /iccp_status", "speed_gate: speed_gate",
+                     "start -> recording_gate", "recording_gate -> speed_gate"):
         assert expected in output
 
 

@@ -18,8 +18,8 @@ def test_export_native_template_and_shared_raw_pipeline(tmp_path, version):
     root = export_config_templates(tmp_path / str(version), car_id='SA15', ros_version=version)
     config = load_app_config(root / 'cfg.yaml')
     assert config.ros_version == version
-    assert 'raw' in config.pipelines
-    assert len(config.topics) == 15
+    assert set(config.pipelines) == {"init", "x2", "x2_v2", "x2_v2_lidar_only"}
+    assert len(config.topics) == 16
     speed = config.topics['iccp_status']
     assert speed.speed_field == ('Current_Speed' if version == 1 else 'current_speed')
     assert all(('/msg/' in topic.msg_type) == (version == 2) for topic in config.topics.values())
@@ -66,7 +66,7 @@ def test_python38_source_grammar():
 def test_ros1_recording_preflight(tmp_path, capsys, monkeypatch):
     from data_collect_dag.cli import main
     root = export_config_templates(tmp_path, ros_version=1)
-    monkeypatch.setattr(sys, 'argv', ['data_collect_dag', 'tools', 'ros', 'record', '--config', str(root / 'cfg.yaml'), '--pipeline', 'raw', '--dry-run'])
+    monkeypatch.setattr(sys, 'argv', ['data_collect_dag', 'tools', 'ros', 'record', '--config', str(root / 'cfg.yaml'), '--pipeline', 'x2', '--dry-run'])
     assert main() == 0
     assert 'rosbag record' in capsys.readouterr().out
     assert not (root / 'sensor_data').exists()

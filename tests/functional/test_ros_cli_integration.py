@@ -327,10 +327,10 @@ def test_raw_demo_collects_and_exports_standard_messages(tmp_path, ros_env):
     use_standard_demo_messages(raw)
     raw["output"] = {"root_dir": str(tmp_path / "output")}
     config = write_payload(tmp_path, raw)
-    producer = subprocess.Popen([sys.executable, "tools/publish_demo.py", "--config", str(config), "--pipeline", "raw"], env=ros_env)
+    producer = subprocess.Popen([sys.executable, "tools/publish_demo.py", "--config", str(config), "--pipeline", "x2"], env=ros_env)
     try:
-        with (tmp_path / "collector.log").open("w") as log, collector(ros_env, config, False, log, "raw") as (process, pid):
-            wait_status(ros_env, "RUNNING", "raw")
+        with (tmp_path / "collector.log").open("w") as log, collector(ros_env, config, False, log, "x2") as (process, pid):
+            wait_status(ros_env, "RUNNING", "x2")
             def has_ten_seconds():
                 for index in (tmp_path / "output").glob("*/raw_recordings/*/index.jsonl"):
                     rows = [json.loads(line) for line in index.read_text().splitlines() if line.endswith("}")]
@@ -388,10 +388,10 @@ def test_reliable_large_input_and_subscription_recovery(ros_env):
         adapter.stop()
 
 
-def test_standard_demo_dag_saves_samples(tmp_path, ros_env):
+def test_custom_static_processing_dag_saves_samples(tmp_path, ros_env):
     import yaml
 
-    raw = yaml.safe_load(Path("demo/cfg.yaml").read_text())
+    raw = yaml.safe_load(Path("tests/fixtures/legacy_processing.yaml").read_text())
     use_standard_demo_messages(raw)
     raw["output"] = {"root_dir": str(tmp_path / "output")}
     raw["runtime"]["debug"] = False

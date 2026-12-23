@@ -12,28 +12,31 @@ from tests.unit.config_cases import STRUCTURE_ERRORS, NODE_ERRORS, GRAPH_ERRORS,
 
 def test_load_demo_config():
     config = load_app_config(Path("demo/cfg.yaml"))
-    assert "fps_undist_nomotion" in config.pipelines
+    assert set(config.pipelines) == {"init", "x2", "x2_v2", "x2_v2_lidar_only"}
     assert all(pipeline.time_delay_ms == 600000 for pipeline in config.pipelines.values())
+    assert len(config.topics) == 16
     assert "localization" in config.topics
     assert config.runtime.debug is True
-    pipeline = config.pipelines["fps"]
-    assert pipeline.successors["start"] == ["speed_gate"]
-    assert pipeline.successors["speed_gate"] == ["fps_guard"]
-    assert pipeline.successors["save_xtreme1"] == ["fps_marker"]
-    assert pipeline.successors["fps_marker"] == ["end"]
+    pipeline = config.pipelines["x2"]
+    assert pipeline.successors["start"] == ["recording_gate"]
+    assert pipeline.successors["recording_gate"] == ["speed_gate"]
+    assert pipeline.successors["save"] == ["end"]
     assert config.control.control_topic == "/data_collect/control"
     assert config.control.status_topic == "/data_collect/status"
-    assert pipeline.stop_conditions.max_duration_sec == 6000.0
-    assert pipeline.stop_conditions.max_saved_samples is None
 
 
 def test_cfg_corner_lidars_sync_to_top_lidar():
     config = load_app_config(Path("demo/cfg.yaml"))
-
-    for pipeline_name in ("init", "fps", "fps_with_yolo"):
-        pipeline = config.pipelines[pipeline_name]
-        assert pipeline.nodes_by_id["sync_corner_lidars"].inputs["reference_frame"] == "top_lidar_synced"
-        assert pipeline.predecessors["sync_corner_lidars"] == ["sync_top_lidar"]
+    init = config.pipelines["init"]
+    assert init.nodes_by_id["sync_corner_lidars"].inputs["reference_frame"] == "top_lidar_synced"
+    assert init.predecessors["sync_corner_lidars"] == ["sync_top_lidar"]
+    for name, top_key in (("x2", "top_lidar"), ("x2_v2", "top_lidar_scope")):
+        pipeline = config.pipelines[name]
+        assert pipeline.nodes_by_id["sync_top_lidar"].config["source"] == top_key
+        for corner in ("front_left_lidar", "front_right_lidar", "rear_left_lidar", "rear_right_lidar"):
+            node_id = "sync_" + corner
+            assert pipeline.nodes_by_id[node_id].inputs["reference_frame"] == top_key
+            assert pipeline.predecessors[node_id] == ["sync_top_lidar"]
 
 
 def test_load_pipeline_topic_precheck_config(tmp_path):
@@ -106,7 +109,7 @@ def test_pipeline_rejects_time_delay_without_topics(tmp_path):
 
 
 def test_original_image_pipeline_uses_generic_camera_bindings():
-    config = load_app_config(Path("demo/cfg.yaml"))
+    config = load_app_config(Path("tests/fixtures/legacy_processing.yaml"))
     pipeline = config.pipelines["fps_undist"]
     assert not any(node.node_type == "image_undistort" for node in pipeline.nodes_by_id.values())
     save = pipeline.nodes_by_id["save_xtreme1"]
@@ -114,8 +117,8 @@ def test_original_image_pipeline_uses_generic_camera_bindings():
     assert all(camera["input_name"] in save.inputs for camera in save.config["cameras"])
 
 
-def test_all_demo_xtreme1_nodes_use_generic_camera_bindings():
-    config = load_app_config(Path("demo/cfg.yaml"))
+def test_custom_xtreme1_nodes_use_generic_camera_bindings():
+    config = load_app_config(Path("tests/fixtures/legacy_processing.yaml"))
 
     for pipeline in config.pipelines.values():
         save_node = next((node for node in pipeline.nodes_by_id.values() if node.node_type == "xtreme1_structured_save"), None)
@@ -131,7 +134,7 @@ def test_all_demo_xtreme1_nodes_use_generic_camera_bindings():
 
 
 def test_load_sa4_fps_uses_ordered_generic_camera_bindings():
-    config = load_app_config(Path("demo/cfg.yaml"))
+    config = load_app_config(Path("tests/fixtures/legacy_processing.yaml"))
     pipeline = config.pipelines["fps"]
     save_node = pipeline.nodes_by_id["save_xtreme1"]
 
@@ -174,8 +177,8 @@ def test_load_sa4_fps_uses_ordered_generic_camera_bindings():
     }
 
 
-def test_demo_collection_pipelines_disable_undistort_debug_artifacts():
-    config = load_app_config(Path("demo/cfg.yaml"))
+def test_custom_processing_pipelines_disable_undistort_debug_artifacts():
+    config = load_app_config(Path("tests/fixtures/legacy_processing.yaml"))
 
     for pipeline_name in ("fps", "fps_with_yolo"):
         pipeline = config.pipelines[pipeline_name]
@@ -212,7 +215,7 @@ def test_invalid_sample_workers_fails(tmp_path):
 
 
 def test_yolo_gate_requires_model_path(tmp_path):
-    payload = yaml.safe_load(Path("demo/cfg.yaml").read_text(encoding="utf-8"))
+    payload = yaml.safe_load(Path("tests/fixtures/legacy_processing.yaml").read_text(encoding="utf-8"))
     nodes = payload["pipelines"]["fps_with_yolo"]["nodes"]
     gate = next(node for node in nodes if node["type"] == "yolo_gate")
     gate["config"].pop("model_path")
@@ -223,7 +226,7 @@ def test_yolo_gate_requires_model_path(tmp_path):
 
 
 def test_yolo_gate_requires_class_names(tmp_path):
-    payload = yaml.safe_load(Path("demo/cfg.yaml").read_text(encoding="utf-8"))
+    payload = yaml.safe_load(Path("tests/fixtures/legacy_processing.yaml").read_text(encoding="utf-8"))
     nodes = payload["pipelines"]["fps_with_yolo"]["nodes"]
     gate = next(node for node in nodes if node["type"] == "yolo_gate")
     gate["config"].pop("class_names")
@@ -234,7 +237,7 @@ def test_yolo_gate_requires_class_names(tmp_path):
 
 
 def test_yolo_gate_requires_threshold_lists(tmp_path):
-    payload = yaml.safe_load(Path("demo/cfg.yaml").read_text(encoding="utf-8"))
+    payload = yaml.safe_load(Path("tests/fixtures/legacy_processing.yaml").read_text(encoding="utf-8"))
     nodes = payload["pipelines"]["fps_with_yolo"]["nodes"]
     gate = next(node for node in nodes if node["type"] == "yolo_gate")
     gate["config"].pop("confidence_thresholds")
@@ -246,7 +249,7 @@ def test_yolo_gate_requires_threshold_lists(tmp_path):
 
 
 def test_yolo_gate_rejects_mismatched_threshold_lengths(tmp_path):
-    payload = yaml.safe_load(Path("demo/cfg.yaml").read_text(encoding="utf-8"))
+    payload = yaml.safe_load(Path("tests/fixtures/legacy_processing.yaml").read_text(encoding="utf-8"))
     nodes = payload["pipelines"]["fps_with_yolo"]["nodes"]
     gate = next(node for node in nodes if node["type"] == "yolo_gate")
     gate["config"]["class_names"] = ["person", "car"]
@@ -258,7 +261,7 @@ def test_yolo_gate_rejects_mismatched_threshold_lengths(tmp_path):
 
 
 def test_yolo_gate_rejects_duplicate_class_names(tmp_path):
-    payload = yaml.safe_load(Path("demo/cfg.yaml").read_text(encoding="utf-8"))
+    payload = yaml.safe_load(Path("tests/fixtures/legacy_processing.yaml").read_text(encoding="utf-8"))
     nodes = payload["pipelines"]["fps_with_yolo"]["nodes"]
     gate = next(node for node in nodes if node["type"] == "yolo_gate")
     gate["config"]["class_names"] = ["person", "person"]
@@ -269,7 +272,7 @@ def test_yolo_gate_rejects_duplicate_class_names(tmp_path):
 
 
 def test_yolo_gate_rejects_invalid_confidence_threshold(tmp_path):
-    payload = yaml.safe_load(Path("demo/cfg.yaml").read_text(encoding="utf-8"))
+    payload = yaml.safe_load(Path("tests/fixtures/legacy_processing.yaml").read_text(encoding="utf-8"))
     nodes = payload["pipelines"]["fps_with_yolo"]["nodes"]
     gate = next(node for node in nodes if node["type"] == "yolo_gate")
     gate["config"]["confidence_thresholds"] = [0.25, -0.1]
@@ -280,7 +283,7 @@ def test_yolo_gate_rejects_invalid_confidence_threshold(tmp_path):
 
 
 def test_yolo_gate_rejects_invalid_area_ratio(tmp_path):
-    payload = yaml.safe_load(Path("demo/cfg.yaml").read_text(encoding="utf-8"))
+    payload = yaml.safe_load(Path("tests/fixtures/legacy_processing.yaml").read_text(encoding="utf-8"))
     nodes = payload["pipelines"]["fps_with_yolo"]["nodes"]
     gate = next(node for node in nodes if node["type"] == "yolo_gate")
     gate["config"]["min_area_ratios"] = [1.5, 0.01]
@@ -291,7 +294,7 @@ def test_yolo_gate_rejects_invalid_area_ratio(tmp_path):
 
 
 def test_yolo_gate_rejects_deprecated_single_class_keys(tmp_path):
-    payload = yaml.safe_load(Path("demo/cfg.yaml").read_text(encoding="utf-8"))
+    payload = yaml.safe_load(Path("tests/fixtures/legacy_processing.yaml").read_text(encoding="utf-8"))
     nodes = payload["pipelines"]["fps_with_yolo"]["nodes"]
     gate = next(node for node in nodes if node["type"] == "yolo_gate")
     gate["config"]["class_name"] = "person"
@@ -302,7 +305,7 @@ def test_yolo_gate_rejects_deprecated_single_class_keys(tmp_path):
 
 
 def test_yolo_gate_rejects_invalid_predict_conf(tmp_path):
-    payload = yaml.safe_load(Path("demo/cfg.yaml").read_text(encoding="utf-8"))
+    payload = yaml.safe_load(Path("tests/fixtures/legacy_processing.yaml").read_text(encoding="utf-8"))
     nodes = payload["pipelines"]["fps_with_yolo"]["nodes"]
     gate = next(node for node in nodes if node["type"] == "yolo_gate")
     gate["config"]["predict_conf"] = 1.5
@@ -313,7 +316,7 @@ def test_yolo_gate_rejects_invalid_predict_conf(tmp_path):
 
 
 def test_yolo_gate_rejects_predict_conf_above_class_thresholds(tmp_path):
-    payload = yaml.safe_load(Path("demo/cfg.yaml").read_text(encoding="utf-8"))
+    payload = yaml.safe_load(Path("tests/fixtures/legacy_processing.yaml").read_text(encoding="utf-8"))
     nodes = payload["pipelines"]["fps_with_yolo"]["nodes"]
     gate = next(node for node in nodes if node["type"] == "yolo_gate")
     gate["config"]["predict_conf"] = 0.3
@@ -327,7 +330,7 @@ def test_yolo_gate_rejects_predict_conf_above_class_thresholds(tmp_path):
 
 
 def test_fps_guard_requires_positive_max_fps(tmp_path):
-    payload = yaml.safe_load(Path("demo/cfg.yaml").read_text(encoding="utf-8"))
+    payload = yaml.safe_load(Path("tests/fixtures/legacy_processing.yaml").read_text(encoding="utf-8"))
     nodes = payload["pipelines"]["fps_with_yolo"]["nodes"]
     guard = next(node for node in nodes if node["node_id"] == "fps_guard")
     guard["config"]["max_fps"] = 0
@@ -338,7 +341,7 @@ def test_fps_guard_requires_positive_max_fps(tmp_path):
 
 
 def test_fps_guard_requires_gate_id(tmp_path):
-    payload = yaml.safe_load(Path("demo/cfg.yaml").read_text(encoding="utf-8"))
+    payload = yaml.safe_load(Path("tests/fixtures/legacy_processing.yaml").read_text(encoding="utf-8"))
     nodes = payload["pipelines"]["fps_with_yolo"]["nodes"]
     guard = next(node for node in nodes if node["node_id"] == "fps_guard")
     guard["config"]["gate_id"] = ""
@@ -349,7 +352,7 @@ def test_fps_guard_requires_gate_id(tmp_path):
 
 
 def test_fps_marker_requires_gate_id(tmp_path):
-    payload = yaml.safe_load(Path("demo/cfg.yaml").read_text(encoding="utf-8"))
+    payload = yaml.safe_load(Path("tests/fixtures/legacy_processing.yaml").read_text(encoding="utf-8"))
     nodes = payload["pipelines"]["fps_with_yolo"]["nodes"]
     marker = next(node for node in nodes if node["node_id"] == "fps_marker")
     marker["config"]["gate_id"] = ""
@@ -360,7 +363,7 @@ def test_fps_marker_requires_gate_id(tmp_path):
 
 
 def test_invalid_max_duration_sec_fails(tmp_path):
-    payload = yaml.safe_load(Path("demo/cfg.yaml").read_text(encoding="utf-8"))
+    payload = yaml.safe_load(Path("tests/fixtures/legacy_processing.yaml").read_text(encoding="utf-8"))
     payload["pipelines"]["fps_with_yolo"]["stop_conditions"]["max_duration_sec"] = 0
     path = tmp_path / "invalid.yaml"
     path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
@@ -369,7 +372,7 @@ def test_invalid_max_duration_sec_fails(tmp_path):
 
 
 def test_invalid_max_saved_samples_fails(tmp_path):
-    payload = yaml.safe_load(Path("demo/cfg.yaml").read_text(encoding="utf-8"))
+    payload = yaml.safe_load(Path("tests/fixtures/legacy_processing.yaml").read_text(encoding="utf-8"))
     payload["pipelines"]["fps_with_yolo"]["stop_conditions"]["max_saved_samples"] = 0
     path = tmp_path / "invalid.yaml"
     path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")

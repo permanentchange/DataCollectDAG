@@ -16,13 +16,13 @@ data_collect_dag tools ros timing \
 
 data_collect_dag tools ros timing \
   --config ~/data_collect_config/cfg.yaml \
-  --pipeline raw \
+  --pipeline x2 \
   --duration 30
 
 # 确认各传感器与接收端共用 Unix 时基后：
 data_collect_dag tools ros timing \
   --config ~/data_collect_config/cfg.yaml \
-  --pipeline raw \
+  --pipeline x2 \
   --duration 120 \
   --compare-clock \
   --json raw_timing_age.json
@@ -48,7 +48,7 @@ data_collect_dag tools ros timing \
 ```bash
 data_collect_dag tools ros sync \
   --config ~/data_collect_config/cfg.yaml \
-  --pipeline raw \
+  --pipeline x2 \
   --duration 30
 
 data_collect_dag tools ros sync \
@@ -59,7 +59,7 @@ data_collect_dag tools ros sync \
 
 data_collect_dag tools ros sync \
   --config ~/data_collect_config/cfg.yaml \
-  --pipeline raw \
+  --pipeline x2 \
   --bag ~/sensor_data \
   --json sync_report.json
 ```
@@ -68,14 +68,16 @@ data_collect_dag tools ros sync \
 
 偏移为待匹配源时间减参考源时间。匹配率以有效源时间戳为基础。报告同时保留有符号和绝对偏移、超窗口比例、同一源时间戳被重复选中的次数，以及每个主帧的必需同步关系是否全部满足。检测到大幅回退的 topic 会暂停相关时间匹配，避免将重复出现的时间范围混在一起。
 
-统计基于已收集的源时间，是事后可匹配性。各路在观测窗口起止时收到的时间范围可能不同，少量 unmatched/outside 不一定是窗口内部缺帧。报告的 complete required groups 只统计必需的同步关系，不检查车速、定位覆盖、门控状态、资源容量、实际保存或连续片段长度；raw 的 sync 只订阅图中同步关系涉及的媒体，不因定位缺失而停止诊断。在线等待、缓存淘汰、各节点实际运行和拒绝复用观测的策略会影响真实采集。具体窗口和位姿门控见 [运行参考](architecture.md#连续原始采集)。
+Scope 车型将上述 `--pipeline x2` 改为 `--pipeline x2_v2`，手工指定主雷达时使用 `top_lidar_scope`；纯雷达诊断可直接选 `x2_v2_lidar_only`。
+
+统计基于已收集的源时间，是事后可匹配性。各路在观测窗口起止时收到的时间范围可能不同，少量 unmatched/outside 不一定是窗口内部缺帧。报告的 complete required groups 只统计必需的同步关系，不检查车速、定位覆盖、门控状态、资源容量、实际保存或连续片段长度；`x2` 和 `x2_v2` 的 sync 只订阅图中同步关系涉及的媒体，不因定位缺失而停止诊断。在线等待、缓存淘汰、各节点实际运行和拒绝复用观测的策略会影响真实采集。具体窗口和位姿门控见 [运行参考](architecture.md#连续原始采集)。
 
 ## record：录制原始 ROS 消息
 
 ```bash
 data_collect_dag tools ros record \
   --config ~/data_collect_config/cfg.yaml \
-  --pipeline raw \
+  --pipeline x2 \
   --output sa9_test \
   --split-duration 60
 
@@ -92,9 +94,9 @@ data_collect_dag tools ros record \
 
 诊断返回 0 表示观测完成且没有触发已检查的异常，3 表示有需核查结果，包括无数据、选中 topic 的源时间异常、已配置阈值超限或同步缺口。参数解析错误返回 2，配置、依赖、读取和写入失败返回 1；主动中断的诊断尽量输出部分结果并返回 130 或 143。录包在正常收尾且检查通过时返回 0，子进程异常时保留其退出状态。
 
-1. 在与 SA9 采集相同的 DDS 域加载 Humble 和车辆消息工作空间。先用 `ros2 topic info /localization -v` 等命令核对必需输入是否有发布者、消息类型及 QoS；没有发现发布者时优先排查定位服务和 ROS 发现，不靠延长同步超时解决。定位缺失时 raw 不具备完整录制条件。
-2. 暂停其他高负载诊断或停止采集程序，使用 timing 对全部 raw 输入建立基准；只有确认共用时基后才加入 --compare-clock。再用 sync 检查实际 DAG 的分层匹配。必要时录制同一批输入，用 timing --bag 和 sync --bag 检查相同时间范围。
-3. 按以下表格评估参数，结合完整源时间序列和接收条件，每次尽量只改变一项配置。默认值以 [raw 参数表](architecture.md#队列写入和观测) 为准。
+1. 在与 SA9 采集相同的 DDS 域加载 Humble 和车辆消息工作空间。先用 `ros2 topic info /localization -v` 等命令核对必需输入是否有发布者、消息类型及 QoS；没有发现发布者时优先排查定位服务和 ROS 发现，不靠延长同步超时解决。定位缺失时 `x2` 和 `x2_v2` 不具备完整录制条件。
+2. 暂停其他高负载诊断或停止采集程序，使用 timing 对全部 `x2` 输入建立基准；只有确认共用时基后才加入 --compare-clock。再用 sync 检查实际 DAG 的分层匹配。必要时录制同一批输入，用 timing --bag 和 sync --bag 检查相同时间范围。
+3. 按以下表格评估参数，结合完整源时间序列和接收条件，每次尽量只改变一项配置。默认值以 [连续采集参数表](architecture.md#队列写入和观测) 为准。
 4. 在实际采集负载下重复验证，检查 session_summary.json 的 performance、skip_reasons、drop_reasons 及 recordings.jsonl 的片段时长、结束原因和 meets_target。基准诊断良好不等于实际写入吞吐满足要求；额外订阅本身会影响负载。需区分 DDS 前缺帧、接收侧丢失、同步缓存问题、门控暂停及写入反压。
 
 | 诊断指标 | 配置判断 |
@@ -111,3 +113,4 @@ data_collect_dag tools ros record \
 ## 双 ROS 环境
 
 已安装的 timing、sync、record 命令依据配置的 ROS 消息类型选择后端。ROS1 使用 .bag 文件或包含 .bag 分片的目录，ROS2 使用含 metadata.yaml 的 bag 目录；bag 诊断需要相应 ROS Python 库。录包的 --output 均为新目录；ROS1 在其中写入 recording*.bag，ROS2 写入 rosbag2。--split-duration 为分片时长，--dry-run 只打印命令、不创建目录。实际运行创建目录后，失败或强制退出可能留下部分录包，工具不会删除残留。RAW Session 的 stats、export 和查看器不依赖采集端 ROS。
+

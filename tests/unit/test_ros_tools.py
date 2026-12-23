@@ -51,7 +51,7 @@ def test_pose_gaps_and_independent_receive_frequency():
     observations = [Observation(EPOCH + value * MS, index * 8 * MS, EPOCH + (value + 25) * MS)
                     for index, value in enumerate(stamps)]
     capture = Capture({"localization": Stream(config.topics["localization"], observations)}, "live")
-    report = report_timing(capture, config.pipelines["raw"], [20, 60, 100], 1000, True)
+    report = report_timing(capture, config.pipelines["x2"], [20, 60, 100], 1000, True)
     row = report["topics"]["localization"]
     assert row["first_source_ns"] == EPOCH and row["last_source_ns"] == EPOCH + 221 * MS
     assert row["receive_hz"] == 125 and row["source_hz"] == pytest.approx(7000 / 221)
@@ -99,7 +99,7 @@ def test_latest_before_and_closest_ties():
 
 def test_pipeline_sync_uses_selected_parent_and_counts_blocked():
     config = load_app_config(CONFIG)
-    rules, unsupported = pipeline_rules(config.pipelines["raw"])
+    rules, unsupported = pipeline_rules(config.pipelines["x2"])
     assert not unsupported and len(rules) == 9
     corner = next(rule for rule in rules if rule.sensor == "front_left_lidar")
     assert corner.parent == ("sync_top_lidar", "top_lidar")
@@ -122,7 +122,7 @@ def test_pipeline_sync_uses_selected_parent_and_counts_blocked():
 
 def test_multisync_graph_and_unsupported_bindings_are_reported():
     config = load_app_config(CONFIG)
-    pipeline = config.pipelines["fps_undist_nomotion"]
+    pipeline = config.pipelines["init"]
     rules, unsupported = pipeline_rules(pipeline)
     assert not unsupported and len(rules) == 9
     pipeline.nodes_by_id["sync_corner_lidars"].inputs["reference_frame"] = "unknown_output"
@@ -157,13 +157,14 @@ def test_timing_writes_multitopic_report_even_with_no_data(tmp_path, monkeypatch
     assert report["topics"]["localization"]["source_hz"] is None
 
 
-def test_pipeline_topic_selection_and_record_dry_run(tmp_path, monkeypatch, capsys):
+@pytest.mark.parametrize("name", ["x2", "x2_v2", "x2_v2_lidar_only"])
+def test_pipeline_topic_selection_and_record_dry_run(tmp_path, monkeypatch, capsys, name):
     config = load_app_config(CONFIG)
-    expected = set(config.pipelines["raw"].topics)
-    assert set(select_topics(config, config.pipelines["raw"], None)) == expected
+    expected = set(config.pipelines[name].topics)
+    assert set(select_topics(config, config.pipelines[name], None)) == expected
     output = tmp_path / "bag"
     monkeypatch.setattr("data_collect_dag.ros_tools.run_child", lambda _: pytest.fail("dry-run started child"))
-    assert record(argparse.Namespace(config=CONFIG, pipeline="raw", topic=None, output=output,
+    assert record(argparse.Namespace(config=CONFIG, pipeline=name, topic=None, output=output,
                                      split_duration=60, dry_run=True)) == 0
     command = shlex.split(capsys.readouterr().out)
     assert command[:5] == ["ros2", "bag", "record", "--storage", "sqlite3"]

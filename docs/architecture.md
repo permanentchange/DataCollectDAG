@@ -101,7 +101,7 @@ ROS2 节点使用独立 Context 和 Executor。应用处理信号，Context 关�
 
 `sample_workers`、`node_workers`、`main_frame_queue_size` 必须大于等于 1，`stop_timeout_sec` 必须大于 0。此超时用于会话样本和保存工作线程的共同排空期限。超时后会话报告失败，仍在系统调用中的 I/O 无法由 Python 取消。
 
-`demo/cfg.yaml` 的全局 runtime 使用 `debug: true`、`sample_workers: 1`、`node_workers: 2`、队列大小 `2`、主帧延时 `20` 毫秒和停止等待 `1.0` 秒；raw 覆盖这些值，实际参数见 [连续原始采集](#连续原始采集)。
+`demo/cfg.yaml` 的全局 runtime 使用 `debug: true`、`sample_workers: 1`、`node_workers: 2`、队列大小 `2`、主帧延时 `20` 毫秒和停止等待 `1.0` 秒；`x2`、`x2_v2` 和 `x2_v2_lidar_only` 覆盖这些值，实际参数见 [连续原始采集](#连续原始采集)。
 
 两个容量参数使用十进制 GB（1,000,000,000 字节），接受有限的非负数；省略、`null` 或 `0` 关闭对应检查。比较使用未舍入的容量：目录大小大于等于 limit 拒绝启动，空闲空间小于 need 拒绝启动。检查在创建会话目录之前执行；root_dir 不存在时视为零大小，在最近存在的父目录查询空闲空间。
 
@@ -158,22 +158,18 @@ pipelines:
 
 ### Demo pipeline
 
-`demo/cfg.yaml` 的实际处理和输出如下。所有预检查窗口均为 600000 ms（10 分钟）；五个 Xtreme1 保存 pipeline 都以 1 FPS 为目标，先执行车速筛选。保存的图像均编码为 JPEG，原图指未去畸变的图像。
+`demo/cfg.yaml` 的实际处理和输出如下。所有预检查窗口均为 600000 ms（10 分钟）；连续采集不做 FPS 限频，原图指未去畸变、以 JPEG 编码保存的图像。
 
 | Pipeline | 图像 | 点云 | 保存数据集 | 预检查 topic 数 | 活动时长上限 |
 | --- | --- | --- | --- | ---: | ---: |
 | `init` | 仅同步 | 仅同步 | 不保存 | 15 | 2 秒 |
-| `fps` | 五路去畸变 | 运动补偿至 `base` 后合并 | `collect_demo` | 15 | 6,000 秒 |
-| `fps_undist` | 五路原图，附源畸变参数 | 运动补偿至 `base` 后合并 | `collect_demo` | 15 | 6,000 秒 |
-| `fps_undist_nomotion` | 五路原图，附源畸变参数 | 静态转换至 `base` 后合并 | `collect_demo` | 11 | 6,000 秒 |
-| `fps_with_yolo` | 原图经 YOLO 筛选后，五路去畸变 | 运动补偿至 `base` 后合并 | `collect_demo` | 15 | 6,000 秒 |
-| `compare_motion` | 五路去畸变 | 分别运动补偿与静态转换，各自合并 | `collect_demo`、`collect_demo_no_motion` | 15 | 6,000 秒 |
-| `raw` | 五路原图 | 五路 PointCloud2 原始字段 | 完整组及独立定位 | 12 | 无 |
-| `lidar_only` | 无 | 五路 PointCloud2 原始字段 | 纯雷达完整组 | 5 | 无 |
+| `x2` | 五路原图 | 五路 PointCloud2 原始字段（`/rslidar_points`） | 完整组及独立定位 | 12 | 无 |
+| `x2_v2` | 五路原图 | 五路 PointCloud2 原始字段（`/tanway/scope`） | 完整组及独立定位 | 12 | 无 |
+| `x2_v2_lidar_only` | 无 | 五路 PointCloud2 原始字段（`/tanway/scope`） | 纯雷达完整组 | 5 | 无 |
 
-`fps_with_yolo` 对同步后的 `front_camera` 执行推理，需要 YOLO extra 和本地模型 `demo/models/yolo26m.pt`；其余 pipeline 不使用推理包。会话完成后程序保持可控制状态，不自动退出。
+四个示例均不使用推理包。自定义 DAG 仍可使用 Xtreme1、图像去畸变、点云变换及 YOLO 等内置节点。会话完成后程序保持可控制状态，不自动退出。
 
-`fps_undist_nomotion` 只需五路相机、五路雷达和 `/iccp_status` 的新消息，不要求定位、IMU、里程计或 NMEA 在线；全局 `ros.topics` 的消息类型仍须可解析。除 `lidar_only` 外，demo pipeline 都预检查车速，`init` 不按速度筛选。配置不热加载，修改后须重新启动。
+`x2` 与 `x2_v2` 只在主雷达 key、topic 及相应同步和保存引用上不同；其他配置相同。两套配置分别使用 `top_lidar` 和 `top_lidar_scope`，存储名均为 `top_lidar`。`x2_v2_lidar_only` 不要求相机、定位或车速在线；全局 `ros.topics` 的消息类型仍须可解析。`init` 预检查车速但不按速度筛选。配置不热加载，修改后须重新启动。
 
 ## 3. 内置节点
 
@@ -212,9 +208,9 @@ pipelines:
     max_age_ms: 500
 ```
 
-`min_abs_speed_mps` 默认为 `0.01`，必须为非负、有限且不超出 float32 范围的数值；阈值以 float32 精度比较，绝对速度小于阈值时返回 `SKIP_SAMPLE`，等于阈值时通过。`max_age_ms` 默认为 `500`，必须为正的有限数值，年龄恰好达到上限仍有效。速度状态缺失、过期或只有未来消息时，跳过原因是 `<node_id>_speed_not_matched`；最近状态的速度为 `NaN/Inf` 时为 `<node_id>_invalid_speed`，不会回退使用较旧的有效速度；低速时为 `<node_id>_below_min_speed`。原因进入现有 `skip_reasons`，debug 日志包含速度、阈值、源时间戳和年龄。有效车速恢复后普通 Pipeline 可继续，连续采集还受门控及分段策略约束。五个 Xtreme1 采集 pipeline 将节点串在 `start` 与 `fps_guard` 之间；raw 则将其接在 `recording_gate` 之后，跳过的帧不会进入后续同步、推理、保存，也不会更新保存 FPS 标记。自定义配置通过显式添加节点启用过滤。
+`min_abs_speed_mps` 默认为 `0.01`，必须为非负、有限且不超出 float32 范围的数值；阈值以 float32 精度比较，绝对速度小于阈值时返回 `SKIP_SAMPLE`，等于阈值时通过。`max_age_ms` 默认为 `500`，必须为正的有限数值，年龄恰好达到上限仍有效。速度状态缺失、过期或只有未来消息时，跳过原因是 `<node_id>_speed_not_matched`；最近状态的速度为 `NaN/Inf` 时为 `<node_id>_invalid_speed`，不会回退使用较旧的有效速度；低速时为 `<node_id>_below_min_speed`。原因进入现有 `skip_reasons`，debug 日志包含速度、阈值、源时间戳和年龄。有效车速恢复后普通 Pipeline 可继续，连续采集还受门控及分段策略约束。自定义限频 DAG 可将节点串在 `start` 与 `fps_guard` 之间；`x2` 和 `x2_v2` 将其接在 `recording_gate` 之后，跳过的帧不会进入后续同步、推理、保存，也不会更新保存 FPS 标记。自定义配置通过显式添加节点启用过滤。
 
-`xtreme1_structured_save.config.include_distortion_params` 是布尔值，默认 `false`；`fps_undist` 和 `fps_undist_nomotion` 设置为 `true`，在每个相机 JSON 的 `items[i]` 中增加与 `camera_internal` 同级的 `dist_model` 和 `dist_coeffs`。数值取自对应源标定，系数不随分辨率缩放；内参根据保存分辨率缩放。节点初始化时验证畸变参数；启用该模式但存在对应相机的去畸变元数据时拒绝保存该样本，避免参数与图像不匹配。`include_distortion_params: false` 时不写入这些字段。
+`xtreme1_structured_save.config.include_distortion_params` 是布尔值，默认 `false`；设置为 `true` 时，在每个相机 JSON 的 `items[i]` 中增加与 `camera_internal` 同级的 `dist_model` 和 `dist_coeffs`。数值取自对应源标定，系数不随分辨率缩放；内参根据保存分辨率缩放。节点初始化时验证畸变参数；启用该模式但存在对应相机的去畸变元数据时拒绝保存该样本，避免参数与图像不匹配。`include_distortion_params: false` 时不写入这些字段。
 
 `yolo_gate` 的 `config` 必须包含 `model_path`、`class_names`、`confidence_thresholds`、`min_area_ratios`、`predict_conf`，同时将图像输入映射为 `inputs.image`。三个列表非空、长度一致并按下标对齐，类别名不可重复，阈值为 0 到 1 的有限数值；`predict_conf` 不得大于最小的类别阈值；`failure_policy` 只接受 `skip_sample`。`device: cpu` 为默认设置；`gpu`、`cuda` 映射到设备 `0`，`gpu:N` 映射到 `N`；`device: auto` 对非 `.engine` 模型优先检查 CUDA；仅在自动选择了 CUDA 且推理失败时，才改用 CPU 重试当前及后续样本。明确指定 CUDA 且不可用则初始化失败；TensorRT `.engine` 不支持自动切换到 CPU。
 
@@ -230,7 +226,7 @@ pipelines:
 
 采集运行时目前只接受相机标定 `dist_model: equidistant`，要求 `dist_coeffs` 含四个有限数值，顺序为 OpenCV fisheye 的 `[k1, k2, k3, k4]`。加载标定时会校验 `images` 中的每一项，即使选中的 pipeline 不去畸变也要通过此校验。`image_undistort` 使用 OpenCV fisheye 映射；输入与标定宽高比一致时缩放内参，宽高比不一致时跳过该样本。`write_debug_artifacts: true` 将诊断图像和参数写入会话的 `diagnostics/undistort/` 目录，默认值为 `false`。图像处理经 `opencv_compat.py` 按需导入 `cv2`，可复用系统 OpenCV；安装方式见 [README](../README.md#环境要求)。
 
-车型标定位于 `demo/calibration/<car-id>/cali.json`，仓库 YAML 默认指向 SA4。`init` 按所选车辆标定识别唯一参考雷达：包含 `sensor2base` 且不含辅助雷达字段 `sensor2lidar0`、`sensor2rslidar` 的条目。自动改写 `top_lidar` 订阅 topic 和全部对应 `sensor_topic` 引用，不改逻辑 key、存储名或 DAG；无法唯一识别则导出前失败。`python3 tools/toolkit.py calibration convert VEHICLE_DIR -o OUTPUT` 读取外部车型目录并生成标定 JSON，自动创建输出父目录；省略 `-o` 时写入输入车型目录内的 `cali.json`。`tools/cali_parser.py` 委托同一实现。
+车型标定位于 `demo/calibration/<car-id>/cali.json`，仓库 YAML 默认指向 SA4。`init` 按所选车辆标定识别唯一参考雷达：包含 `sensor2base` 且不含辅助雷达字段 `sensor2lidar0`、`sensor2rslidar` 的条目。保持 `top_lidar`（`/rslidar_points`）和 `top_lidar_scope`（`/tanway/scope`）的独立定义及三个采集 DAG 不变，只将检查用 `init` pipeline 的主雷达预检查和同步 source 选择为与标定匹配的 key；无法唯一识别或不匹配模板则导出前失败。`python3 tools/toolkit.py calibration convert VEHICLE_DIR -o OUTPUT` 读取外部车型目录并生成标定 JSON，自动创建输出父目录；省略 `-o` 时写入输入车型目录内的 `cali.json`。`tools/cali_parser.py` 委托同一实现。
 
 `bash tools/batch_cali_parser.sh [OPTIONS] [CAR_ID ...]` 批量调用同一转换入口，将结果写入 `<output-root>/<小写 car-id>/cali.json`。其默认车辆列表是待转换目标，不代表这些车辆全部已有随包标定；`init` 可导出的车型以实际模板资源为准。输入来源、覆盖行为和预演参数见 [批量标定转换](../tools/README.md#批量标定转换)。
 
@@ -257,7 +253,7 @@ JPEG 质量为 95。ASCII PCD 字段为 `x y z intensity has_intensity`：有效
 
 `saved_samples.json` 的顶层格式为 `{"items": [...]}`，在正常停止流程中一次性写入保存记录；仅同步的 session 对应空列表。每条记录包含样本及主帧时间戳、相机 topic、处理标记、`xtreme1_paths` 和节点计时。一个样本只要有成功保存的元数据，`samples_saved` 就增加一次，不因多个保存节点而增加多次，也不要求该样本最终 DAG 结果为 `OK`。
 
-多个保存节点共用一个 `save_result`，后成功写入的节点覆盖之前的元数据，因此 `compare_motion` 的单条 `xtreme1_paths` 只对应其中一套数据集；并行执行时不能依赖它固定指向哪一套。`session_summary.json` 的 `save_outputs` 汇总各成功保存节点记录的相机 JSON 和 PCD 路径，不包含 JPEG 路径。需要读取两套数据时，应分别遍历两套数据集目录。
+多个保存节点共用一个 `save_result`，后成功写入的节点覆盖之前的元数据，因此自定义多保存节点 DAG 的单条 `xtreme1_paths` 只对应最后成功写入的一套数据集；并行执行时不能依赖它固定指向哪一套。`session_summary.json` 的 `save_outputs` 汇总各成功保存节点记录的相机 JSON 和 PCD 路径，不包含 JPEG 路径。需要读取两套数据时，应分别遍历两套数据集目录。
 
 `session_summary.json` 记录 session id、pipeline、开始/结束时间、`STOPPED` / `COMPLETED` / `FAILED` 状态、原因、计数、输出路径和错误。setup 失败与正常停止的文件差异见 [控制与会话](#控制与会话)。指标和 ROS 状态字段见 [外部接口](ros_external_system_architecture.md)。
 
@@ -276,9 +272,9 @@ JPEG 质量为 95。ASCII PCD 字段为 `x y z intensity has_intensity`：有效
 
 门控预热不是固定睡眠：启动或重置输入代次后，等待旧片段及媒体、定位保存任务全部排空，同时检查预检查列表各路缓存的连续源时间历史、最新观测的新鲜度及定位前端保护时间。媒体和状态使用 `max_gap_ms` 检查历史连续性，定位使用 `pose_max_gap_ms`；历史长度须达到 `warmup_ms`。满足条件后才允许新的主帧入队，后续仍由同步及定位节点进行精确匹配。等待门控期间不生成新的 Sample，外部状态仍为 RUNNING；排空时到达的数据计入接收/丢弃统计但不进入同步缓存。
 
-[统一配置](../demo/cfg.yaml) 中的 `raw` 预检查五相机、五雷达、定位和车速。DAG 由 start → recording_gate → speed_gate → 分层 time_sync → record_group → end 组成。其他相机与主相机匹配，主雷达与主相机匹配，角雷达与已匹配的主雷达匹配，具体窗口见下表。通过边与上下文键声明依赖。主雷达没匹配时，依赖它的角雷达未执行，诊断区分同步失败及上游阻塞。raw 的车速阈值为 0，仍需有效车速；缺少定位时不能完成 RAW 录制。录包缺少车速时，可从图和预检查列表移除车速，连接 recording_gate 到原车速节点的各后继。
+[统一配置](../demo/cfg.yaml) 中的 `x2` 与 `x2_v2` 预检查五相机、五雷达、定位和车速。DAG 由 start → recording_gate → speed_gate → 分层 time_sync → record_group → end 组成。其他相机与主相机匹配，主雷达与主相机匹配，角雷达与已匹配的主雷达匹配，具体窗口见下表。通过边与上下文键声明依赖。主雷达没匹配时，依赖它的角雷达未执行，诊断区分同步失败及上游阻塞。两者的车速阈值为 0，仍需有效车速；缺少定位时不能完成 RAW 录制。录包缺少车速时，可从图和预检查列表移除车速，连接 recording_gate 到原车速节点的各后继。
 
-`time_sync.config.min_offset_ms` 和 `max_offset_ms` 为闭区间，表示消息源时间减参考时间。可用负值、正值或不对称区间。raw 的窗口匹配在当前缓存中有合格候选时立即返回最近候选，等距取较早者；无候选且最新源时间到达窗口上界时可提前报告缺失。各节点的等待截止时间从主帧进入会话计算，含主帧延迟、排队和上游依赖耗时，不逐节点叠加。该规则对应 raw 的有界 time_sync、speed_gate 和 record_group；普通 nearest 节点仍使用各自的等待实现。
+`time_sync.config.min_offset_ms` 和 `max_offset_ms` 为闭区间，表示消息源时间减参考时间。可用负值、正值或不对称区间。两者的窗口匹配在当前缓存中有合格候选时立即返回最近候选，等距取较早者；无候选且最新源时间到达窗口上界时可提前报告缺失。各节点的等待截止时间从主帧进入会话计算，含主帧延迟、排队和上游依赖耗时，不逐节点叠加。该规则对应两者的有界 time_sync、speed_gate 和 record_group；普通 nearest 节点仍使用各自的等待实现。
 
 `record_group.inputs` 通过上下文键取各路处理结果，`config.sources` 指定对应媒体 topic key，要求非空且唯一、与输入名称集合一致；点云保留原始 PointCloud2。节点 setup 检查各录制雷达实际 topic 对应的 `sensor2base` 外参（有限 4×4 齐次矩阵）；缺失或无效时 session setup 失败，不生成 RAW 标定快照或接纳媒体。可在保存前插入筛选或图像处理节点，用处理后点云的 Pipeline 可连接 Xtreme1 保存节点。指定 `pose_source` 后，每组需要从最早媒体时间减 `pose_padding_ms` 到最晚媒体时间加该值的定位覆盖，轨迹内相邻源时间差不得超过 `pose_max_gap_ms`。每段独立写入覆盖所需的定位样本并去重，实际定位频率取决于输入；相邻片段的插值保护区可能引用同一源观测。每段拥有自己的局部坐标原点和 CSV。
 
@@ -286,13 +282,13 @@ JPEG 质量为 95。ASCII PCD 字段为 `x y z intensity has_intensity`：有效
 
 #### 纯雷达连续采集
 
-`lidar_only` 复用连续采集机制，以顶置雷达为主帧，四路角雷达分别在主帧 ±20 ms 内匹配；每路匹配最多等待 1000 ms，缺少任一路便不保存该组。只对五路雷达进行预检查和连续性预热（500 ms），无速度门控、FPS 限频、相机或定位依赖，不执行坐标变换、融合或运动补偿。连续性间隔、目标时长、反压与输入恢复沿用 raw 的配置和语义。
+`x2_v2_lidar_only` 复用连续采集机制，以 `top_lidar_scope`（`/tanway/scope`）为主帧，四路角雷达分别在主帧 ±20 ms 内匹配；每路匹配最多等待 1000 ms，缺少任一路便不保存该组。只对五路雷达进行预检查和连续性预热（500 ms），无速度门控、FPS 限频、相机或定位依赖，不执行坐标变换、融合或运动补偿。连续性间隔、目标时长、反压与输入恢复沿用 `x2` 和 `x2_v2` 的配置和语义。
 
 会话 setup 创建 RAW 元数据；成功提交完整组时，将五路 PointCloud2 原始数据及字段描述分别写入 `raw_recordings/<recording>/frames/<frame>/lidars/<sensor_name>.npz`，并写组索引；不写 JPEG 或轨迹 CSV。正常停止关闭片段并写会话摘要，失败残留遵循本节连续采集契约。目标 10 秒用于片段达标判断，不是定时切段或自动停止。此纯雷达输出保留原始点云，可通过 [Custom nuScenes 导出](../tools/README.md#custom-nuscenes-导出) 按外参静态融合为 `base_link` 点云，不执行运动补偿。导出不修改采集文件；topic 改名可通过 `--lidar-calibration-map` 显式映射。可用 `--lidar-calibration PATH` 指定新的雷达外参文件（车辆模板或 RAW 快照 JSON）重新计算静态融合或运动补偿，原始相机标定和采集数据保持不变。指定文件必须覆盖全部录制雷达，校验失败不回退旧外参；导出报告记录实际来源、绝对路径及 SHA-256。
 
 #### 队列、写入和观测
 
-| 配置 | raw 示例 | 限制 |
+| 配置 | x2 / x2_v2 示例 | 限制 |
 | --- | ---: | --- |
 | `ros.topics.*.qos.depth` | 媒体 8，定位 128，车速 32 | DDS 历史深度，每路独立 |
 | `cache.*.max_frames/max_age_sec` | 相机 10/1.0，雷达 20/2.0，定位 400/2.0，车速 100/2.0 | 各路匹配历史；帧数及接收年龄（秒）共同限制 |
@@ -337,7 +333,7 @@ raw_recordings/
 
 RAW manifest 使用 `format_version: 2`。`recordings.jsonl` 含每段的首末源时间、样本数、定位数、`closed`、`error`、`end_reason`、`duration_sec` 与 `meets_target`。短片段同样保留用于诊断；Custom nuScenes 导出既可指定一个 Recording 目录，也可指定整个 Session。所选 Recording 必须关闭且无错误；默认包含短片段，`--meets-target-only` 才按 `meets_target` 筛选。离线补偿可能再排除个别候选，需另行验证交付连续性。连续输出的样本清单为各段的 `index.jsonl`，会话统一的 `saved_samples.json` 只收录 Xtreme1 输出。samples_saved 包含短片段的成功提交组，不等于交付的有效组数。
 
-`session_summary.json` 的 `metrics.performance` 提供每路接收频率、DAG 和保存速率、队列当前值与峰值、JPEG 编码和写入用时、点云写入和索引提交用时、定位计数、排空耗时。elapsed_sec 从指标记录器创建到生成报告，包含 setup、排空等时间；saved_per_sec 是成功组数除以此时长，不是单独的磁盘写入速率。dag_queue_wait 包括配置的主帧延迟和排队等到 DAG 开始的时间。timings 保存 count、total_sec、max_sec，跨线程用时可重叠。所有 Pipeline（不限定 raw）均增加 DAG 节点性能统计，不需要额外配置或 debug 模式。新增指标位于 `metrics.performance.timings`，仍使用 `count`、`total_sec`、`max_sec`（秒），均值可由 total_sec/count 计算：
+`session_summary.json` 的 `metrics.performance` 提供每路接收频率、DAG 和保存速率、队列当前值与峰值、JPEG 编码和写入用时、点云写入和索引提交用时、定位计数、排空耗时。elapsed_sec 从指标记录器创建到生成报告，包含 setup、排空等时间；saved_per_sec 是成功组数除以此时长，不是单独的磁盘写入速率。dag_queue_wait 包括配置的主帧延迟和排队等到 DAG 开始的时间。timings 保存 count、total_sec、max_sec，跨线程用时可重叠。所有 Pipeline（包括自定义 DAG）均增加 DAG 节点性能统计，不需要额外配置或 debug 模式。新增指标位于 `metrics.performance.timings`，仍使用 `count`、`total_sec`、`max_sec`（秒），均值可由 total_sec/count 计算：
 
 | 指标 | 含义 |
 | --- | --- |
@@ -367,8 +363,8 @@ RAW manifest 使用 `format_version: 2`。`recordings.jsonl` 含每段的首末�
 #### SA9 部署和验证
 
 1. 用系统 Python 3.10 的 venv 安装，加载 Humble 及车辆消息工作空间，再执行 `data_collect_dag init data_collect_config --car-id SA9`。根据 `ros2 topic list -t`、`ros2 topic info -v TOPIC`、`ros2 interface show TYPE` 核对模板的实车相机接线、雷达和消息 QoS、车速字段及单位。核对定位和雷达所用时钟基准、点时间单位、坐标系、标定 topic 与相机方向；尤其检查 `image4` 至 `image7` 的物理位置。
-2. 将 `output.root_dir` 设到实际采集盘，按可用磁盘调整容量参数。ROS QoS 以发布端为准，使用 `inspect --config CONFIG --pipeline raw` 校验配置；测试时可缩短预检查窗口，并用真实录包或 [全尺寸模拟数据源](../tools/README.md#模拟数据源) 运行独立 DDS 域。
-3. 运行 `raw`，用 [Jetson 性能监测](../tools/README.md#jetson-性能监测) 同时记录 CPU、内存与磁盘。先确认全部必需输入正常，再持续采集数分钟并测试暂停、恢复和停止。正常连续输入且资源充足时预期一个持续增长的 Recording；仅写入吞吐不足时观察反压、排空、重新预热的周期。对照每段 `closed`、`meets_target`、`duration_sec` 和 `end_reason`，检查 `index.jsonl` 的首末跨度、每路相邻媒体时间、观测不复用、十路文件和 CSV 覆盖。分别计算全部成功提交组、达标片段内提交组占测试窗口实际输入主帧数的比例；停止时尾段不足目标仍保留诊断。
+2. 将 `output.root_dir` 设到实际采集盘，按可用磁盘调整容量参数。ROS QoS 以发布端为准，使用 `inspect --config CONFIG --pipeline x2` 校验配置；测试时可缩短预检查窗口，并用真实录包或 [全尺寸模拟数据源](../tools/README.md#模拟数据源) 运行独立 DDS 域。
+3. 运行 `x2`，用 [Jetson 性能监测](../tools/README.md#jetson-性能监测) 同时记录 CPU、内存与磁盘。先确认全部必需输入正常，再持续采集数分钟并测试暂停、恢复和停止。正常连续输入且资源充足时预期一个持续增长的 Recording；仅写入吞吐不足时观察反压、排空、重新预热的周期。对照每段 `closed`、`meets_target`、`duration_sec` 和 `end_reason`，检查 `index.jsonl` 的首末跨度、每路相邻媒体时间、观测不复用、十路文件和 CSV 覆盖。分别计算全部成功提交组、达标片段内提交组占测试窗口实际输入主帧数的比例；停止时尾段不足目标仍保留诊断。
    需要排查定位断层或同步偏差时，使用 [ROS 时间诊断与录包](ros_tools.md#退出码与-sa9-排查)，分别观察空载及实际采集负载。
 4. 以实测单组媒体字节、磁盘余量和 Jetson 可用内存选取保存预算。以首末源时间差为准，稳定 10 Hz 下从空队列开始、完全没有组提交进展时，要达到 10 秒至少需容纳 101 组，还须满足字节和定位队列预算。按四张 1920×1080、一张 1920×1536 的 BGR8 及约 4.8 MB 点云举例，101 组约 3.6 GiB；实车输入编码不同，实际组字节不能用解码后 BGR8 大小直接代替。为 DDS、同步缓存、编码、系统和同机任务另留余量。先用队列峰值、同步失败和编码／写入计时定位瓶颈，再改 DDS 深度、DAG／媒体线程或磁盘，保持同步和连续阈值。
 5. 停止并确认状态收尾，运行 [离线导出的 dry-run](../tools/README.md#custom-nuscenes-导出) 验证逐点时间与定位覆盖，通过后再导出并查看标定投影。
@@ -377,7 +373,7 @@ RAW manifest 使用 `format_version: 2`。`recordings.jsonl` 含每段的首末�
 
 ROS2 安装、自定义消息包、传感器 topic、标定源文件和模型权重由运行环境提供。节点类型使用源码中的固定注册表。
 
-构建后端在 wheel 中生成 `data_collect_dag/_demo.zip`，收录 demo YAML 和 `calibration/` 下的 JSON；源码包通过 `MANIFEST.in` 收录同一组模板。模型权重、ROS bag 和采集输出不打包。`init` 会创建 `models/` 目录并将配置中的模型路径改为其中的绝对路径，但不会提供模型权重；运行 `fps_with_yolo` 前需自行放入兼容的 `yolo26m.pt`。`init` 从可编辑 checkout 或安装包资源导出模板；安装及升级不修改已导出的配置。
+构建后端在 wheel 中生成 `data_collect_dag/_demo.zip`，收录 demo YAML 和 `calibration/` 下的 JSON；源码包通过 `MANIFEST.in` 收录同一组模板。模型权重、ROS bag 和采集输出不打包。`init` 会创建 `models/` 目录并将配置中的模型路径改为其中的绝对路径，但不会提供模型权重；自定义 YOLO DAG 需自行提供兼容模型。`init` 从可编辑 checkout 或安装包资源导出模板；安装及升级不修改已导出的配置。
 
 采集相关的 ROS 工具、RAW Session 统计和 Custom nuScenes 导出随 Python 包安装。仓库 `tools/` 下的其他工具通过源码 checkout 使用。通用点云 `cloud view` 把本地 Plotly JavaScript 嵌入 HTML；Custom nuScenes 查看器使用浏览器原生 Canvas 和 gzip 解压，不依赖 Plotly。压缩 PCD 与 YOLO 分别按需加载 Open3D 和 Ultralytics，不增加基础安装的推理依赖。Xtreme1 投影工具支持 pinhole/equidistant；Custom nuScenes 查看器按交付参数支持 opencv_pinhole、opencv_rational、opencv_fisheye。
 

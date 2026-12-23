@@ -90,8 +90,37 @@ def _rewrite_config(payload: bytes, destination: Path, car_id: str,
     if main_lidar_topic is not None:
         ros = config.get("ros")
         if isinstance(ros, dict):
-            top_lidar = ros.get("topics", {}).get("top_lidar")
-            if isinstance(top_lidar, dict):
+            topics = ros.get("topics", {})
+            top_lidar = topics.get("top_lidar")
+            if "top_lidar_scope" in topics:
+                # These are separate hardware profiles, not aliases. Never change
+                # either physical topic based on the chosen vehicle calibration.
+                candidates = [
+                    key for key in ("top_lidar", "top_lidar_scope")
+                    if isinstance(topics.get(key), dict)
+                    and topics[key].get("role") == "pointcloud"
+                    and topics[key].get("topic") == main_lidar_topic
+                ]
+                if len(candidates) != 1:
+                    raise ValueError(f"template has no unique main lidar key for {main_lidar_topic}")
+                # Preserve the check-only pipeline's vehicle-aware behavior without
+                # changing the X2/X2 V2 capture pipelines.
+                init = config.get("pipelines", {}).get("init")
+                if isinstance(init, dict):
+                    selected = candidates[0]
+                    aliases = {"top_lidar", "top_lidar_scope"}
+                    if init.get("main_source") in aliases:
+                        init["main_source"] = selected
+                    if "topics" in init:
+                        init["topics"] = [
+                            selected if key in aliases else key for key in init["topics"]
+                        ]
+                    for node in init.get("nodes", []):
+                        settings = node.get("config", {})
+                        if settings.get("source") in aliases:
+                            settings["source"] = selected
+            elif isinstance(top_lidar, dict):
+                # Backward compatibility for single-main-lidar templates.
                 if top_lidar.get("role") != "pointcloud" or not isinstance(top_lidar.get("topic"), str):
                     raise ValueError("template top_lidar must be a pointcloud topic")
                 old_main_topic = top_lidar["topic"]

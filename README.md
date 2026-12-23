@@ -1,6 +1,6 @@
 # DataCollectDAG
 
-当前版本：`0.8.6`。
+当前版本：`0.8.7`。
 
 支持 ROS1 Noetic/Python 3.8 和 ROS2 Humble/Python 3.10 的传感器采集程序：用 YAML 定义 DAG，完成消息同步、筛选、处理和文件保存。每个实例同时运行一个 pipeline，支持前后台启动和 ROS 控制。
 
@@ -49,7 +49,7 @@ python3 -m pip install --no-build-isolation \
 ```bash
 python3 -m pip install --no-build-isolation \
   --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
-  /path/to/data_collect_dag-0.8.6-py3-none-any.whl
+  /path/to/data_collect_dag-0.8.7-py3-none-any.whl
 ```
 
 whl 包含采集程序、ROS 工具命令、demo YAML 和车辆标定模板。ROS、模型权重、采集数据和源码工具由各自环境提供。安装 whl 本身不编译项目源码，但其依赖仍需满足；这不是包含全部依赖的离线安装包。
@@ -80,7 +80,7 @@ PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple bash setup.bash base
 | `yolo-arm` | Jetson YOLO，使用指定的本地 PyTorch wheels，固定 `psutil==6.1.1` |
 | `yolo-dev` | YOLO 和 pytest |
 
-本地使用 `python3 -m pip install --no-build-isolation -e '.[yolo]'`；GitHub 使用 `'data-collect-dag[yolo] @ git+https://github.com/permanentchange/DataCollectDAG.git@feat/ros1-ros2-py38-py310'`；whl 使用 `'/path/to/data_collect_dag-0.8.6-py3-none-any.whl[yolo]'`。其他 extra 同理。YOLO extra 使用 pip OpenCV；模型权重与模型导出所需依赖另行准备。
+本地使用 `python3 -m pip install --no-build-isolation -e '.[yolo]'`；GitHub 使用 `'data-collect-dag[yolo] @ git+https://github.com/permanentchange/DataCollectDAG.git@feat/ros1-ros2-py38-py310'`；whl 使用 `'/path/to/data_collect_dag-0.8.7-py3-none-any.whl[yolo]'`。其他 extra 同理。YOLO extra 使用 pip OpenCV；模型权重与模型导出所需依赖另行准备。
 
 Jetson 可在已激活的 `dcd` 环境中从 checkout 执行。
 
@@ -148,10 +148,10 @@ python3 -m pip wheel --no-deps --no-build-isolation --wheel-dir dist .
 
 ```bash
 data_collect_dag init ~/data_collect_config --car-id sa4
-data_collect_dag inspect --config ~/data_collect_config/cfg.yaml --pipeline fps_undist_nomotion
+data_collect_dag inspect --config ~/data_collect_config/cfg.yaml --pipeline x2
 ```
 
-无相机车辆可正常导出空 `images` 和雷达标定。`init` 从所选车辆标定识别唯一主雷达（新版 `sensor2lidar0` 或旧版 `sensor2rslidar` 标记辅助雷达），同时更新 `ros.topics.top_lidar.topic` 和全部对应 `sensor_topic` 引用，例如 SA15 使用 `/tanway/scope`，SA4 使用 `/rslidar_points`。逻辑 topic key、存储名称和图结构不变；主雷达无法唯一识别时在写入前报错。其他硬件差异仍须按实际配置调整。初始化和静态检查通过不代表相机采集流程能在无相机车辆运行。连续采集的 `record_group` 在 session setup 阶段检查所选雷达 topic 的外参存在且为有限 4×4 齐次矩阵，不匹配则拒绝开始采集。
+无相机车辆可正常导出空 `images` 和雷达标定。`init` 从所选车辆标定识别唯一主雷达（新版 `sensor2lidar0` 或旧版 `sensor2rslidar` 标记辅助雷达）；两套采集配置始终保留独立的 topic：`top_lidar` 为 `/rslidar_points`，`top_lidar_scope` 为 `/tanway/scope`，两者的存储名均为 `top_lidar`。导出时只让检查用的 `init` pipeline 选择与标定匹配的主雷达 key，不改采集 pipeline。主雷达无法唯一识别或不匹配模板时在写入前报错。SA4、SA9 等选择 `x2`；SA15 使用 `x2_v2_lidar_only`，有五相机和 Scope 主雷达且标定匹配的车辆可选择 `x2_v2`。初始化和静态检查通过不代表相机采集流程能在无相机车辆运行。连续采集的 `record_group` 在 session setup 阶段检查所选雷达 topic 的外参存在且为有限 4×4 齐次矩阵，不匹配则拒绝开始采集。
 
 初始化时可用 `--ros-version 1` 或 `--ros-version 2` 显式选择目标配置。省略时优先依据已 source 的 ROS 环境，无 ROS 环境时按 Python 3.8 选择 ROS1、Python 3.10 选择 ROS2。初始化不导入 ROS，允许在任一受支持解释器中为另一环境生成模板。
 
@@ -183,9 +183,9 @@ source "$HOME/venvs/dcd/bin/activate"
 # 前台启动，默认 pipeline 为 init：
 data_collect_dag run launch --config ~/data_collect_config/cfg.yaml
 # 或后台采集：
-data_collect_dag run launch --config ~/data_collect_config/cfg.yaml --pipeline fps_undist_nomotion --background
+data_collect_dag run launch --config ~/data_collect_config/cfg.yaml --pipeline x2 --background
 # 在另一个终端控制已有实例：
-data_collect_dag run start fps
+data_collect_dag run start x2
 data_collect_dag run pause
 data_collect_dag run resume
 data_collect_dag run stop
@@ -217,35 +217,32 @@ data_collect_dag clean --config CFG --keep-days N
 | `demo/cfg.yaml` 中的 pipeline | 行为 | 推理依赖 |
 | --- | --- | --- |
 | `init` | 预检查、同步，活动 2 秒，不保存 | 无 |
-| `fps` | 1 FPS，五路去畸变图像、运动补偿点云 | 无 |
-| `fps_undist` | 1 FPS，五路原图、运动补偿点云 | 无 |
-| `fps_undist_nomotion` | 1 FPS，五路原图、静态变换点云 | 无 |
-| `fps_with_yolo` | YOLO 筛选后保存去畸变图像及运动补偿点云 | YOLO |
-| `compare_motion` | 去畸变图像，补偿／未补偿点云分别写入两个数据集 | 无 |
-| `raw` | 门控连续采集，按输入频率保存五路原图、五路原始点云及高频定位 | 无 |
-| `lidar_only` | 顶置雷达触发，连续保存五路同步原始点云 | 无 |
+| `x2` | 五路原图、五路原始点云（`/rslidar_points`）及高频定位 | 无 |
+| `x2_v2` | 同 `x2`，主雷达使用 `/tanway/scope` | 无 |
+| `x2_v2_lidar_only` | `/tanway/scope` 触发，连续保存五路同步原始点云 | 无 |
 
-五个 Xtreme1 保存 pipeline 的活动时长上限为 6000 秒，均先按车速筛选再限频：绝对速度低于 0.01 m/s，或主帧前 500 ms 内无有效状态时跳过。`init` 预检查车速 topic，但停车仍同步。预检查窗口为 600000 ms；`fps_undist_nomotion` 检查五相机、五雷达和 `/iccp_status`，`raw` 检查 12 路，`lidar_only` 只检查五路雷达，其余共检查 15 路。demo 的车速与定位使用 `vcu_msgs/msg/ICCPStatus` 的 `current_speed` 和 `igv_msgs/msg/Location`；运行时仍支持标准 Odometry。用仓库中的 [模拟数据源](tools/README.md#模拟数据源) 可运行示例。
+预检查窗口为 600000 ms；`x2` 和 `x2_v2` 检查五相机、五雷达、定位和车速共 12 路，`x2_v2_lidar_only` 只检查五路雷达，`init` 检查 15 路且不按速度筛选。采集 pipeline 不限 FPS、不执行去畸变、融合或运动补偿，均不需要推理依赖。demo 的车速与定位使用 `vcu_msgs/msg/ICCPStatus` 的 `current_speed` 和 `igv_msgs/msg/Location`；运行时仍支持标准 Odometry。用仓库中的 [模拟数据源](tools/README.md#模拟数据源) 可运行示例。
 
-默认标定为 `demo/calibration/sa4/cali.json`。`fps_with_yolo` 另需 `demo/models/yolo26m.pt` 和 YOLO extra，示例 `device: gpu` 需要 CUDA。配置不会热加载；修改后重启。仓库内相对路径以当前工作目录为准，通常从仓库根目录启动。
+默认标定为 `demo/calibration/sa4/cali.json`，采集 Scope 雷达前须选择实际车辆标定（例如 SA15）。配置不会热加载；修改后重启。仓库内相对路径以当前工作目录为准，通常从仓库根目录启动。通用 Xtreme1、去畸变、运动补偿及 YOLO 节点仍支持自定义 DAG。
 
 ### 纯雷达采集
 
-选择 `lidar_only`，以 `top_lidar`（`/rslidar_points`）为主帧，四个角雷达在主帧 ±20 ms 内同步；只要求这五路雷达消息流，不需要相机、定位或车速消息，也不按速度门控。输出原始字段和写入时机见 [纯雷达连续采集](docs/architecture.md#纯雷达连续采集)。
+选择 `x2_v2_lidar_only`，以 `top_lidar_scope`（`/tanway/scope`）为主帧，四个角雷达在主帧 ±20 ms 内同步；只要求这五路雷达消息流，不需要相机、定位或车速消息，也不按速度门控。输出原始字段和写入时机见 [纯雷达连续采集](docs/architecture.md#纯雷达连续采集)。
 
 ```bash
-data_collect_dag run launch --config data_collect_config/cfg.yaml --pipeline lidar_only
+data_collect_dag init data_collect_config_sa15 --car-id sa15
+data_collect_dag run launch --config data_collect_config_sa15/cfg.yaml --pipeline x2_v2_lidar_only
 ```
 
 仓库 `demo/cfg.yaml` 使用 ROS2 消息类型；Noetic 应先用 `init DIR --ros-version 1 --car-id sa15` 导出配置。应用启动仍解析全局 `ros.topics` 的全部消息类型，所引用的自定义消息包须可加载。
 
 ### 连续采集与 Custom nuScenes
 
-在 [统一模板](demo/cfg.yaml) 中选择 `raw`。它使用普通 DAG：`recording_gate` 控制连续采集周期，`speed_gate` 检查有效车速，多路 `time_sync` 依次匹配相机、主雷达和角雷达，`record_group` 生成完整媒体组及定位覆盖，按序交给异步保存。车速阈值为 0，停车时仍采集，但必须有有效车速和定位。实车配置和验收步骤见 [SA9 部署和验证](docs/architecture.md#sa9-部署和验证)。
+在 [统一模板](demo/cfg.yaml) 中根据主雷达选择 `x2` 或 `x2_v2`。两者使用相同的普通 DAG：`recording_gate` 控制连续采集周期，`speed_gate` 检查有效车速，多路 `time_sync` 依次匹配相机、主雷达和角雷达，`record_group` 生成完整媒体组及定位覆盖，按序交给异步保存。车速阈值为 0，停车时仍采集，但必须有有效车速和定位。实车配置和验收步骤见 [SA9 部署和验证](docs/architecture.md#sa9-部署和验证)。
 
 ```bash
-data_collect_dag inspect --config data_collect_config/cfg.yaml --pipeline raw
-data_collect_dag run launch --config data_collect_config/cfg.yaml --pipeline raw
+data_collect_dag inspect --config data_collect_config/cfg.yaml --pipeline x2
+data_collect_dag run launch --config data_collect_config/cfg.yaml --pipeline x2
 # 在另一终端暂停、恢复或停止
 data_collect_dag run pause
 data_collect_dag run resume
@@ -266,7 +263,7 @@ data_collect_dag tools stats ~/DATA_COLLECT/SESSION_ID --frame-gap-ms 150 --pose
 
 默认逐段输出；`--summary-only` 只显示汇总。统计只读 RAW 索引和定位 CSV，不修改采集数据。
 
-RAW 会话停止后，可直接使用已安装 CLI 导出 Custom nuScenes 交付。输入可以是整个 Session，也可以是其中一个 Recording 目录。默认导出所有已关闭且无错误的 Recording，包括短片段；可用 `--meets-target-only` 仅导出达到 `continuity.target_sec` 的片段。离线补偿还可能排除候选组，须再次核对交付连续性。交付目录必须位于 `raw_recordings/` 之外。含相机时硬链接 JPEG，要求与原图位于同一文件系统，并生成运动补偿融合点云。`lidar_only` 没有定位源时按外参静态融合到 `base_link`，无需图像、轨迹或逐点时间，不执行运动补偿，也没有同文件系统限制。
+RAW 会话停止后，可直接使用已安装 CLI 导出 Custom nuScenes 交付。输入可以是整个 Session，也可以是其中一个 Recording 目录。默认导出所有已关闭且无错误的 Recording，包括短片段；可用 `--meets-target-only` 仅导出达到 `continuity.target_sec` 的片段。离线补偿还可能排除候选组，须再次核对交付连续性。交付目录必须位于 `raw_recordings/` 之外。含相机时硬链接 JPEG，要求与原图位于同一文件系统，并生成运动补偿融合点云。`x2_v2_lidar_only` 没有定位源时按外参静态融合到 `base_link`，无需图像、轨迹或逐点时间，不执行运动补偿，也没有同文件系统限制。
 
 ```bash
 # 导出整个 Session 的全部可用 Recording
@@ -278,8 +275,9 @@ data_collect_dag tools export RAW_SESSION/raw_recordings/RECORDING_ID -o RECORDI
 # 先检查而不创建交付目录
 data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR --dry-run
 
-# 雷达 topic 改名时，显式复用同一台雷达的标定（须确认物理雷达相同）
-data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR --lidar-calibration-map top_lidar=/rslidar_points
+# 仅当确认是同一台物理雷达且外参不变时，按录制逻辑 key 显式映射标定 topic
+# 例如新 Scope 配置录制的 top_lidar_scope 对应标定中的旧 topic
+data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR --lidar-calibration-map top_lidar_scope=/rslidar_points
 
 # 使用核实属于采集车辆的新雷达标定重新融合，不修改原始数据
 data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR \
@@ -314,9 +312,9 @@ data_collect_dag clean --config ~/data_collect_config/cfg.yaml --keep-days 2
 pip 安装后可直接运行 ROS 时间诊断、录包、RAW Session 统计和 Custom nuScenes 导出。按 [ROS 工具使用说明](docs/ros_tools.md) 查看在线、离线和 SA9 排查示例。
 
 ```bash
-data_collect_dag tools ros timing --config ~/data_collect_config/cfg.yaml --pipeline raw --duration 30
-data_collect_dag tools ros sync --config ~/data_collect_config/cfg.yaml --pipeline raw --duration 30
-data_collect_dag tools ros record --config ~/data_collect_config/cfg.yaml --pipeline raw --output sa9_test
+data_collect_dag tools ros timing --config ~/data_collect_config/cfg.yaml --pipeline x2 --duration 30
+data_collect_dag tools ros sync --config ~/data_collect_config/cfg.yaml --pipeline x2 --duration 30
+data_collect_dag tools ros record --config ~/data_collect_config/cfg.yaml --pipeline x2 --output sa9_test
 ```
 
 点云查看、投影、数据集处理、标定转换、Jetson 监测及 Custom nuScenes 离线查看器通过源码仓库的现有入口运行。RAW Session 统计和 Custom nuScenes 导出已集成到安装后的 `data_collect_dag tools stats/export`。参数见 [仓库工具指南](tools/README.md)。

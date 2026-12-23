@@ -11,15 +11,15 @@ from data_collect_dag.config_templates import export_config_templates
 def test_lidar_only_template_has_only_five_lidar_inputs(tmp_path, ros_version):
     root = export_config_templates(tmp_path, car_id="SA15", ros_version=ros_version)
     config = load_app_config(root / "cfg.yaml")
-    pipeline = config.pipelines["lidar_only"]
-    lidars = {key for key, topic in config.topics.items() if topic.role == "pointcloud"}
+    pipeline = config.pipelines["x2_v2_lidar_only"]
+    lidars = {key for key, topic in config.topics.items() if topic.role == "pointcloud" and key in pipeline.topics}
     assert config.ros_version == ros_version
-    assert pipeline.main_source == "top_lidar"
+    assert pipeline.main_source == "top_lidar_scope"
     assert len(lidars) == 5 and set(pipeline.topics) == lidars
     assert pipeline.successors["start"] == ["recording_gate"]
     assert pipeline.nodes_by_id["recording_gate"].config["warmup_ms"] == 500
     syncs = [node for node in pipeline.nodes_by_id.values() if node.node_type == "time_sync"]
-    assert {node.config["source"] for node in syncs} == lidars - {"top_lidar"}
+    assert {node.config["source"] for node in syncs} == lidars - {"top_lidar_scope"}
     for node in syncs:
         assert node.inputs["reference_frame"] == "main_frame"
         assert (node.config["min_offset_ms"], node.config["max_offset_ms"]) == (-20, 20)
@@ -27,15 +27,33 @@ def test_lidar_only_template_has_only_five_lidar_inputs(tmp_path, ros_version):
     sink = pipeline.nodes_by_id["save"]
     assert sink.node_type == "record_group"
     assert set(sink.config["sources"]) == set(sink.inputs) == lidars
-    assert sink.inputs["top_lidar"] == "main_frame"
+    assert sink.inputs["top_lidar_scope"] == "main_frame"
     assert "pose_source" not in sink.config
     assert {node.node_type for node in pipeline.nodes_by_id.values()} == {
         "start", "recording_gate", "time_sync", "record_group", "end",
     }
 
 
+def test_x2_v2_only_changes_top_lidar_key_and_topic():
+    payload = yaml.safe_load(Path("demo/cfg.yaml").read_text())
+    first = payload["pipelines"]["x2"]
+    second = payload["pipelines"]["x2_v2"]
+    def replace_key(value):
+        if isinstance(value, dict):
+            return {replace_key(key): replace_key(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [replace_key(item) for item in value]
+        return "top_lidar_scope" if value == "top_lidar" else value
+    assert replace_key(first) == second
+    topics = payload["ros"]["topics"]
+    assert topics["top_lidar"]["topic"] == "/rslidar_points"
+    assert topics["top_lidar_scope"]["topic"] == "/tanway/scope"
+    assert topics["top_lidar"]["sensor_name"] == topics["top_lidar_scope"]["sensor_name"] == "top_lidar"
+    assert dict(topics["top_lidar"], topic="/tanway/scope") == topics["top_lidar_scope"]
+
+
 def test_fps_undist_preserves_fps_processing_and_saves_original_images():
-    config = load_app_config(Path("demo/cfg.yaml"))
+    config = load_app_config(Path("tests/fixtures/legacy_processing.yaml"))
     reference = config.pipelines["fps"]
     raw = config.pipelines["fps_undist"]
     assert raw.main_source == reference.main_source
@@ -65,7 +83,7 @@ def test_fps_undist_preserves_fps_processing_and_saves_original_images():
 
 
 def test_fps_undist_nomotion_uses_static_lidar_transforms_and_sensor_prechecks():
-    config = load_app_config(Path("demo/cfg.yaml"))
+    config = load_app_config(Path("tests/fixtures/legacy_processing.yaml"))
     reference = config.pipelines["fps_undist"]
     pipeline = config.pipelines["fps_undist_nomotion"]
     assert pipeline.main_source == reference.main_source
@@ -103,7 +121,7 @@ def test_fps_undist_nomotion_uses_static_lidar_transforms_and_sensor_prechecks()
 
 @pytest.mark.parametrize("value", ["true", 1, None, []])
 def test_include_distortion_params_requires_boolean(tmp_path, value):
-    payload = yaml.safe_load(Path("demo/cfg.yaml").read_text())
+    payload = yaml.safe_load(Path("tests/fixtures/legacy_processing.yaml").read_text())
     save = next(node for node in payload["pipelines"]["fps_undist"]["nodes"] if node["node_id"] == "save_xtreme1")
     save["config"]["include_distortion_params"] = value
     path = tmp_path / "invalid.yaml"

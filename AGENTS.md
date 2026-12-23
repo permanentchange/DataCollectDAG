@@ -32,7 +32,7 @@
 | Custom nuScenes | `data_collect_dag tools export` 调用 `nuscenes_export.py`；支持 Session 全部 Recording 或单个 Recording；默认导出关闭且无错误片段，`--meets-target-only` 才筛选目标时长；`tools/nuscenes/export.py` 保留兼容入口；`viewer.py`、`preview.py` 生成离线查看器 |
 | 测试 | `tests/unit/`、`tests/functional/`；`tests/helpers.py` 共享配置及有界进程辅助，`tests/unit/config_cases.py` 存配置错误用例 |
 
-上述 Python 文件未标目录时均位于 `src/data_collect_dag/`。demo/cfg.yaml 提供 DAG 示例，车辆标定在 demo/calibration/<car-id>/cali.json；同一 cfg.yaml 的 raw Pipeline 保存连续完整组和高频定位。批量标定脚本的默认转换车辆列表不等于已打包标定列表。
+上述 Python 文件未标目录时均位于 `src/data_collect_dag/`。demo/cfg.yaml 提供 DAG 示例，车辆标定在 demo/calibration/<car-id>/cali.json；同一 cfg.yaml 的 `x2` 和 `x2_v2` 保存连续完整组和高频定位，`x2_v2_lidar_only` 仅保存五雷达完整组。批量标定脚本的默认转换车辆列表不等于已打包标定列表。
 
 ## 开发与验证
 
@@ -54,7 +54,7 @@ PYTHONPATH=src DCD_TEST_REAL_ROS=1 python3 -m pytest tests/functional/test_ros_c
 
 ```bash
 PYTHONPATH=src python3 -m pytest tests/unit/test_documentation_links.py -q
-PYTHONPATH=src python3 -m data_collect_dag inspect --config demo/cfg.yaml --pipeline fps_undist_nomotion
+PYTHONPATH=src python3 -m data_collect_dag inspect --config demo/cfg.yaml --pipeline x2
 ```
 
 一致性检查不能证明运行语义，失败路径和多输出行为须查看拥有该行为的实现。Custom nuScenes 文档还须检查已安装 export 子命令与 viewer 独立入口 --help，运行单 Recording、Session 多 Recording、短片段筛选、Viewer workers=1/并行顺序/单帧异常隔离及 test_nuscenes_viewer.py；工具工作流由 test_toolkit.py 等验证。
@@ -81,15 +81,15 @@ PYTHONPATH=src python3 -m data_collect_dag inspect --config demo/cfg.yaml --pipe
 
 ### Demo 与输出
 
-- demo 使用 SA4；init、fps、fps_undist、fps_undist_nomotion、compare_motion 不依赖推理。fps_with_yolo 需要 YOLO extra 及 demo/models/yolo26m.pt。
-- 五个 Xtreme1 保存 pipeline 先 speed_gate 再 FPS：绝对速度低于 0.01 m/s，或 500 ms 内无有效状态时跳过。init 预检查状态但停车仍同步。fps_undist_nomotion 保存原图及静态转换点云，预检查五相机、五雷达、/iccp_status（vcu_msgs/msg/ICCPStatus）。
-- saved 计数按样本，不按保存节点。共享 save_result 保留最后成功节点的元数据，compare_motion 的 saved_samples.json 不枚举全部数据集；summary.save_outputs 汇总成功保存节点的相机 JSON、PCD 路径。
+- demo 默认 SA4，仅保留 `init`、`x2`、`x2_v2`、`x2_v2_lidar_only`，均无推理依赖。`top_lidar` 固定 `/rslidar_points`，`top_lidar_scope` 固定 `/tanway/scope`，存储名都为 `top_lidar`；`init --car-id` 只适配检查 pipeline 的主雷达 key，不改采集 DAG。
+- 两种五相机五雷达连续采集都要求有效车速（阈值为 0）和定位；纯雷达只需要五路点云。`init` 预检查状态但停车仍同步；自定义 Xtreme1、FPS 和 YOLO 节点仍保持支持。
+- saved 计数按样本，不按保存节点。自定义多保存节点 DAG 的共享 save_result 保留最后成功节点的元数据；summary.save_outputs 汇总成功保存节点的相机 JSON、PCD 路径。
 
 ### 连续采集
 
-- raw 使用普通 DAG 节点及现有调度器；recording_gate 为可选的 start 唯一后继，状态由 RecordingRuntime 维护，SessionRuntime 入队前检查同一状态，按序接纳仍须原子检查容量。保持同步窗口及源时间连续性，不复用媒体观测，不伪造缺帧；旧输入代次未接纳结果不得进入新片段。
-- Session 可包含多个 Recording；target_sec 按首末已提交主帧源时间差验收，不是自动切段周期或绝对保证。门控与反压的已接纳组排空、缓存重置和预热语义见 [连续原始采集](docs/architecture.md#连续原始采集)；自动门控关闭不等于手动 PAUSED。新配置变更同步 raw 参数参考表和一致性测试。
-- 区分全部成功提交组与达标片段内组，保持格式版本 2、片段索引和关闭/错误标记语义。导出不修改原始数据，仅使用已关闭、达标且无错误片段；无合格片段时失败，报告片段和候选组的排除情况。离线候选排除后须另行检查交付连续性。
+- 连续采集使用普通 DAG 节点及现有调度器；recording_gate 为可选的 start 唯一后继，状态由 RecordingRuntime 维护，SessionRuntime 入队前检查同一状态，按序接纳仍须原子检查容量。保持同步窗口及源时间连续性，不复用媒体观测，不伪造缺帧；旧输入代次未接纳结果不得进入新片段。
+- Session 可包含多个 Recording；target_sec 按首末已提交主帧源时间差验收，不是自动切段周期或绝对保证。门控与反压的已接纳组排空、缓存重置和预热语义见 [连续原始采集](docs/architecture.md#连续原始采集)；自动门控关闭不等于手动 PAUSED。新配置变更同步连续采集参数参考表和一致性测试。
+- 区分全部成功提交组与达标片段内组，保持格式版本 2、片段索引和关闭/错误标记语义。导出不修改原始数据，默认使用已关闭且无错误片段，`--meets-target-only` 才要求达标；无合格片段时失败，报告片段和候选组的排除情况。离线候选排除后须另行检查交付连续性。
 
 ### 工具
 
@@ -102,4 +102,4 @@ PYTHONPATH=src python3 -m data_collect_dag inspect --config demo/cfg.yaml --pipe
 
 使用四空格缩进、模块边界类型提示、snake_case、PascalCase 和 pathlib.Path，遵循邻近代码风格。ROS 回调保持轻量，处理放在节点或对应后台执行路径。
 
-配置／节点变更增加聚焦单元覆盖，会话／控制变更增加功能覆盖，锁／后台变更增加进程覆盖；验证无推理包时基础 FPS 可构造。PR 说明受影响行为、配置／安装影响及验证结果。提交主题使用具体的 fix:、feat:、docs:、test: 或 build:。
+配置／节点变更增加聚焦单元覆盖，会话／控制变更增加功能覆盖，锁／后台变更增加进程覆盖；验证无推理包时示例采集和自定义基础 FPS 可构造。PR 说明受影响行为、配置／安装影响及验证结果。提交主题使用具体的 fix:、feat:、docs:、test: 或 build:。

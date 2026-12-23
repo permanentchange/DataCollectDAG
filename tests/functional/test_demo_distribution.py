@@ -191,10 +191,10 @@ for words in (["tools"], ["tools", "ros"], *(
     else:
         raise AssertionError("help did not terminate parsing")
 sys.argv = ["data_collect_dag", "tools", "ros", "record", "--config", "exported/cfg.yaml",
-            "--pipeline", "raw", "--dry-run"]
+            "--pipeline", "x2", "--dry-run"]
 assert main() == 0
 assert not Path("sensor_data").exists()
-for selection in ([], ["--pipeline", "fps_undist_nomotion"]):
+for selection in ([], ["--pipeline", "x2"]):
     sys.argv = ["data_collect_dag", "inspect", "--config", "exported/cfg.yaml"] + selection
     assert main() == 0
 assert not {"data_collect_dag.app", "data_collect_dag.session", "data_collect_dag.nodes"}.intersection(sys.modules)
@@ -206,7 +206,7 @@ config = load_app_config(Path("exported/cfg.yaml"))
 assert config.calibration_path == Path.cwd() / "exported/calibration/sa4/cali.json"
 assert {path.name for path in Path("exported/calibration").iterdir()} == set(available_car_ids(read_templates()))
 assert load_calibration(config.calibration_path)["images"]
-assert "fps_undist_nomotion" in config.pipelines
+assert set(config.pipelines) == {"init", "x2", "x2_v2", "x2_v2_lidar_only"}
 assert not config.calibration_path.is_symlink()
 assert not list(Path("exported/models").iterdir())
 Path("exported/cfg.yaml").write_text("outdated: configuration\n")
@@ -216,7 +216,7 @@ Path("exported/calibration/sa4/cali.json").write_bytes(b"user SA4 calibration")
 sys.argv = ["data_collect_dag", "init", "exported", "--car-id", "SA20", "--force"]
 assert main() == 0
 refreshed = load_app_config(Path("exported/cfg.yaml"))
-assert "fps_undist_nomotion" in refreshed.pipelines
+assert set(refreshed.pipelines) == {"init", "x2", "x2_v2", "x2_v2_lidar_only"}
 assert refreshed.calibration_path == Path.cwd() / "exported/calibration/sa20/cali.json"
 assert Path("exported/custom.txt").read_bytes() == b"user data"
 assert Path("exported/models/yolo26m.pt").read_bytes() == b"user weights"
@@ -254,7 +254,7 @@ def test_vcs_install_replaces_lower_version_without_upgrade_flag(tmp_path, previ
     demo_path = source / "demo/cfg.yaml"
     current_demo = demo_path.read_bytes()
     previous_demo = yaml.safe_load(current_demo)
-    previous_demo["pipelines"].pop("lidar_only")
+    previous_demo["pipelines"].pop("x2_v2_lidar_only")
     demo_path.write_text(yaml.safe_dump(previous_demo, sort_keys=False), encoding="utf-8")
     added_calibrations = {}
     for car in LIDAR_ONLY_CARS if missing_cars else ():
@@ -315,7 +315,7 @@ assert str(Path(data_collect_dag.__file__).resolve()).startswith(str(Path(sys.pr
 '''
     run([python, "-c", verify, previous_version])
     run([python, "-c", 'import yaml; from data_collect_dag.config_templates import read_templates; '
-         'assert "lidar_only" not in yaml.safe_load(read_templates()["cfg.yaml"])["pipelines"]'])
+         'assert "x2_v2_lidar_only" not in yaml.safe_load(read_templates()["cfg.yaml"])["pipelines"]'])
     if missing_cars:
         run([python, "-c", 'from data_collect_dag.config_templates import available_car_ids, read_templates; '
              'assert "sa15" not in available_car_ids(read_templates())'])
@@ -347,14 +347,16 @@ root = Path(sys.argv[1])
 assert set(sys.argv[2:]).issubset(available_car_ids(read_templates()))
 config = load_app_config(root / "cfg.yaml")
 assert config.ros_version == 1
-assert config.pipelines["lidar_only"].main_source == "top_lidar"
-assert config.topics["top_lidar"].topic == "/tanway/scope"
-assert len(config.pipelines["lidar_only"].topics) == 5
+assert config.pipelines["x2_v2_lidar_only"].main_source == "top_lidar_scope"
+assert config.topics["top_lidar"].topic == "/rslidar_points"
+assert config.topics["top_lidar_scope"].topic == "/tanway/scope"
+assert config.pipelines["init"].nodes_by_id["sync_top_lidar"].config["source"] == "top_lidar_scope"
+assert len(config.pipelines["x2_v2_lidar_only"].topics) == 5
 calibration_path = config.calibration_path
 assert calibration_path == root / "calibration/sa15/cali.json"
 calibration = load_calibration(calibration_path)
 assert calibration["images"] == {} and len(calibration["pointclouds"]) == 5
 assert "/tanway/scope" in calibration["pointclouds"]
-assert all(topic.topic in calibration["pointclouds"]
-           for topic in config.topics.values() if topic.role == "pointcloud")
+assert all(config.topics[key].topic in calibration["pointclouds"]
+           for key in config.pipelines["x2_v2_lidar_only"].topics)
 ''', str(destination), *LIDAR_ONLY_CARS])

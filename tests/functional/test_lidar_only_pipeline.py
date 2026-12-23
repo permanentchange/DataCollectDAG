@@ -26,7 +26,7 @@ def test_lidar_only_saves_without_camera_pose_or_speed(tmp_path, monkeypatch, ro
     config = load_app_config(root / "cfg.yaml")
     config.output_root_dir = tmp_path
     config.disk_storage_need_gb = config.disk_storage_limit_gb = None
-    pipeline = config.pipelines["lidar_only"]
+    pipeline = config.pipelines["x2_v2_lidar_only"]
     pipeline.runtime.main_frame_delay_ms = 0
     pipeline.runtime.stop_timeout_sec = 5
     pipeline.continuity.recover_after_sec = 0
@@ -74,6 +74,9 @@ def test_lidar_only_saves_without_camera_pose_or_speed(tmp_path, monkeypatch, ro
     assert session.metrics.metrics.samples_skipped >= 1
     manifest = json.loads((session.recording.root / "manifest.json").read_text())
     assert manifest["recording"]["cameras"] == []
+    assert manifest["main_source"] == "top_lidar_scope"
+    assert manifest["sensors"]["top_lidar_scope"] == {"topic": "/tanway/scope", "sensor_name": "top_lidar"}
+    assert "top_lidar" not in manifest["sensors"]
     assert manifest["recording"]["pose_source"] is None
     [row] = [json.loads(line) for line in session.recording.catalog.read_text().splitlines()]
     assert row["closed"] and not row["error"] and row["poses"] == 0
@@ -87,6 +90,8 @@ def test_lidar_only_saves_without_camera_pose_or_speed(tmp_path, monkeypatch, ro
         for key, observation in group["observations"].items():
             path = group_path.parent / observation["filename"]
             assert path.suffix == ".npz"
+            if key == "top_lidar_scope":
+                assert path.name == "top_lidar.npz"
             cloud = load_raw_cloud(path)
             assert cloud.data == expected[key, int(observation["timestamp_ns"])]
             assert [field.name for field in cloud.fields] == ["x", "y", "z", "intensity"]

@@ -20,7 +20,7 @@ ros:
 
 | 命令 JSON | 行为 |
 | --- | --- |
-| `{"command":"start","pipeline":"fps"}` | 验证名称后停止活动会话，启动目标 pipeline |
+| `{"command":"start","pipeline":"x2"}` | 验证名称后停止活动会话，启动目标 pipeline |
 | `{"command":"pause"}` | 暂停接收新帧和启动新样本；连续采集关闭当前片段，已接纳的保存继续 |
 | `{"command":"resume"}` | 恢复暂停的会话 |
 | `{"command":"stop"}` | 收尾会话，保留程序及控制接口 |
@@ -31,13 +31,13 @@ command 必须小写，start 的 pipeline 须为非空字符串，查找前去�
 CLI 无需采集配置，使用独立匿名 ROS 节点，不加载标定、DAG 或推理模型：
 
 ```bash
-data_collect_dag run start fps
+data_collect_dag run start x2
 data_collect_dag run pause
 data_collect_dag run resume
 data_collect_dag run stop
 data_collect_dag status
 data_collect_dag shutdown
-data_collect_dag run start fps --control-topic /vehicle/control --timeout 5
+data_collect_dag run start x2 --control-topic /vehicle/control --timeout 5
 data_collect_dag status --status-topic /vehicle/status --timeout 5
 ```
 
@@ -46,7 +46,7 @@ data_collect_dag status --status-topic /vehicle/status --timeout 5
 成功退出表示已发布，执行是异步的，无请求 ID 或执行回执。直接使用 ROS 发布相同命令：
 
 ```bash
-ros2 topic pub --once --qos-reliability reliable --qos-durability volatile /data_collect/control std_msgs/msg/String "data: '{\"command\":\"start\",\"pipeline\":\"fps\"}'"
+ros2 topic pub --once --qos-reliability reliable --qos-durability volatile /data_collect/control std_msgs/msg/String "data: '{\"command\":\"start\",\"pipeline\":\"x2\"}'"
 ```
 
 ## 生命周期与错误边界
@@ -68,7 +68,7 @@ shutdown、信号、Context 关闭或 Executor 失败均进入应用控制队列
 
 ### 连续采集状态
 
-所有 Pipeline 使用相同控制协议。raw 的 samples_saved 在完整媒体、对应定位及组索引提交后增加，包含未达到目标时长的片段内成功保存的组。一次 Session 可包含多个 Recording；门控、同步失败、源时间断层、队列反压和手动暂停均可能影响片段边界。
+所有 Pipeline 使用相同控制协议。连续采集的 samples_saved 在完整媒体、对应定位及组索引提交后增加，包含未达到目标时长的片段内成功保存的组。一次 Session 可包含多个 Recording；门控、同步失败、源时间断层、队列反压和手动暂停均可能影响片段边界。
 
 `recording_gate` 使用会话内部状态，不新增 ROS 命令、状态字段或状态枚举。启动预检查尚未完成时不代表会话已进入 RUNNING；预检查通过后的门控等待、自动排空及重新预热均保持 RUNNING。只有手动暂停使用 PAUSED；正常结束后为 IDLE。可通过会话日志及结束后的片段目录确认门控活动，而不能仅凭 RUNNING 判断正在接纳完整组。
 
@@ -98,7 +98,7 @@ ros2 topic echo --qos-reliability reliable --qos-durability transient_local /dat
   "tool_state": "RUNNING",
   "recent_session_status": null,
   "current_session_id": "20261014_120000_abcd1234",
-  "current_pipeline_name": "fps",
+  "current_pipeline_name": "x2",
   "start_time": "2026-10-14T12:00:00.123456789",
   "disk_free_gb": 120.5,
   "output_size_gb": 25.3,
@@ -135,7 +135,7 @@ ros2 topic echo --qos-reliability reliable --qos-durability transient_local /dat
 | `samples_saved`、`samples_skipped`、`samples_failed`、`samples_canceled` | 样本计数 |
 | `drop_reasons`、`skip_reasons`、`fail_reasons` | 按原因归类的计数 |
 
-`samples_saved` 按样本计数：一个样本即使由多个保存节点输出，也只增加一次；保存已成功而后续节点失败时，保存计数与失败计数可以同时增加。`compare_motion` 的两个数据集不分别计为两个样本。样本索引和多数据集路径的关系见 [数据与文件](architecture.md#4-数据与文件)。
+`samples_saved` 按样本计数：一个样本即使由多个保存节点输出，也只增加一次；保存已成功而后续节点失败时，保存计数与失败计数可以同时增加。自定义多保存节点 DAG 的多个数据集不分别计为多个样本。样本索引和多数据集路径的关系见 [数据与文件](architecture.md#4-数据与文件)。
 
 `RUNNING`、`PAUSED` 是活动状态；`STOPPED`、`COMPLETED`、`FAILED` 属于最近 session 的最终结果。状态切换至 `IDLE` 后，当前 session 的三个字段被清空，计数仍保留到下一次成功启动。成功启动重置计数和 `last_error`，但 `recent_session_status` 保留最近结束结果；不能据此字段单独判断当前是否运行。`start_time` 为 session 构造时的本机时间。状态 topic 会向新订阅者发送保留的最近一条状态；不能单凭发布命令成功或一条缓存状态判断命令已执行，应等待活动状态/session id 变化并检查 `last_error`。
 
@@ -147,7 +147,7 @@ ros2 topic echo --qos-reliability reliable --qos-durability transient_local /dat
 
 发送 stop 前记录 current_session_id，等待 IDLE，再读取对应会话的 session_summary.json，检查 end_status、end_reason、last_error 和 save_outputs。正常停止的 saved_samples.json 顶层为 `{"items": [...]}`，setup 失败不生成；文件写入错误可能使其缺失。
 
-IDLE 仅表示无活动会话，不保证输出写入成功。shutdown 或 ROS 关闭时也可能没有最终 IDLE 消息，须结合进程退出、日志及文件确认。Xtreme1 保存失败可留下部分帧，使用 dataset check 检查文件集合。对于 raw，检查 `raw_recordings/recordings.jsonl` 中每段 `closed: true`、`meets_target: true`、`error: null`、`duration_sec` 以及对应组索引和定位覆盖；正常结束的 Session 也可能没有达标片段。短片段保留供诊断，nuScenes 导出仅处理满足验收条件的片段，并可能再排除无法补偿的组。门控和保存统计位于 `session_summary.json` 的 `metrics.performance`，不属于 ROS 状态 JSON。输出格式见 [运行参考](architecture.md#4-数据与文件)，诊断工具见 [工具指南](../tools/README.md)。
+IDLE 仅表示无活动会话，不保证输出写入成功。shutdown 或 ROS 关闭时也可能没有最终 IDLE 消息，须结合进程退出、日志及文件确认。Xtreme1 保存失败可留下部分帧，使用 dataset check 检查文件集合。对于连续采集，检查 `raw_recordings/recordings.jsonl` 中每段 `closed: true`、`meets_target: true`、`error: null`、`duration_sec` 以及对应组索引和定位覆盖；正常结束的 Session 也可能没有达标片段。短片段保留供诊断，nuScenes 默认导出已关闭且无错误的片段，使用 `--meets-target-only` 才筛选达标片段，并可能再排除无法补偿的组。门控和保存统计位于 `session_summary.json` 的 `metrics.performance`，不属于 ROS 状态 JSON。输出格式见 [运行参考](architecture.md#4-数据与文件)，诊断工具见 [工具指南](../tools/README.md)。
 
 
 ## ROS1 控制传输

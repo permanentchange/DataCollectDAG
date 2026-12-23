@@ -43,16 +43,15 @@ def test_export_rewrites_paths_and_loads_config_and_calibrations(tmp_path, monke
         assert pipeline == original["pipelines"][name]
     monkeypatch.chdir(tmp_path)
     config = load_app_config(destination / "cfg.yaml")
-    assert "fps_undist" in config.pipelines
-    assert "fps_undist_nomotion" in config.pipelines
+    assert set(config.pipelines) == {"init", "x2", "x2_v2", "x2_v2_lidar_only"}
     assert config.topics["iccp_status"].msg_type == "vcu_msgs/msg/ICCPStatus"
     assert config.topics["iccp_status"].role == "vehicle_status"
     for name, pipeline in config.pipelines.items():
-        assert ("iccp_status" in pipeline.topics) == (name != "lidar_only")
-        assert ("speed_gate" in pipeline.nodes_by_id) == (name not in {"init", "lidar_only"})
-    assert config.pipelines["fps_undist_nomotion"] == load_app_config(
+        assert ("iccp_status" in pipeline.topics) == (name != "x2_v2_lidar_only")
+        assert ("speed_gate" in pipeline.nodes_by_id) == (name not in {"init", "x2_v2_lidar_only"})
+    assert config.pipelines["x2"] == load_app_config(
         Path(__file__).resolve().parents[2] / "demo/cfg.yaml"
-    ).pipelines["fps_undist_nomotion"]
+    ).pipelines["x2"]
     assert load_calibration(config.calibration_path)["images"]
     for name, payload in templates.items():
         if name.endswith(".json"):
@@ -174,7 +173,7 @@ def test_cli_exports_without_runtime_and_reports_conflicts(tmp_path, monkeypatch
     monkeypatch.setattr(sys, "argv", ["data_collect_dag", "init", str(destination)])
     assert main() == 0
     printed = capsys.readouterr().out
-    assert "fps_undist_nomotion" in printed and str(destination / "cfg.yaml") in printed
+    assert "x2" in printed and str(destination / "cfg.yaml") in printed
     assert "calibrations: all cars; config car: sa4" in printed
     assert main() == 1
     assert "--force" in capsys.readouterr().err
@@ -201,11 +200,13 @@ def test_each_available_car_can_be_exported_alone(tmp_path, car_id):
     assert config.calibration_path == destination / "calibration" / car_id / "cali.json"
     assert_calibration_matches_source(config.calibration_path, templates[f"calibration/{car_id}/cali.json"])
     clouds = load_calibration(config.calibration_path)["pointclouds"]
-    assert all(topic.topic in clouds for topic in config.topics.values() if topic.role == "pointcloud")
-    for pipeline in config.pipelines.values():
-        for node in pipeline.nodes_by_id.values():
-            if "sensor_topic" in node.config:
-                assert node.config["sensor_topic"] in clouds
+    assert config.topics["top_lidar"].topic == "/rslidar_points"
+    assert config.topics["top_lidar_scope"].topic == "/tanway/scope"
+    init = config.pipelines["init"]
+    expected = "top_lidar_scope" if "/tanway/scope" in clouds else "top_lidar"
+    assert init.nodes_by_id["sync_top_lidar"].config["source"] == expected
+    assert all(config.topics[key].topic in clouds for key in init.topics
+               if config.topics[key].role == "pointcloud")
     assert (destination / "models").is_dir()
 
 
@@ -306,25 +307,27 @@ def test_cli_selected_car_and_unknown_car_report_without_runtime(tmp_path, monke
 
 
 @pytest.mark.parametrize("ros_version", [1, 2])
-def test_sa15_main_lidar_matches_calibration_in_all_pipelines(tmp_path, ros_version):
+def test_sa15_main_lidar_keeps_both_capture_profiles_distinct(tmp_path, ros_version):
     destination = export_config_templates(tmp_path / "sa15", car_id="SA15", ros_version=ros_version)
     config = load_app_config(destination / "cfg.yaml")
     assert config.ros_version == ros_version
-    assert config.topics["top_lidar"].topic == "/tanway/scope"
-    assert config.topics["top_lidar"].sensor_name == "top_lidar"
-    assert config.pipelines["lidar_only"].main_source == "top_lidar"
+    assert config.topics["top_lidar"].topic == "/rslidar_points"
+    assert config.topics["top_lidar_scope"].topic == "/tanway/scope"
+    assert config.topics["top_lidar"].sensor_name == config.topics["top_lidar_scope"].sensor_name == "top_lidar"
+    assert config.pipelines["x2_v2_lidar_only"].main_source == "top_lidar_scope"
+    assert config.pipelines["x2"].nodes_by_id["sync_top_lidar"].config["source"] == "top_lidar"
+    assert config.pipelines["x2_v2"].nodes_by_id["sync_top_lidar"].config["source"] == "top_lidar_scope"
+    init = config.pipelines["init"]
+    assert init.nodes_by_id["sync_top_lidar"].config["source"] == "top_lidar_scope"
+    assert "top_lidar_scope" in init.topics and "top_lidar" not in init.topics
     clouds = load_calibration(config.calibration_path)["pointclouds"]
     assert "/tanway/scope" in clouds
     assert "/rslidar_points" not in clouds
-    sensor_topics = [
-        node.config["sensor_topic"]
-        for pipeline in config.pipelines.values()
-        for node in pipeline.nodes_by_id.values()
-        if "sensor_topic" in node.config
-    ]
-    assert sensor_topics.count("/tanway/scope") == 6
-    assert "/rslidar_points" not in sensor_topics
-    assert set(sensor_topics).issubset(clouds)
+    original = yaml.safe_load(read_templates()["cfg.yaml"])
+    exported = yaml.safe_load((destination / "cfg.yaml").read_text())
+    for name in ("x2", "x2_v2", "x2_v2_lidar_only"):
+        assert exported["pipelines"][name] == original["pipelines"][name]
+
 
 
 def test_switch_main_lidar_back_to_rslidar_with_force(tmp_path):
@@ -332,6 +335,8 @@ def test_switch_main_lidar_back_to_rslidar_with_force(tmp_path):
     export_config_templates(destination, car_id="sa4", force=True)
     config = load_app_config(destination / "cfg.yaml")
     assert config.topics["top_lidar"].topic == "/rslidar_points"
+    assert config.topics["top_lidar_scope"].topic == "/tanway/scope"
+    assert config.pipelines["init"].nodes_by_id["sync_top_lidar"].config["source"] == "top_lidar"
     assert (destination / "calibration/sa15/cali.json").is_file()
 
 

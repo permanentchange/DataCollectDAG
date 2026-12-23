@@ -174,7 +174,7 @@ def main():
                 fine = rng.integers(0, 40, (height, width, 3), dtype=np.uint8)
                 msg.data = (coarse // 2 + fine).tobytes()
             elif args.full_size and topic.role == "pointcloud":
-                size = 80000 if "rslidar" in topic.topic else 40000
+                size = 80000 if topic.sensor_name == "top_lidar" else 40000
                 point_data = np.zeros(size, dtype=[("xyz", "<f4", 3), ("t", "<f8")])
                 point_data["xyz"] = np.random.default_rng(len(media)).uniform(-50, 50, (size, 3))
                 msg.width, msg.row_step = size, size * msg.point_step

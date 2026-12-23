@@ -85,6 +85,8 @@ def test_readme_cli_examples_parse_and_select_bundled_cars():
                 assert error.code == 0
                 continue
             assert args.command is not None
+            if getattr(args, "pipeline", None) is not None:
+                assert args.pipeline in {"init", "x2", "x2_v2", "x2_v2_lidar_only"}
             if getattr(args, "car_id", None) is not None:
                 assert args.command == "init" and args.car_id.lower() in cars
             examples += 1
@@ -155,7 +157,7 @@ def test_raw_reference_parameters_match_demo():
     """Guard the maintained raw parameter table against template drift."""
     text = (ROOT / "docs/architecture.md").read_text(encoding="utf-8")
     section = text.split("#### 队列、写入和观测", 1)[1]
-    table = section.split("| 配置 | raw 示例 | 限制 |", 1)[1].split("\n\n", 1)[0]
+    table = section.split("| 配置 | x2 / x2_v2 示例 | 限制 |", 1)[1].split("\n\n", 1)[0]
     values = {}
     for line in table.splitlines():
         columns = line.split("|")
@@ -163,7 +165,7 @@ def test_raw_reference_parameters_match_demo():
             values[columns[1].strip().strip("`")] = columns[2].strip()
 
     demo = yaml.safe_load((ROOT / "demo/cfg.yaml").read_text(encoding="utf-8"))
-    raw = demo["pipelines"]["raw"]
+    raw = demo["pipelines"]["x2"]
     runtime = {**demo["runtime"], **raw.get("runtime", {})}
     continuity = raw["continuity"]
     nodes = {node["node_id"]: node for node in raw["nodes"]}

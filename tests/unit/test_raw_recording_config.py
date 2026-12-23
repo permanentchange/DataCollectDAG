@@ -11,7 +11,7 @@ from data_collect_dag.config import ConfigError, load_app_config
 
 def test_raw_pipeline_uses_real_nodes_and_existing_sync_precision():
     config = load_app_config(Path("demo/cfg.yaml"))
-    pipeline = config.pipelines["raw"]
+    pipeline = config.pipelines["x2"]
     assert pipeline.runtime.sample_workers > 1
     assert pipeline.continuity.target_sec == 10
     assert pipeline.continuity.save_queue_size >= 101
@@ -45,27 +45,30 @@ def test_raw_pipeline_uses_real_nodes_and_existing_sync_precision():
 ])
 def test_continuity_static_validation(tmp_path, change, message):
     payload = yaml.safe_load(Path("demo/cfg.yaml").read_text())
-    change(payload["pipelines"]["raw"])
+    change(payload["pipelines"]["x2"])
     path = tmp_path / "cfg.yaml"
     path.write_text(yaml.safe_dump(payload))
     with pytest.raises(ConfigError, match=message):
         load_app_config(path)
 
 
-@pytest.mark.parametrize("pipeline_name", ["raw", "lidar_only"])
+@pytest.mark.parametrize("pipeline_name", ["x2", "x2_v2", "x2_v2_lidar_only"])
 @pytest.mark.parametrize("problem", ["missing", "shape", "nonfinite", "last_row"])
-def test_record_group_rejects_invalid_lidar_calibration(pipeline_name, problem):
+def test_record_group_rejects_invalid_lidar_calibration(tmp_path, pipeline_name, problem):
     from data_collect_dag.app import load_calibration
     from data_collect_dag.nodes.recording import RecordGroupNode
 
-    config = load_app_config(Path("demo/cfg.yaml"))
+    from data_collect_dag.config_templates import export_config_templates
+    car = "sa4" if pipeline_name == "x2" else "sa15"
+    config = load_app_config(export_config_templates(tmp_path, car_id=car) / "cfg.yaml")
     calibration = load_calibration(config.calibration_path)
     sink = next(node for node in config.pipelines[pipeline_name].nodes_by_id.values()
                 if node.node_type == "record_group")
     session = SimpleNamespace(app_config=config, calibration=calibration)
     node = RecordGroupNode(sink, session)
     node.setup()
-    topic = config.topics["top_lidar"].topic
+    key = "top_lidar" if pipeline_name == "x2" else "top_lidar_scope"
+    topic = config.topics[key].topic
     clouds = calibration["pointclouds"]
     if problem == "missing":
         del clouds[topic]
@@ -76,5 +79,5 @@ def test_record_group_rejects_invalid_lidar_calibration(pipeline_name, problem):
         clouds[topic][0][0] = float("nan")
     else:
         clouds[topic][3][3] = 0
-    with pytest.raises(ValueError, match="pointcloud extrinsics for top_lidar"):
+    with pytest.raises(ValueError, match=f"pointcloud extrinsics for {key}"):
         node.setup()
