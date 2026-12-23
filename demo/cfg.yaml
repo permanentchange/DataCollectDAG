@@ -57,6 +57,13 @@ ros:
       sensor_name: top_lidar
       qos:
         depth: 8
+    top_lidar_scope:
+      topic: /tanway/scope
+      msg_type: sensor_msgs/msg/PointCloud2
+      role: pointcloud
+      sensor_name: top_lidar
+      qos:
+        depth: 8
     front_right_lidar:
       topic: /livox/lidar_rf
       msg_type: sensor_msgs/msg/PointCloud2
@@ -231,1355 +238,9 @@ pipelines:
       - [sync_top_lidar, end]
       - [sync_corner_lidars, end]
       - [sync_images, end]
-  
-  fps:
-    description: Save data on target fps.
-    main_source: front_ext_camera
-    topics:
-      - front_ext_camera
-      - front_camera
-      - rear_camera
-      - left_camera
-      - right_camera
-      - top_lidar
-      - front_right_lidar
-      - rear_right_lidar
-      - front_left_lidar
-      - rear_left_lidar
-      - imu
-      - bdstar_nmea
-      - odom
-      - localization
-      - iccp_status
-    time_delay_ms: 600000
-    stop_conditions:
-      max_duration_sec: 6000
-    nodes:
-      - node_id: start
-        type: start
-      - node_id: speed_gate
-        type: speed_gate
-        inputs:
-          reference_frame: main_frame
-        config:
-          source: iccp_status
-          min_abs_speed_mps: 0.01
-          max_age_ms: 500
-      - node_id: fps_guard
-        type: fps_guard
-        config:
-          gate_id: saved_sample_fps
-          max_fps: 1.0
-      - node_id: sync_top_lidar
-        type: time_sync
-        inputs:
-          reference_frame: main_frame
-        outputs:
-          matched_frame: top_lidar_synced
-        config:
-          source: top_lidar
-          strategy: nearest
-          max_time_diff_ms: 50
-          wait_timeout_ms: 400
-          required: true
-      - node_id: sync_corner_lidars
-        type: multi_time_sync
-        inputs:
-          reference_frame: top_lidar_synced
-        outputs:
-          front_left_lidar: front_left_lidar
-          front_right_lidar: front_right_lidar
-          rear_left_lidar: rear_left_lidar
-          rear_right_lidar: rear_right_lidar
-        config:
-          sources:
-            - front_left_lidar
-            - front_right_lidar
-            - rear_left_lidar
-            - rear_right_lidar
-          strategy: nearest
-          max_time_diff_ms: 20
-          wait_timeout_ms: 400
-          required: true
-      - node_id: sync_images
-        type: multi_time_sync
-        inputs:
-          reference_frame: main_frame
-        outputs:
-          front_camera: front_camera
-          rear_camera: rear_camera
-          left_camera: left_camera
-          right_camera: right_camera
-        config:
-          sources:
-            - front_camera
-            - rear_camera
-            - left_camera
-            - right_camera
-          strategy: nearest
-          max_time_diff_ms: 20
-          wait_timeout_ms: 400
-          required: true
-      - node_id: undistort_front_ext
-        type: image_undistort
-        inputs:
-          image: main_frame
-        outputs:
-          image: front_ext_camera_undistorted
-        config:
-          source: front_ext_camera
-          write_debug_artifacts: false
-      - node_id: undistort_front
-        type: image_undistort
-        inputs:
-          image: front_camera
-        outputs:
-          image: front_camera_undistorted
-        config:
-          source: front_camera
-          write_debug_artifacts: false
-      - node_id: undistort_rear
-        type: image_undistort
-        inputs:
-          image: rear_camera
-        outputs:
-          image: rear_camera_undistorted
-        config:
-          source: rear_camera
-          write_debug_artifacts: false
-      - node_id: undistort_left
-        type: image_undistort
-        inputs:
-          image: left_camera
-        outputs:
-          image: left_camera_undistorted
-        config:
-          source: left_camera
-          write_debug_artifacts: false
-      - node_id: undistort_right
-        type: image_undistort
-        inputs:
-          image: right_camera
-        outputs:
-          image: right_camera_undistorted
-        config:
-          source: right_camera
-          write_debug_artifacts: false
-      - node_id: top_lidar_motion
-        type: pointcloud_motion_compensation
-        inputs:
-          pointcloud: top_lidar_synced
-          reference_frame: main_frame
-        outputs:
-          pointcloud: top_lidar_compensated
-        config:
-          sensor_topic: /rslidar_points
-          localization_source: localization
-          pose_wait_timeout_ms: 400
-          required: true
-          use_base_frame: true
-      - node_id: front_left_motion
-        type: pointcloud_motion_compensation
-        inputs:
-          pointcloud: front_left_lidar
-          reference_frame: main_frame
-        outputs:
-          pointcloud: front_left_compensated
-        config:
-          sensor_topic: /livox/lidar_lf
-          localization_source: localization
-          pose_wait_timeout_ms: 400
-          required: true
-          use_base_frame: true
-      - node_id: front_right_motion
-        type: pointcloud_motion_compensation
-        inputs:
-          pointcloud: front_right_lidar
-          reference_frame: main_frame
-        outputs:
-          pointcloud: front_right_compensated
-        config:
-          sensor_topic: /livox/lidar_rf
-          localization_source: localization
-          pose_wait_timeout_ms: 400
-          required: true
-          use_base_frame: true
-      - node_id: rear_left_motion
-        type: pointcloud_motion_compensation
-        inputs:
-          pointcloud: rear_left_lidar
-          reference_frame: main_frame
-        outputs:
-          pointcloud: rear_left_compensated
-        config:
-          sensor_topic: /livox/lidar_lb
-          localization_source: localization
-          pose_wait_timeout_ms: 400
-          required: true
-          use_base_frame: true
-      - node_id: rear_right_motion
-        type: pointcloud_motion_compensation
-        inputs:
-          pointcloud: rear_right_lidar
-          reference_frame: main_frame
-        outputs:
-          pointcloud: rear_right_compensated
-        config:
-          sensor_topic: /livox/lidar_rb
-          localization_source: localization
-          pose_wait_timeout_ms: 400
-          required: true
-          use_base_frame: true
-      - node_id: aggregate_pointclouds
-        type: aggregate_pointclouds
-        outputs:
-          pointcloud: aggregated_pointcloud
-        config:
-          required_inputs:
-            - top_lidar_compensated
-            - front_left_compensated
-            - front_right_compensated
-            - rear_left_compensated
-            - rear_right_compensated
-      - node_id: save_xtreme1
-        type: xtreme1_structured_save
-        inputs:
-          pointcloud: aggregated_pointcloud
-          camera_0: front_ext_camera_undistorted
-          camera_1: front_camera_undistorted
-          camera_2: rear_camera_undistorted
-          camera_3: left_camera_undistorted
-          camera_4: right_camera_undistorted
-        config:
-          dataset_name: collect_demo
-          cameras:
-            - input_name: camera_0
-              topic_key: front_ext_camera
-            - input_name: camera_1
-              topic_key: front_camera
-            - input_name: camera_2
-              topic_key: rear_camera
-            - input_name: camera_3
-              topic_key: left_camera
-            - input_name: camera_4
-              topic_key: right_camera
-      - node_id: fps_marker
-        type: fps_marker
-        config:
-          gate_id: saved_sample_fps
-      - node_id: end
-        type: end
-    edges:
-      - [start, speed_gate]
-      - [speed_gate, fps_guard]
-      - [fps_guard, sync_top_lidar]
-      - [sync_top_lidar, sync_corner_lidars]
-      - [fps_guard, sync_images]
-      - [fps_guard, undistort_front_ext]
-      - [sync_images, undistort_front]
-      - [sync_images, undistort_rear]
-      - [sync_images, undistort_left]
-      - [sync_images, undistort_right]
-      - [sync_top_lidar, top_lidar_motion]
-      - [sync_corner_lidars, front_left_motion]
-      - [sync_corner_lidars, front_right_motion]
-      - [sync_corner_lidars, rear_left_motion]
-      - [sync_corner_lidars, rear_right_motion]
-      - [top_lidar_motion, aggregate_pointclouds]
-      - [front_left_motion, aggregate_pointclouds]
-      - [front_right_motion, aggregate_pointclouds]
-      - [rear_left_motion, aggregate_pointclouds]
-      - [rear_right_motion, aggregate_pointclouds]
-      - [aggregate_pointclouds, save_xtreme1]
-      - [undistort_front_ext, save_xtreme1]
-      - [undistort_front, save_xtreme1]
-      - [undistort_rear, save_xtreme1]
-      - [undistort_left, save_xtreme1]
-      - [undistort_right, save_xtreme1]
-      - [save_xtreme1, fps_marker]
-      - [fps_marker, end]
 
-  fps_undist:
-    description: Save original distorted images on target fps.
-    main_source: front_ext_camera
-    topics:
-      - front_ext_camera
-      - front_camera
-      - rear_camera
-      - left_camera
-      - right_camera
-      - top_lidar
-      - front_right_lidar
-      - rear_right_lidar
-      - front_left_lidar
-      - rear_left_lidar
-      - imu
-      - bdstar_nmea
-      - odom
-      - localization
-      - iccp_status
-    time_delay_ms: 600000
-    stop_conditions:
-      max_duration_sec: 6000
-    nodes:
-      - node_id: start
-        type: start
-      - node_id: speed_gate
-        type: speed_gate
-        inputs:
-          reference_frame: main_frame
-        config:
-          source: iccp_status
-          min_abs_speed_mps: 0.01
-          max_age_ms: 500
-      - node_id: fps_guard
-        type: fps_guard
-        config:
-          gate_id: saved_sample_fps
-          max_fps: 1.0
-      - node_id: sync_top_lidar
-        type: time_sync
-        inputs:
-          reference_frame: main_frame
-        outputs:
-          matched_frame: top_lidar_synced
-        config:
-          source: top_lidar
-          strategy: nearest
-          max_time_diff_ms: 50
-          wait_timeout_ms: 400
-          required: true
-      - node_id: sync_corner_lidars
-        type: multi_time_sync
-        inputs:
-          reference_frame: top_lidar_synced
-        outputs:
-          front_left_lidar: front_left_lidar
-          front_right_lidar: front_right_lidar
-          rear_left_lidar: rear_left_lidar
-          rear_right_lidar: rear_right_lidar
-        config:
-          sources:
-            - front_left_lidar
-            - front_right_lidar
-            - rear_left_lidar
-            - rear_right_lidar
-          strategy: nearest
-          max_time_diff_ms: 20
-          wait_timeout_ms: 400
-          required: true
-      - node_id: sync_images
-        type: multi_time_sync
-        inputs:
-          reference_frame: main_frame
-        outputs:
-          front_camera: front_camera
-          rear_camera: rear_camera
-          left_camera: left_camera
-          right_camera: right_camera
-        config:
-          sources:
-            - front_camera
-            - rear_camera
-            - left_camera
-            - right_camera
-          strategy: nearest
-          max_time_diff_ms: 20
-          wait_timeout_ms: 400
-          required: true
-      - node_id: top_lidar_motion
-        type: pointcloud_motion_compensation
-        inputs:
-          pointcloud: top_lidar_synced
-          reference_frame: main_frame
-        outputs:
-          pointcloud: top_lidar_compensated
-        config:
-          sensor_topic: /rslidar_points
-          localization_source: localization
-          pose_wait_timeout_ms: 400
-          required: true
-          use_base_frame: true
-      - node_id: front_left_motion
-        type: pointcloud_motion_compensation
-        inputs:
-          pointcloud: front_left_lidar
-          reference_frame: main_frame
-        outputs:
-          pointcloud: front_left_compensated
-        config:
-          sensor_topic: /livox/lidar_lf
-          localization_source: localization
-          pose_wait_timeout_ms: 400
-          required: true
-          use_base_frame: true
-      - node_id: front_right_motion
-        type: pointcloud_motion_compensation
-        inputs:
-          pointcloud: front_right_lidar
-          reference_frame: main_frame
-        outputs:
-          pointcloud: front_right_compensated
-        config:
-          sensor_topic: /livox/lidar_rf
-          localization_source: localization
-          pose_wait_timeout_ms: 400
-          required: true
-          use_base_frame: true
-      - node_id: rear_left_motion
-        type: pointcloud_motion_compensation
-        inputs:
-          pointcloud: rear_left_lidar
-          reference_frame: main_frame
-        outputs:
-          pointcloud: rear_left_compensated
-        config:
-          sensor_topic: /livox/lidar_lb
-          localization_source: localization
-          pose_wait_timeout_ms: 400
-          required: true
-          use_base_frame: true
-      - node_id: rear_right_motion
-        type: pointcloud_motion_compensation
-        inputs:
-          pointcloud: rear_right_lidar
-          reference_frame: main_frame
-        outputs:
-          pointcloud: rear_right_compensated
-        config:
-          sensor_topic: /livox/lidar_rb
-          localization_source: localization
-          pose_wait_timeout_ms: 400
-          required: true
-          use_base_frame: true
-      - node_id: aggregate_pointclouds
-        type: aggregate_pointclouds
-        outputs:
-          pointcloud: aggregated_pointcloud
-        config:
-          required_inputs:
-            - top_lidar_compensated
-            - front_left_compensated
-            - front_right_compensated
-            - rear_left_compensated
-            - rear_right_compensated
-      - node_id: save_xtreme1
-        type: xtreme1_structured_save
-        inputs:
-          pointcloud: aggregated_pointcloud
-          camera_0: main_frame
-          camera_1: front_camera
-          camera_2: rear_camera
-          camera_3: left_camera
-          camera_4: right_camera
-        config:
-          dataset_name: collect_demo
-          include_distortion_params: true
-          cameras:
-            - input_name: camera_0
-              topic_key: front_ext_camera
-            - input_name: camera_1
-              topic_key: front_camera
-            - input_name: camera_2
-              topic_key: rear_camera
-            - input_name: camera_3
-              topic_key: left_camera
-            - input_name: camera_4
-              topic_key: right_camera
-      - node_id: fps_marker
-        type: fps_marker
-        config:
-          gate_id: saved_sample_fps
-      - node_id: end
-        type: end
-    edges:
-      - [start, speed_gate]
-      - [speed_gate, fps_guard]
-      - [fps_guard, sync_top_lidar]
-      - [sync_top_lidar, sync_corner_lidars]
-      - [fps_guard, sync_images]
-      - [sync_top_lidar, top_lidar_motion]
-      - [sync_corner_lidars, front_left_motion]
-      - [sync_corner_lidars, front_right_motion]
-      - [sync_corner_lidars, rear_left_motion]
-      - [sync_corner_lidars, rear_right_motion]
-      - [top_lidar_motion, aggregate_pointclouds]
-      - [front_left_motion, aggregate_pointclouds]
-      - [front_right_motion, aggregate_pointclouds]
-      - [rear_left_motion, aggregate_pointclouds]
-      - [rear_right_motion, aggregate_pointclouds]
-      - [aggregate_pointclouds, save_xtreme1]
-      - [sync_images, save_xtreme1]
-      - [save_xtreme1, fps_marker]
-      - [fps_marker, end]
-
-  fps_undist_nomotion:
-    description: Save original distorted images and statically transformed pointclouds on target fps.
-    main_source: front_ext_camera
-    topics:
-      - front_ext_camera
-      - front_camera
-      - rear_camera
-      - left_camera
-      - right_camera
-      - top_lidar
-      - front_right_lidar
-      - rear_right_lidar
-      - front_left_lidar
-      - rear_left_lidar
-      - iccp_status
-    time_delay_ms: 600000
-    stop_conditions:
-      max_duration_sec: 6000
-    nodes:
-      - node_id: start
-        type: start
-      - node_id: speed_gate
-        type: speed_gate
-        inputs:
-          reference_frame: main_frame
-        config:
-          source: iccp_status
-          min_abs_speed_mps: 0.01
-          max_age_ms: 500
-      - node_id: fps_guard
-        type: fps_guard
-        config:
-          gate_id: saved_sample_fps
-          max_fps: 1.0
-      - node_id: sync_top_lidar
-        type: time_sync
-        inputs:
-          reference_frame: main_frame
-        outputs:
-          matched_frame: top_lidar_synced
-        config:
-          source: top_lidar
-          strategy: nearest
-          max_time_diff_ms: 50
-          wait_timeout_ms: 400
-          required: true
-      - node_id: sync_corner_lidars
-        type: multi_time_sync
-        inputs:
-          reference_frame: top_lidar_synced
-        outputs:
-          front_left_lidar: front_left_lidar
-          front_right_lidar: front_right_lidar
-          rear_left_lidar: rear_left_lidar
-          rear_right_lidar: rear_right_lidar
-        config:
-          sources:
-            - front_left_lidar
-            - front_right_lidar
-            - rear_left_lidar
-            - rear_right_lidar
-          strategy: nearest
-          max_time_diff_ms: 20
-          wait_timeout_ms: 400
-          required: true
-      - node_id: sync_images
-        type: multi_time_sync
-        inputs:
-          reference_frame: main_frame
-        outputs:
-          front_camera: front_camera
-          rear_camera: rear_camera
-          left_camera: left_camera
-          right_camera: right_camera
-        config:
-          sources:
-            - front_camera
-            - rear_camera
-            - left_camera
-            - right_camera
-          strategy: nearest
-          max_time_diff_ms: 20
-          wait_timeout_ms: 400
-          required: true
-      - node_id: top_lidar_base_no_motion
-        type: pointcloud_transform
-        inputs:
-          pointcloud: top_lidar_synced
-        outputs:
-          pointcloud: top_lidar_base_no_motion
-        config:
-          sensor_topic: /rslidar_points
-          required: true
-      - node_id: front_left_base_no_motion
-        type: pointcloud_transform
-        inputs:
-          pointcloud: front_left_lidar
-        outputs:
-          pointcloud: front_left_base_no_motion
-        config:
-          sensor_topic: /livox/lidar_lf
-          required: true
-      - node_id: front_right_base_no_motion
-        type: pointcloud_transform
-        inputs:
-          pointcloud: front_right_lidar
-        outputs:
-          pointcloud: front_right_base_no_motion
-        config:
-          sensor_topic: /livox/lidar_rf
-          required: true
-      - node_id: rear_left_base_no_motion
-        type: pointcloud_transform
-        inputs:
-          pointcloud: rear_left_lidar
-        outputs:
-          pointcloud: rear_left_base_no_motion
-        config:
-          sensor_topic: /livox/lidar_lb
-          required: true
-      - node_id: rear_right_base_no_motion
-        type: pointcloud_transform
-        inputs:
-          pointcloud: rear_right_lidar
-        outputs:
-          pointcloud: rear_right_base_no_motion
-        config:
-          sensor_topic: /livox/lidar_rb
-          required: true
-      - node_id: aggregate_pointclouds
-        type: aggregate_pointclouds
-        outputs:
-          pointcloud: aggregated_pointcloud
-        config:
-          required_inputs:
-            - top_lidar_base_no_motion
-            - front_left_base_no_motion
-            - front_right_base_no_motion
-            - rear_left_base_no_motion
-            - rear_right_base_no_motion
-      - node_id: save_xtreme1
-        type: xtreme1_structured_save
-        inputs:
-          pointcloud: aggregated_pointcloud
-          camera_0: main_frame
-          camera_1: front_camera
-          camera_2: rear_camera
-          camera_3: left_camera
-          camera_4: right_camera
-        config:
-          dataset_name: collect_demo
-          include_distortion_params: true
-          cameras:
-            - input_name: camera_0
-              topic_key: front_ext_camera
-            - input_name: camera_1
-              topic_key: front_camera
-            - input_name: camera_2
-              topic_key: rear_camera
-            - input_name: camera_3
-              topic_key: left_camera
-            - input_name: camera_4
-              topic_key: right_camera
-      - node_id: fps_marker
-        type: fps_marker
-        config:
-          gate_id: saved_sample_fps
-      - node_id: end
-        type: end
-    edges:
-      - [start, speed_gate]
-      - [speed_gate, fps_guard]
-      - [fps_guard, sync_top_lidar]
-      - [sync_top_lidar, sync_corner_lidars]
-      - [fps_guard, sync_images]
-      - [sync_top_lidar, top_lidar_base_no_motion]
-      - [sync_corner_lidars, front_left_base_no_motion]
-      - [sync_corner_lidars, front_right_base_no_motion]
-      - [sync_corner_lidars, rear_left_base_no_motion]
-      - [sync_corner_lidars, rear_right_base_no_motion]
-      - [top_lidar_base_no_motion, aggregate_pointclouds]
-      - [front_left_base_no_motion, aggregate_pointclouds]
-      - [front_right_base_no_motion, aggregate_pointclouds]
-      - [rear_left_base_no_motion, aggregate_pointclouds]
-      - [rear_right_base_no_motion, aggregate_pointclouds]
-      - [aggregate_pointclouds, save_xtreme1]
-      - [sync_images, save_xtreme1]
-      - [save_xtreme1, fps_marker]
-      - [fps_marker, end]
-
-  fps_with_yolo:
-    description: Save data based on yolo detection results.
-    main_source: front_ext_camera
-    topics:
-      - front_ext_camera
-      - front_camera
-      - rear_camera
-      - left_camera
-      - right_camera
-      - top_lidar
-      - front_right_lidar
-      - rear_right_lidar
-      - front_left_lidar
-      - rear_left_lidar
-      - imu
-      - bdstar_nmea
-      - odom
-      - localization
-      - iccp_status
-    time_delay_ms: 600000
-    stop_conditions:
-      max_duration_sec: 6000
-    nodes:
-      - node_id: start
-        type: start
-      - node_id: speed_gate
-        type: speed_gate
-        inputs:
-          reference_frame: main_frame
-        config:
-          source: iccp_status
-          min_abs_speed_mps: 0.01
-          max_age_ms: 500
-      - node_id: fps_guard
-        type: fps_guard
-        config:
-          gate_id: saved_sample_fps
-          max_fps: 1.0
-      - node_id: front_camera_yolo_gate
-        type: yolo_gate
-        inputs:
-          image: front_camera
-        config:
-          model_path: demo/models/yolo26m.pt
-          class_names:
-            - bicycle
-            - electric_bicycle  # 电动车：需自定义模型标签
-            - motorcycle        # 当前 COCO 模型可识别
-            - person            # 当前 COCO 模型可识别
-            - tricycle
-            - traffic_cone
-            - trash_can
-            - bollard
-            - cat
-            - dog
-            - horse
-          confidence_thresholds:
-            - 0.25
-            - 0.25
-            - 0.25
-            - 0.25
-            - 0.25
-            - 0.25
-            - 0.25
-            - 0.25
-            - 0.25
-            - 0.25
-            - 0.25
-          min_area_ratios:
-            - 0.0002    # bicycle
-            - 0.0002    # electric_bicycle
-            - 0.0003    # motorcycle
-            - 0.00015   # person
-            - 0.00015   # tricycle
-            - 0.00003   # traffic_cone
-            - 0.00005   # trash_can
-            - 0.00003   # bollard
-            - 0.00003   # cat
-            - 0.00008   # dog
-            - 0.00015   # horse
-          predict_conf: 0.2
-          device: gpu
-          imgsz: 640
-          failure_policy: skip_sample
-      - node_id: sync_top_lidar
-        type: time_sync
-        inputs:
-          reference_frame: main_frame
-        outputs:
-          matched_frame: top_lidar_synced
-        config:
-          source: top_lidar
-          strategy: nearest
-          max_time_diff_ms: 50
-          wait_timeout_ms: 400
-          required: true
-      - node_id: sync_corner_lidars
-        type: multi_time_sync
-        inputs:
-          reference_frame: top_lidar_synced
-        outputs:
-          front_left_lidar: front_left_lidar
-          front_right_lidar: front_right_lidar
-          rear_left_lidar: rear_left_lidar
-          rear_right_lidar: rear_right_lidar
-        config:
-          sources:
-            - front_left_lidar
-            - front_right_lidar
-            - rear_left_lidar
-            - rear_right_lidar
-          strategy: nearest
-          max_time_diff_ms: 20
-          wait_timeout_ms: 400
-          required: true
-      - node_id: sync_images
-        type: multi_time_sync
-        inputs:
-          reference_frame: main_frame
-        outputs:
-          front_camera: front_camera
-          rear_camera: rear_camera
-          left_camera: left_camera
-          right_camera: right_camera
-        config:
-          sources:
-            - front_camera
-            - rear_camera
-            - left_camera
-            - right_camera
-          strategy: nearest
-          max_time_diff_ms: 20
-          wait_timeout_ms: 400
-          required: true
-      - node_id: undistort_front_ext
-        type: image_undistort
-        inputs:
-          image: main_frame
-        outputs:
-          image: front_ext_camera_undistorted
-        config:
-          source: front_ext_camera
-          write_debug_artifacts: false
-      - node_id: undistort_front
-        type: image_undistort
-        inputs:
-          image: front_camera
-        outputs:
-          image: front_camera_undistorted
-        config:
-          source: front_camera
-          write_debug_artifacts: false
-      - node_id: undistort_rear
-        type: image_undistort
-        inputs:
-          image: rear_camera
-        outputs:
-          image: rear_camera_undistorted
-        config:
-          source: rear_camera
-          write_debug_artifacts: false
-      - node_id: undistort_left
-        type: image_undistort
-        inputs:
-          image: left_camera
-        outputs:
-          image: left_camera_undistorted
-        config:
-          source: left_camera
-          write_debug_artifacts: false
-      - node_id: undistort_right
-        type: image_undistort
-        inputs:
-          image: right_camera
-        outputs:
-          image: right_camera_undistorted
-        config:
-          source: right_camera
-          write_debug_artifacts: false
-      - node_id: top_lidar_motion
-        type: pointcloud_motion_compensation
-        inputs:
-          pointcloud: top_lidar_synced
-          reference_frame: main_frame
-        outputs:
-          pointcloud: top_lidar_compensated
-        config:
-          sensor_topic: /rslidar_points
-          localization_source: localization
-          pose_wait_timeout_ms: 400
-          required: true
-          use_base_frame: true
-      - node_id: front_left_motion
-        type: pointcloud_motion_compensation
-        inputs:
-          pointcloud: front_left_lidar
-          reference_frame: main_frame
-        outputs:
-          pointcloud: front_left_compensated
-        config:
-          sensor_topic: /livox/lidar_lf
-          localization_source: localization
-          pose_wait_timeout_ms: 400
-          required: true
-          use_base_frame: true
-      - node_id: front_right_motion
-        type: pointcloud_motion_compensation
-        inputs:
-          pointcloud: front_right_lidar
-          reference_frame: main_frame
-        outputs:
-          pointcloud: front_right_compensated
-        config:
-          sensor_topic: /livox/lidar_rf
-          localization_source: localization
-          pose_wait_timeout_ms: 400
-          required: true
-          use_base_frame: true
-      - node_id: rear_left_motion
-        type: pointcloud_motion_compensation
-        inputs:
-          pointcloud: rear_left_lidar
-          reference_frame: main_frame
-        outputs:
-          pointcloud: rear_left_compensated
-        config:
-          sensor_topic: /livox/lidar_lb
-          localization_source: localization
-          pose_wait_timeout_ms: 400
-          required: true
-          use_base_frame: true
-      - node_id: rear_right_motion
-        type: pointcloud_motion_compensation
-        inputs:
-          pointcloud: rear_right_lidar
-          reference_frame: main_frame
-        outputs:
-          pointcloud: rear_right_compensated
-        config:
-          sensor_topic: /livox/lidar_rb
-          localization_source: localization
-          pose_wait_timeout_ms: 400
-          required: true
-          use_base_frame: true
-      - node_id: aggregate_pointclouds
-        type: aggregate_pointclouds
-        outputs:
-          pointcloud: aggregated_pointcloud
-        config:
-          required_inputs:
-            - top_lidar_compensated
-            - front_left_compensated
-            - front_right_compensated
-            - rear_left_compensated
-            - rear_right_compensated
-      - node_id: save_xtreme1
-        type: xtreme1_structured_save
-        inputs:
-          pointcloud: aggregated_pointcloud
-          camera_0: front_ext_camera_undistorted
-          camera_1: front_camera_undistorted
-          camera_2: rear_camera_undistorted
-          camera_3: left_camera_undistorted
-          camera_4: right_camera_undistorted
-        config:
-          dataset_name: collect_demo
-          cameras:
-            - input_name: camera_0
-              topic_key: front_ext_camera
-            - input_name: camera_1
-              topic_key: front_camera
-            - input_name: camera_2
-              topic_key: rear_camera
-            - input_name: camera_3
-              topic_key: left_camera
-            - input_name: camera_4
-              topic_key: right_camera
-      - node_id: fps_marker
-        type: fps_marker
-        config:
-          gate_id: saved_sample_fps
-      - node_id: end
-        type: end
-    edges:
-      - [start, speed_gate]
-      - [speed_gate, fps_guard]
-      - [fps_guard, sync_images]
-      - [sync_images, front_camera_yolo_gate]
-      - [front_camera_yolo_gate, sync_top_lidar]
-      - [sync_top_lidar, sync_corner_lidars]
-      - [front_camera_yolo_gate, undistort_front_ext]
-      - [front_camera_yolo_gate, undistort_front]
-      - [front_camera_yolo_gate, undistort_rear]
-      - [front_camera_yolo_gate, undistort_left]
-      - [front_camera_yolo_gate, undistort_right]
-      - [sync_top_lidar, top_lidar_motion]
-      - [sync_corner_lidars, front_left_motion]
-      - [sync_corner_lidars, front_right_motion]
-      - [sync_corner_lidars, rear_left_motion]
-      - [sync_corner_lidars, rear_right_motion]
-      - [top_lidar_motion, aggregate_pointclouds]
-      - [front_left_motion, aggregate_pointclouds]
-      - [front_right_motion, aggregate_pointclouds]
-      - [rear_left_motion, aggregate_pointclouds]
-      - [rear_right_motion, aggregate_pointclouds]
-      - [aggregate_pointclouds, save_xtreme1]
-      - [undistort_front_ext, save_xtreme1]
-      - [undistort_front, save_xtreme1]
-      - [undistort_rear, save_xtreme1]
-      - [undistort_left, save_xtreme1]
-      - [undistort_right, save_xtreme1]
-      - [save_xtreme1, fps_marker]
-      - [fps_marker, end]
-  
-  compare_motion:
-    description: Save data on target fps.
-    main_source: front_ext_camera
-    topics:
-      - front_ext_camera
-      - front_camera
-      - rear_camera
-      - left_camera
-      - right_camera
-      - top_lidar
-      - front_right_lidar
-      - rear_right_lidar
-      - front_left_lidar
-      - rear_left_lidar
-      - imu
-      - bdstar_nmea
-      - odom
-      - localization
-      - iccp_status
-    time_delay_ms: 600000
-    stop_conditions:
-      max_duration_sec: 6000
-    nodes:
-      - node_id: start
-        type: start
-      - node_id: speed_gate
-        type: speed_gate
-        inputs:
-          reference_frame: main_frame
-        config:
-          source: iccp_status
-          min_abs_speed_mps: 0.01
-          max_age_ms: 500
-      - node_id: fps_guard
-        type: fps_guard
-        config:
-          gate_id: saved_sample_fps
-          max_fps: 1.0
-      - node_id: sync_top_lidar
-        type: time_sync
-        inputs:
-          reference_frame: main_frame
-        outputs:
-          matched_frame: top_lidar_synced
-        config:
-          source: top_lidar
-          strategy: nearest
-          max_time_diff_ms: 50
-          wait_timeout_ms: 400
-          required: true
-      - node_id: sync_corner_lidars
-        type: multi_time_sync
-        inputs:
-          reference_frame: top_lidar_synced
-        outputs:
-          front_left_lidar: front_left_lidar
-          front_right_lidar: front_right_lidar
-          rear_left_lidar: rear_left_lidar
-          rear_right_lidar: rear_right_lidar
-        config:
-          sources:
-            - front_left_lidar
-            - front_right_lidar
-            - rear_left_lidar
-            - rear_right_lidar
-          strategy: nearest
-          max_time_diff_ms: 20
-          wait_timeout_ms: 400
-          required: true
-      - node_id: sync_images
-        type: multi_time_sync
-        inputs:
-          reference_frame: main_frame
-        outputs:
-          front_camera: front_camera
-          rear_camera: rear_camera
-          left_camera: left_camera
-          right_camera: right_camera
-        config:
-          sources:
-            - front_camera
-            - rear_camera
-            - left_camera
-            - right_camera
-          strategy: nearest
-          max_time_diff_ms: 20
-          wait_timeout_ms: 400
-          required: true
-      - node_id: undistort_front_ext
-        type: image_undistort
-        inputs:
-          image: main_frame
-        outputs:
-          image: front_ext_camera_undistorted
-        config:
-          source: front_ext_camera
-          write_debug_artifacts: false
-      - node_id: undistort_front
-        type: image_undistort
-        inputs:
-          image: front_camera
-        outputs:
-          image: front_camera_undistorted
-        config:
-          source: front_camera
-          write_debug_artifacts: false
-      - node_id: undistort_rear
-        type: image_undistort
-        inputs:
-          image: rear_camera
-        outputs:
-          image: rear_camera_undistorted
-        config:
-          source: rear_camera
-          write_debug_artifacts: false
-      - node_id: undistort_left
-        type: image_undistort
-        inputs:
-          image: left_camera
-        outputs:
-          image: left_camera_undistorted
-        config:
-          source: left_camera
-          write_debug_artifacts: false
-      - node_id: undistort_right
-        type: image_undistort
-        inputs:
-          image: right_camera
-        outputs:
-          image: right_camera_undistorted
-        config:
-          source: right_camera
-          write_debug_artifacts: false
-      - node_id: top_lidar_motion
-        type: pointcloud_motion_compensation
-        inputs:
-          pointcloud: top_lidar_synced
-          reference_frame: main_frame
-        outputs:
-          pointcloud: top_lidar_compensated
-        config:
-          sensor_topic: /rslidar_points
-          localization_source: localization
-          pose_wait_timeout_ms: 400
-          required: true
-          use_base_frame: true
-      - node_id: front_left_motion
-        type: pointcloud_motion_compensation
-        inputs:
-          pointcloud: front_left_lidar
-          reference_frame: main_frame
-        outputs:
-          pointcloud: front_left_compensated
-        config:
-          sensor_topic: /livox/lidar_lf
-          localization_source: localization
-          pose_wait_timeout_ms: 400
-          required: true
-          use_base_frame: true
-      - node_id: front_right_motion
-        type: pointcloud_motion_compensation
-        inputs:
-          pointcloud: front_right_lidar
-          reference_frame: main_frame
-        outputs:
-          pointcloud: front_right_compensated
-        config:
-          sensor_topic: /livox/lidar_rf
-          localization_source: localization
-          pose_wait_timeout_ms: 400
-          required: true
-          use_base_frame: true
-      - node_id: rear_left_motion
-        type: pointcloud_motion_compensation
-        inputs:
-          pointcloud: rear_left_lidar
-          reference_frame: main_frame
-        outputs:
-          pointcloud: rear_left_compensated
-        config:
-          sensor_topic: /livox/lidar_lb
-          localization_source: localization
-          pose_wait_timeout_ms: 400
-          required: true
-          use_base_frame: true
-      - node_id: rear_right_motion
-        type: pointcloud_motion_compensation
-        inputs:
-          pointcloud: rear_right_lidar
-          reference_frame: main_frame
-        outputs:
-          pointcloud: rear_right_compensated
-        config:
-          sensor_topic: /livox/lidar_rb
-          localization_source: localization
-          pose_wait_timeout_ms: 400
-          required: true
-          use_base_frame: true
-      - node_id: top_lidar_base_no_motion
-        type: pointcloud_transform
-        inputs:
-          pointcloud: top_lidar_synced
-        outputs:
-          pointcloud: top_lidar_base_no_motion
-        config:
-          sensor_topic: /rslidar_points
-          required: true
-      - node_id: front_left_base_no_motion
-        type: pointcloud_transform
-        inputs:
-          pointcloud: front_left_lidar
-        outputs:
-          pointcloud: front_left_base_no_motion
-        config:
-          sensor_topic: /livox/lidar_lf
-          required: true
-      - node_id: front_right_base_no_motion
-        type: pointcloud_transform
-        inputs:
-          pointcloud: front_right_lidar
-        outputs:
-          pointcloud: front_right_base_no_motion
-        config:
-          sensor_topic: /livox/lidar_rf
-          required: true
-      - node_id: rear_left_base_no_motion
-        type: pointcloud_transform
-        inputs:
-          pointcloud: rear_left_lidar
-        outputs:
-          pointcloud: rear_left_base_no_motion
-        config:
-          sensor_topic: /livox/lidar_lb
-          required: true
-      - node_id: rear_right_base_no_motion
-        type: pointcloud_transform
-        inputs:
-          pointcloud: rear_right_lidar
-        outputs:
-          pointcloud: rear_right_base_no_motion
-        config:
-          sensor_topic: /livox/lidar_rb
-          required: true
-      - node_id: aggregate_pointclouds
-        type: aggregate_pointclouds
-        outputs:
-          pointcloud: aggregated_pointcloud
-        config:
-          required_inputs:
-            - top_lidar_compensated
-            - front_left_compensated
-            - front_right_compensated
-            - rear_left_compensated
-            - rear_right_compensated
-      - node_id: aggregate_pointclouds_no_motion
-        type: aggregate_pointclouds
-        outputs:
-          pointcloud: aggregated_pointcloud_no_motion
-        config:
-          required_inputs:
-            - top_lidar_base_no_motion
-            - front_left_base_no_motion
-            - front_right_base_no_motion
-            - rear_left_base_no_motion
-            - rear_right_base_no_motion
-      - node_id: save_xtreme1
-        type: xtreme1_structured_save
-        inputs:
-          pointcloud: aggregated_pointcloud
-          camera_0: front_ext_camera_undistorted
-          camera_1: front_camera_undistorted
-          camera_2: rear_camera_undistorted
-          camera_3: left_camera_undistorted
-          camera_4: right_camera_undistorted
-        config:
-          dataset_name: collect_demo
-          cameras:
-            - input_name: camera_0
-              topic_key: front_ext_camera
-            - input_name: camera_1
-              topic_key: front_camera
-            - input_name: camera_2
-              topic_key: rear_camera
-            - input_name: camera_3
-              topic_key: left_camera
-            - input_name: camera_4
-              topic_key: right_camera
-      - node_id: save_xtreme1_no_motion
-        type: xtreme1_structured_save
-        inputs:
-          pointcloud: aggregated_pointcloud_no_motion
-          camera_0: front_ext_camera_undistorted
-          camera_1: front_camera_undistorted
-          camera_2: rear_camera_undistorted
-          camera_3: left_camera_undistorted
-          camera_4: right_camera_undistorted
-        config:
-          dataset_name: collect_demo_no_motion
-          cameras:
-            - input_name: camera_0
-              topic_key: front_ext_camera
-            - input_name: camera_1
-              topic_key: front_camera
-            - input_name: camera_2
-              topic_key: rear_camera
-            - input_name: camera_3
-              topic_key: left_camera
-            - input_name: camera_4
-              topic_key: right_camera
-      - node_id: fps_marker
-        type: fps_marker
-        config:
-          gate_id: saved_sample_fps
-      - node_id: end
-        type: end
-    edges:
-      - [start, speed_gate]
-      - [speed_gate, fps_guard]
-      - [fps_guard, sync_top_lidar]
-      - [sync_top_lidar, sync_corner_lidars]
-      - [fps_guard, sync_images]
-      - [fps_guard, undistort_front_ext]
-      - [sync_images, undistort_front]
-      - [sync_images, undistort_rear]
-      - [sync_images, undistort_left]
-      - [sync_images, undistort_right]
-      - [sync_top_lidar, top_lidar_motion]
-      - [sync_corner_lidars, front_left_motion]
-      - [sync_corner_lidars, front_right_motion]
-      - [sync_corner_lidars, rear_left_motion]
-      - [sync_corner_lidars, rear_right_motion]
-      - [sync_top_lidar, top_lidar_base_no_motion]
-      - [sync_corner_lidars, front_left_base_no_motion]
-      - [sync_corner_lidars, front_right_base_no_motion]
-      - [sync_corner_lidars, rear_left_base_no_motion]
-      - [sync_corner_lidars, rear_right_base_no_motion]
-      - [top_lidar_motion, aggregate_pointclouds]
-      - [front_left_motion, aggregate_pointclouds]
-      - [front_right_motion, aggregate_pointclouds]
-      - [rear_left_motion, aggregate_pointclouds]
-      - [rear_right_motion, aggregate_pointclouds]
-      - [top_lidar_base_no_motion, aggregate_pointclouds_no_motion]
-      - [front_left_base_no_motion, aggregate_pointclouds_no_motion]
-      - [front_right_base_no_motion, aggregate_pointclouds_no_motion]
-      - [rear_left_base_no_motion, aggregate_pointclouds_no_motion]
-      - [rear_right_base_no_motion, aggregate_pointclouds_no_motion]
-      - [aggregate_pointclouds, save_xtreme1]
-      - [aggregate_pointclouds_no_motion, save_xtreme1_no_motion]
-      - [undistort_front_ext, save_xtreme1]
-      - [undistort_front, save_xtreme1]
-      - [undistort_rear, save_xtreme1]
-      - [undistort_left, save_xtreme1]
-      - [undistort_right, save_xtreme1]
-      - [undistort_front_ext, save_xtreme1_no_motion]
-      - [undistort_front, save_xtreme1_no_motion]
-      - [undistort_rear, save_xtreme1_no_motion]
-      - [undistort_left, save_xtreme1_no_motion]
-      - [undistort_right, save_xtreme1_no_motion]
-      - [save_xtreme1, fps_marker]
-      - [save_xtreme1_no_motion, fps_marker]
-      - [fps_marker, end]
   # Complete groups with source-time continuity and independent trajectory output.
-  raw:
+  x2:
     description: Capture complete sensor groups and continuous localization.
     main_source: front_ext_camera
     topics:
@@ -1789,13 +450,226 @@ pipelines:
       - [sync_rear_left_lidar, save]
       - [sync_rear_right_lidar, save]
       - [save, end]
-  # 仅保存五路原始雷达；顶置雷达为主帧，不依赖相机、定位或车速消息流。
-  lidar_only:
+
+  # X2 V2 uses the Tanway scope lidar while retaining the top_lidar sensor name.
+  x2_v2:
+    description: Capture complete sensor groups and continuous localization.
+    main_source: front_ext_camera
+    topics:
+    - front_ext_camera
+    - front_camera
+    - rear_camera
+    - left_camera
+    - right_camera
+    - top_lidar_scope
+    - front_left_lidar
+    - front_right_lidar
+    - rear_left_lidar
+    - rear_right_lidar
+    - localization
+    - iccp_status
+    time_delay_ms: 600000
+    runtime:
+      debug: false
+      sample_workers: 4
+      node_workers: 12
+      main_frame_queue_size: 24
+      main_frame_delay_ms: 50
+      stop_timeout_sec: 60
+    continuity:
+      max_gap_ms: 150
+      target_sec: 10
+      save_queue_size: 128
+      save_buffer_mib: 4096
+      media_workers: 6
+      pose_queue_size: 4096
+      recover_after_sec: 2
+      recovery_interval_sec: 5
+    nodes:
+    - node_id: start
+      type: start
+    - node_id: recording_gate
+      type: recording_gate
+      config:
+        warmup_ms: 500
+    - node_id: speed_gate
+      type: speed_gate
+      inputs:
+        reference_frame: main_frame
+      config:
+        source: iccp_status
+        min_abs_speed_mps: 0.0
+        max_age_ms: 500
+        wait_timeout_ms: 1000
+    - node_id: sync_front_camera
+      type: time_sync
+      inputs:
+        reference_frame: main_frame
+      outputs:
+        matched_frame: front_camera
+      config:
+        source: front_camera
+        min_offset_ms: -20
+        max_offset_ms: 20
+        wait_timeout_ms: 1000
+        required: true
+    - node_id: sync_rear_camera
+      type: time_sync
+      inputs:
+        reference_frame: main_frame
+      outputs:
+        matched_frame: rear_camera
+      config:
+        source: rear_camera
+        min_offset_ms: -20
+        max_offset_ms: 20
+        wait_timeout_ms: 1000
+        required: true
+    - node_id: sync_left_camera
+      type: time_sync
+      inputs:
+        reference_frame: main_frame
+      outputs:
+        matched_frame: left_camera
+      config:
+        source: left_camera
+        min_offset_ms: -20
+        max_offset_ms: 20
+        wait_timeout_ms: 1000
+        required: true
+    - node_id: sync_right_camera
+      type: time_sync
+      inputs:
+        reference_frame: main_frame
+      outputs:
+        matched_frame: right_camera
+      config:
+        source: right_camera
+        min_offset_ms: -20
+        max_offset_ms: 20
+        wait_timeout_ms: 1000
+        required: true
+    - node_id: sync_top_lidar
+      type: time_sync
+      inputs:
+        reference_frame: main_frame
+      outputs:
+        matched_frame: top_lidar_scope
+      config:
+        source: top_lidar_scope
+        min_offset_ms: -50
+        max_offset_ms: 50
+        wait_timeout_ms: 1000
+        required: true
+    - node_id: sync_front_left_lidar
+      type: time_sync
+      inputs:
+        reference_frame: top_lidar_scope
+      outputs:
+        matched_frame: front_left_lidar
+      config:
+        source: front_left_lidar
+        min_offset_ms: -20
+        max_offset_ms: 20
+        wait_timeout_ms: 1000
+        required: true
+    - node_id: sync_front_right_lidar
+      type: time_sync
+      inputs:
+        reference_frame: top_lidar_scope
+      outputs:
+        matched_frame: front_right_lidar
+      config:
+        source: front_right_lidar
+        min_offset_ms: -20
+        max_offset_ms: 20
+        wait_timeout_ms: 1000
+        required: true
+    - node_id: sync_rear_left_lidar
+      type: time_sync
+      inputs:
+        reference_frame: top_lidar_scope
+      outputs:
+        matched_frame: rear_left_lidar
+      config:
+        source: rear_left_lidar
+        min_offset_ms: -20
+        max_offset_ms: 20
+        wait_timeout_ms: 1000
+        required: true
+    - node_id: sync_rear_right_lidar
+      type: time_sync
+      inputs:
+        reference_frame: top_lidar_scope
+      outputs:
+        matched_frame: rear_right_lidar
+      config:
+        source: rear_right_lidar
+        min_offset_ms: -20
+        max_offset_ms: 20
+        wait_timeout_ms: 1000
+        required: true
+    - node_id: save
+      type: record_group
+      inputs:
+        front_ext_camera: main_frame
+        front_camera: front_camera
+        rear_camera: rear_camera
+        left_camera: left_camera
+        right_camera: right_camera
+        top_lidar_scope: top_lidar_scope
+        front_left_lidar: front_left_lidar
+        front_right_lidar: front_right_lidar
+        rear_left_lidar: rear_left_lidar
+        rear_right_lidar: rear_right_lidar
+      config:
+        sources:
+        - front_ext_camera
+        - front_camera
+        - rear_camera
+        - left_camera
+        - right_camera
+        - top_lidar_scope
+        - front_left_lidar
+        - front_right_lidar
+        - rear_left_lidar
+        - rear_right_lidar
+        pose_source: localization
+        pose_max_gap_ms: 100
+        pose_padding_ms: 80
+        wait_timeout_ms: 1000
+    - node_id: end
+      type: end
+    edges:
+      - [start, recording_gate]
+      - [recording_gate, speed_gate]
+      - [speed_gate, sync_front_camera]
+      - [speed_gate, sync_rear_camera]
+      - [speed_gate, sync_left_camera]
+      - [speed_gate, sync_right_camera]
+      - [speed_gate, sync_top_lidar]
+      - [sync_top_lidar, sync_front_left_lidar]
+      - [sync_top_lidar, sync_front_right_lidar]
+      - [sync_top_lidar, sync_rear_left_lidar]
+      - [sync_top_lidar, sync_rear_right_lidar]
+      - [sync_front_camera, save]
+      - [sync_rear_camera, save]
+      - [sync_left_camera, save]
+      - [sync_right_camera, save]
+      - [sync_top_lidar, save]
+      - [sync_front_left_lidar, save]
+      - [sync_front_right_lidar, save]
+      - [sync_rear_left_lidar, save]
+      - [sync_rear_right_lidar, save]
+      - [save, end]
+
+  # Five raw lidars only; the Tanway scope lidar provides the main frame.
+  x2_v2_lidar_only:
     description: Capture synchronized raw point clouds from five lidars without cameras,
       localization or speed gating.
-    main_source: top_lidar
+    main_source: top_lidar_scope
     topics:
-    - top_lidar
+    - top_lidar_scope
     - front_right_lidar
     - rear_right_lidar
     - front_left_lidar
@@ -1874,14 +748,14 @@ pipelines:
     - node_id: save
       type: record_group
       inputs:
-        top_lidar: main_frame
+        top_lidar_scope: main_frame
         front_right_lidar: front_right_lidar
         rear_right_lidar: rear_right_lidar
         front_left_lidar: front_left_lidar
         rear_left_lidar: rear_left_lidar
       config:
         sources:
-        - top_lidar
+        - top_lidar_scope
         - front_right_lidar
         - rear_right_lidar
         - front_left_lidar
