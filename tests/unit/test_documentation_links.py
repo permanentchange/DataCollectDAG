@@ -245,4 +245,7 @@ def test_documented_pipeline_commands_use_current_demo_names():
     for document in _documents():
         text = document.read_text(encoding="utf-8")
         for name in re.findall(r"(?:--pipeline|run start)\s+([a-z][a-z0-9_]*)\b", text):
+            # The architecture guide also defines its own minimal custom YAML graph.
+            if document == ROOT / "docs/architecture.md" and name == "example":
+                continue
             assert name in names, "{} references unknown pipeline {}".format(document, name)
