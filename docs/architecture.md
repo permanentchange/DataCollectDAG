@@ -331,7 +331,7 @@ raw_recordings/
 
 组内 `frame.json` 保存源与接收时间、ROS frame ID、实际参考 key 和偏移、相对媒体路径、图像尺寸。相机保留输入几何并编码为质量 95 的 JPEG，雷达 NPZ 保留 PointCloud2 原字节、字段和布局。定位 CSV 用 `timestamp_ns,x,y,z,qw,qx,qy,qz,pose_segment`，`map_from_odom` 保存局部系到地图的变换。媒体、定位和组元数据写好后重命名临时目录并追加 `index.jsonl`，此时才增加 `samples_saved`。停止时停止接收，排空后写 `closed: true`。失败或超时会报告 FAILED，可能留下未关闭目录和临时文件。索引使用文件系统缓存，无断电持久性承诺。
 
-RAW manifest 使用 `format_version: 2`。`recordings.jsonl` 含每段的首末源时间、样本数、定位数、`closed`、`error`、`end_reason`、`duration_sec` 与 `meets_target`。短片段同样保留用于诊断；Custom nuScenes 导出既可指定一个 Recording 目录，也可指定整个 Session。所选 Recording 必须关闭且无错误；默认包含短片段，`--meets-target-only` 才按 `meets_target` 筛选。离线补偿可能再排除个别候选，需另行验证交付连续性。连续输出的样本清单为各段的 `index.jsonl`，会话统一的 `saved_samples.json` 只收录 Xtreme1 输出。samples_saved 包含短片段的成功提交组，不等于交付的有效组数。
+RAW manifest 使用 `format_version: 2`。`recordings.jsonl` 含每段的首末源时间、样本数、定位数、`closed`、`error`、`end_reason`、`duration_sec` 与 `meets_target`。短片段同样保留用于诊断；Custom nuScenes 导出既可指定一个 Recording 目录，也可指定整个 Session。所选 Recording 必须关闭且无错误；默认包含短片段，`--meets-target-only` 才按 `meets_target` 筛选。离线导出独立标记各通道观测有效性，整帧无效时排除并重新切分 scene；原始帧索引保持不变。旁路报告记录无效观测和实际 scene 连续性，交付仍需核验，详见 [工具指南](../tools/README.md#custom-nuscenes-导出)。连续输出的样本清单为各段的 `index.jsonl`，会话统一的 `saved_samples.json` 只收录 Xtreme1 输出。samples_saved 包含短片段的成功提交组，不等于交付的有效组数。
 
 `session_summary.json` 的 `metrics.performance` 提供每路接收频率、DAG 和保存速率、队列当前值与峰值、JPEG 编码和写入用时、点云写入和索引提交用时、定位计数、排空耗时。elapsed_sec 从指标记录器创建到生成报告，包含 setup、排空等时间；saved_per_sec 是成功组数除以此时长，不是单独的磁盘写入速率。dag_queue_wait 包括配置的主帧延迟和排队等到 DAG 开始的时间。timings 保存 count、total_sec、max_sec，跨线程用时可重叠。所有 Pipeline（包括自定义 DAG）均增加 DAG 节点性能统计，不需要额外配置或 debug 模式。新增指标位于 `metrics.performance.timings`，仍使用 `count`、`total_sec`、`max_sec`（秒），均值可由 total_sec/count 计算：
 
@@ -375,7 +375,7 @@ ROS2 安装、自定义消息包、传感器 topic、标定源文件和模型权
 
 构建后端在 wheel 中生成 `data_collect_dag/_demo.zip`，收录 demo YAML 和 `calibration/` 下的 JSON；源码包通过 `MANIFEST.in` 收录同一组模板。模型权重、ROS bag 和采集输出不打包。`init` 会创建 `models/` 目录并将配置中的模型路径改为其中的绝对路径，但不会提供模型权重；自定义 YOLO DAG 需自行提供兼容模型。`init` 从可编辑 checkout 或安装包资源导出模板；安装及升级不修改已导出的配置。
 
-采集相关的 ROS 工具、RAW Session 统计和 Custom nuScenes 导出随 Python 包安装。仓库 `tools/` 下的其他工具通过源码 checkout 使用。通用点云 `cloud view` 把本地 Plotly JavaScript 嵌入 HTML；Custom nuScenes 查看器使用浏览器原生 Canvas 和 gzip 解压，不依赖 Plotly。压缩 PCD 与 YOLO 分别按需加载 Open3D 和 Ultralytics，不增加基础安装的推理依赖。Xtreme1 投影工具支持 pinhole/equidistant；Custom nuScenes 查看器按交付参数支持 opencv_pinhole、opencv_rational、opencv_fisheye。
+采集相关的 ROS 工具、RAW Session 统计和 Custom nuScenes 导出随 Python 包安装。仓库 `tools/` 下的其他工具通过源码 checkout 使用。通用点云 `cloud view` 把本地 Plotly JavaScript 嵌入 HTML；Custom nuScenes 查看器使用浏览器原生 Canvas 和 gzip 解压，不依赖 Plotly。压缩 PCD 与 YOLO 分别按需加载 Open3D 和 Ultralytics，不增加基础安装的推理依赖。Xtreme1 投影工具支持 pinhole/equidistant；Custom nuScenes 查看器支持 pinhole、rational、fisheye 及旧格式的 opencv_ 前缀名称，跳过无效观测和明确无效的相机对齐投影。
 
 模板读取和导出实现在 `config_templates.py`。Python 接口为 `export_config_templates(destination: Path, force: bool = False, car_id: Optional[str] = None) -> Path`，返回展开用户目录并解析后的目标路径。不指定车辆时导出全部标定并选择 SA4；指定车辆时只导出对应标定，配置和模型引用改为绝对路径。覆盖前检查目标路径，每个模板文件以原子替换方式更新；无关文件、未选择车辆的标定及模型权重保留。相机标定允许为空，雷达标定仍按原内容导出；车型选择不调整 pipeline，硬件差异须由使用者修改采集配置。未知车型错误列出当前安装资源支持的车型、模板版本及更新提示。CLI 初始化成功后使用实际导出的配置显示路径、车辆和 pipeline 名称。
 

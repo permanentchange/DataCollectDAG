@@ -101,7 +101,7 @@ data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR \
 
 未指定的相机保留原名；最终相机和融合雷达名称须唯一，且为非空单层目录名。录制快照保存媒体名称、topic、各组实际同步关系及标定，后续配置编辑不修改已录制组。导出按组读取已选媒体，不跨组重新匹配。
 
-含相机或声明了 `pose_source` 时，五路点云通过位置插值、四元数 SLERP 补偿至参考源时刻的 `base_link`。逐点时间来自 `timestamp` 字段，识别秒／纳秒量级；缺失媒体、点时间、位姿覆盖或跨位姿段会排除候选，报告保留其索引。非有限 XYZ 和无效点时间只从派生融合点云移除，原始 NPZ 不变；任一路无有效点也排除候选。在线媒体齐全不保证位姿足以导出。
+含相机或声明了 `pose_source` 时，五路点云通过位置插值、四元数 SLERP 补偿至参考源时刻的 `base_link`。逐点时间来自 `timestamp` 字段，识别秒／纳秒量级；缺失雷达媒体、点时间、位姿覆盖或跨位姿段会使融合观测无效，报告保留原因；不会输出少于五路的融合点云。非有限 XYZ 和无效点时间只从派生融合点云移除，原始 NPZ 不变；任一路无有效点也使融合观测无效。相机逐路独立检查，某一路观测失败不会丢弃其他有效观测。在线媒体齐全不保证位姿足以导出。
 
 零相机且未配置定位源时，导出器自动按五路雷达的 sensor-to-base 外参静态融合到 `base_link`，每组生成一个二进制 XYZ PCD；不要求 `odom.csv` 或逐点时间，不执行运动补偿。非有限 XYZ 从派生点云移除，任一路无有效点、文件缺失或损坏会排除该组。已经声明定位源的数据仍要求有效轨迹，不能因轨迹缺失自动回退到静态融合。
 
@@ -123,7 +123,11 @@ data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR \
 
 该参数同时适用于静态融合和运动补偿；不改变原始时间戳、位姿、相机参数或同步关系。若录制 topic 与新标定 topic 不同，可同时使用 `--lidar-calibration-map`。原 Session 标定快照仍须存在。
 
-标定的双向矩阵字段仅用于采集标定及 RAW 快照；导出交付的表字段、媒体格式、目录结构及报告字段保持固定契约。交付包括七张 JSON 数组表：`recording`、`scene`、`sensor`、`calibrated_sensor`、`sample`、`sample_data`、`ego_pose`，以及 `samples/<channel>/` 媒体。每个 recording 对应一个 scene。相机保留自己的观测时间；融合点云为二进制 PCD，坐标为参考时刻 `base_link`。位姿对应各观测时刻，四元数为 wxyz；相机外参转换为 sensor-to-base，内参按保存分辨率缩放，宽高比变化拒绝导出；`equidistant` 对应 `opencv_fisheye`。原始雷达和连续 CSV 留在采集目录。静态纯雷达交付保留这七张表，但 `calibrated_sensor.json` 和 `ego_pose.json` 为空数组；只有融合雷达的传感器与媒体记录，`sample_data` 省略 `ego_pose_token`，不生成相机目录或虚构位姿。
+标定的双向矩阵字段仅用于采集标定及 RAW 快照；导出交付的表字段、媒体格式、目录结构及报告字段保持固定契约。交付包括七张 JSON 数组表：`recording`、`scene`、`sensor`、`calibrated_sensor`、`sample`、`sample_data`、`ego_pose`，以及 `samples/<channel>/` 媒体。相机保留自己的观测时间；融合点云为二进制 PCD，坐标为参考时刻 `base_link`。位姿对应各观测时刻，四元数为 wxyz；相机外参转换为 sensor-to-base，内参按保存分辨率缩放，单次观测宽高比不符时该观测无效。相机模型输出为 `pinhole`、`rational` 或 `fisheye`（`equidistant` 对应 `fisheye`）。原始雷达和连续 CSV 留在采集目录。
+
+每个保留的 sample 对每个交付通道均有一条 sample_data，统一包含 `token`、`sample_token`、`sensor_token`、`calibrated_sensor_token`、`timestamp_ns`、`ego_pose_token`、`filename`、`valid` 和 `alignment_status`。无效观测使用 `valid: false`，不能获得的字段为 `null`，仍保留已知时间戳、可用标定、位姿及可用 JPEG 文件。融合点云的标定引用和对齐状态均为 `null`；相机对齐状态默认 `unknown`（未独立验证曝光时间和对齐），若相机与融合参考位姿跨连续段则为 `invalid`。只有全部观测无效或参考时间异常的 sample 才被排除。保持 RAW 帧索引不重编号，按实际保留的连续索引范围生成 scene（结束索引不包含在内）；整帧排除处切分，不生成空 scene 或空 recording。若所有候选均不可用，七张表为空数组并报告原因，不表示有效交付。
+
+静态纯雷达交付保留这七张表，但 `calibrated_sensor.json` 和 `ego_pose.json` 为空数组；只有融合雷达的传感器与媒体记录，`ego_pose_token` 显式为 `null`，不生成相机目录或虚构位姿。
 
 Session 模式会检查发现的所有 Recording；单段模式只检查指定 Recording。所选 Recording 必须标记 `closed: true`，未正常关闭时拒绝导出。默认导出全部已关闭且无错误的片段，短片段也会尝试导出；指定 `--meets-target-only` 时才筛选 `meets_target: true`。有错误的片段不会导出，并在报告的 `excluded_recordings` 中说明原因。输出目录、同名 `.partial` 目录及 `.report.json` 旁路报告均须不存在。图像只硬链接，要求同一文件系统，无复制回退；无相机时只生成派生点云和 JSON，无此文件系统限制。转换先写 `.partial`，完成后重命名为交付目录，再写旁路报告；失败可能留下临时目录，报告写入失败也可能留下已完成交付。相同录制重复导出的 token 稳定，重命名不改变 token。
 
@@ -139,12 +143,15 @@ Session 模式会检查发现的所有 Recording；单段模式只检查指定 R
 | `source_mode` | `session` 表示整段 Session，`recording` 表示单个 Recording |
 | `selected_recordings` | 本次选中的 Recording token |
 | `meets_target_only` | 是否启用了目标时长筛选 |
-| `excluded_recordings` | 被排除的片段及原因：`recording_error` 或 `recording_below_target`（仅启用目标筛选时） |
+| `excluded_recordings` | 被排除的片段及原因：`recording_error` 或 `recording_below_target`（仅启用目标筛选时）、`no_valid_samples`（无可用 sample） |
 | `candidates` | 通过片段筛选后待处理的候选组数 |
-| `saved` | 实际成功导出的组数 |
-| `skipped` | 候选组排除记录；终端仅显示数量，成功正式导出的旁路报告保留明细 |
+| `saved` | 实际保留的 sample 数（包括部分观测有效的 sample） |
+| `partial_samples` | 已保留但至少一路观测无效的 sample 数 |
+| `skipped` | 整帧排除记录；终端显示数量，旁路报告保留明细 |
+| `invalid_observations` | 保留 sample 内的无效观测明细（帧索引、通道、原因）；终端显示数量 |
+| `scenes` | 实际 scene 的索引范围、sample 数、全部观测有效的 sample 数、首末参考时间差（秒）及最大相邻参考时间间隔（毫秒）；终端显示数量 |
 
-dry-run 执行相同的片段筛选和点云处理检查，不创建交付目录及旁路报告；无达标片段时同样报错。采集片段达标不表示离线导出后仍满足同样的连续时长，转换不跨片段拼接，也不自动按缺失候选重新切分或再次验收目标时长。交付前检查排除报告、sample 时间戳及实际媒体。
+dry-run 执行相同的片段筛选和点云处理检查，不创建交付目录及旁路报告；无达标片段时同样报错。采集片段达标不表示离线导出后仍满足同样的连续时长，转换不跨片段拼接，按整帧排除处重新切分 scene，但不自动按离线目标时长二次筛选。交付前检查 `partial_samples`、无效观测、scene 连续性及实际媒体。
 
 ## Custom nuScenes 离线查看器
 
@@ -152,7 +159,7 @@ dry-run 执行相同的片段筛选和点云处理检查，不创建交付目录
 python3 tools/nuscenes/viewer.py DELIVERY_DIR -o DELIVERY_DIR_viewer --workers 4 --open
 ```
 
-只需交付包的七张 JSON 表及媒体，不需要采集配置、原始 recording 或 ROS。生成后直接打开 `index.html`，使用支持 Canvas 和 `DecompressionStream` 的现代 Chrome／Edge，无需 HTTP 服务或网络。
+只需交付包的七张 JSON 表及媒体，不需要采集配置、原始 recording 或 ROS。兼容带 `opencv_` 前缀的旧相机模型名称及 V1.2 模型名称；无效观测不参与投影，对齐状态为 `invalid` 的相机可显示原图但不生成叠加，其他有效视图不受影响。生成后直接打开 `index.html`，使用支持 Canvas 和 `DecompressionStream` 的现代 Chrome／Edge，无需 HTTP 服务或网络。
 
 | 参数 | 含义／默认值 |
 | --- | --- |

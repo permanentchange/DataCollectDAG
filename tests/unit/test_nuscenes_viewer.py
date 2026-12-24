@@ -118,6 +118,9 @@ def test_projection_composes_rotations_and_translations_in_order():
     ('opencv_pinhole', [1, 0, 0, 0], 18),
     ('opencv_rational', [0, 0, 0, 0, 0, 1, 0, 0], 14),
     ('opencv_fisheye', [1, 0, 0, 0], 17),
+    ('pinhole', [1, 0, 0, 0], 18),
+    ('rational', [0, 0, 0, 0, 0, 1, 0, 0], 14),
+    ('fisheye', [1, 0, 0, 0], 17),
 ])
 def test_projection_distortion_models_and_rejected_points(model, coefficients, expected_u):
     calibration = dict(camera_intrinsic=[[10, 0, 10], [0, 10, 10], [0, 0, 1]],
@@ -129,7 +132,8 @@ def test_projection_distortion_models_and_rejected_points(model, coefficients, e
     assert stats == {'input_points': 3, 'points_in_front': 1, 'points_in_image': 1}
 
 
-@pytest.mark.parametrize('model,n', [('opencv_pinhole', 4), ('opencv_rational', 8), ('opencv_fisheye', 4)])
+@pytest.mark.parametrize('model,n', [('opencv_pinhole', 4), ('opencv_rational', 8), ('opencv_fisheye', 4),
+                                     ('pinhole', 4), ('rational', 8), ('fisheye', 4)])
 def test_projection_excludes_pixels_outside_the_image(model, n):
     calibration = dict(camera_intrinsic=[[10, 0, 10], [0, 10, 10], [0, 0, 1]],
                        camera_model=model, camera_distortion=[0]*n)
@@ -284,6 +288,7 @@ def test_parallel_preview_isolates_unexpected_frame_failure(tmp_path, monkeypatc
 
 @pytest.mark.parametrize('problem,message', [
     ('missing_image', 'media file missing'), ('invalid', 'marked invalid'),
+    ('alignment', 'camera alignment marked invalid'),
     ('calibration', 'calibration missing'), ('pose', 'pose missing'),
     ('segment', 'pose segment boundary'), ('recording', 'another recording'),
     ('timestamp', 'timestamps differ'), ('model', 'unsupported camera model'),
@@ -294,6 +299,7 @@ def test_bad_observation_is_visible_without_disabling_other_views(tmp_path, prob
     row = tables['sample_data'][0]
     if problem == 'missing_image': (root/row['filename']).unlink()
     elif problem == 'invalid': row['valid'] = False
+    elif problem == 'alignment': row['alignment_status'] = 'invalid'
     elif problem == 'calibration': row.pop('calibrated_sensor_token')
     elif problem == 'pose': row.pop('ego_pose_token')
     elif problem == 'segment': tables['ego_pose'][0]['pose_segment'] = 1
@@ -309,13 +315,19 @@ def test_bad_observation_is_visible_without_disabling_other_views(tmp_path, prob
     assert all(camera['overlay'] and not camera['error'] for camera in frame['cameras'][1:])
 
 
-def test_missing_cloud_keeps_camera_images(tmp_path):
+@pytest.mark.parametrize("invalid", [False, True])
+def test_missing_cloud_keeps_camera_images(tmp_path, invalid):
     root = tmp_path/'delivery'
     tables = make_delivery(root, multiple=False)
-    (root/tables['sample_data'][-1]['filename']).unlink()
+    if invalid:
+        tables['sample_data'][-1].update(valid=False, filename=None, calibrated_sensor_token=None,
+                                         alignment_status=None)
+        write_tables(root, tables)
+    else:
+        (root/tables['sample_data'][-1]['filename']).unlink()
     _, data = preview_data(generate(root))
     frame, = data['frames']
-    assert not frame['bev'] and 'media file missing' in frame['error']
+    assert not frame['bev'] and ('marked invalid' if invalid else 'media file missing') in frame['error']
     assert all(camera['image'] and not camera['overlay'] for camera in frame['cameras'])
 
 

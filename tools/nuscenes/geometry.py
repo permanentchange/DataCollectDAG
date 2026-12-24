@@ -48,7 +48,10 @@ def project_points(points: np.ndarray, calibration: Dict[str, Any], base_to_came
     matrix = np.asarray(calibration["camera_intrinsic"], dtype=np.float64)
     distortion = np.asarray(calibration["camera_distortion"], dtype=np.float64)
     model = calibration["camera_model"]
-    counts = {"opencv_fisheye": (4,), "opencv_pinhole": (4, 5), "opencv_rational": (8,)}
+    # Read both the V1.2 names and older delivery packages.
+    model = {"opencv_fisheye": "fisheye", "opencv_pinhole": "pinhole",
+             "opencv_rational": "rational"}.get(model, model)
+    counts = {"fisheye": (4,), "pinhole": (4, 5), "rational": (8,)}
     if model not in counts:
         raise ValueError("unsupported camera model: " + str(model))
     if (matrix.shape != (3, 3) or not np.isfinite(matrix).all()
@@ -62,7 +65,7 @@ def project_points(points: np.ndarray, calibration: Dict[str, Any], base_to_came
         cv2 = load_cv2()
         visible = np.ascontiguousarray(camera[indices], dtype=np.float64).reshape(-1, 1, 3)
         try:
-            if model == "opencv_fisheye":
+            if model == "fisheye":
                 pixels = cv2.fisheye.projectPoints(visible, np.zeros(3), np.zeros(3), matrix, distortion)[0]
             else:
                 pixels = cv2.projectPoints(visible, np.zeros(3), np.zeros(3), matrix, distortion)[0]

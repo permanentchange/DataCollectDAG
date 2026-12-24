@@ -135,12 +135,13 @@ def _calibration(recording, key, sensor, params, dimensions):
     matrix[0] *= width / original_width
     matrix[1] *= height / original_height
     model = params["dist_model"]
-    models = {"equidistant": "opencv_fisheye", "opencv_fisheye": "opencv_fisheye",
-              "opencv_pinhole": "opencv_pinhole", "opencv_rational": "opencv_rational"}
+    models = {"equidistant": "fisheye", "opencv_fisheye": "fisheye", "fisheye": "fisheye",
+              "opencv_pinhole": "pinhole", "pinhole": "pinhole",
+              "opencv_rational": "rational", "rational": "rational"}
     if model not in models:
         raise ValueError("unsupported camera model: " + model)
     coefficients = params["dist_coeffs"]
-    expected = {"opencv_fisheye": (4,), "opencv_pinhole": (4, 5), "opencv_rational": (8,)}
+    expected = {"fisheye": (4,), "pinhole": (4, 5), "rational": (8,)}
     if len(coefficients) not in expected[models[model]] or not np.isfinite(coefficients).all():
         raise ValueError("invalid camera distortion: " + key)
     transform, _ = read_extrinsics(params, "camera " + key)
@@ -262,8 +263,10 @@ def export_dataset(source: Path, output: Path, dry_run: bool = False,
         try:
             read_extrinsics(params, topics[key])
             read_camera_matrix(params)
-            read_resolution(params)
-        except ValueError as exc:
+            dimensions = read_resolution(params)
+            # Validate the snapshot itself before creating any delivery files.
+            _calibration("0" * 32, key, "", params, dimensions)
+        except (ValueError, KeyError, TypeError) as exc:
             raise ValueError(f"invalid camera calibration for {key} ({topics[key]}): {exc}") from exc
     lidar_path = calibration_path.resolve()
     lidar_digest = snapshot_digest
@@ -304,7 +307,8 @@ def export_dataset(source: Path, output: Path, dry_run: bool = False,
         "meets_target_only": meets_target_only,
         "selected_recordings": [str(_json(path / "recording_meta.json").get("token") or path.name)
                                 for path in eligible],
-        "candidates": 0, "saved": 0, "skipped": [], "excluded_recordings": excluded,
+        "candidates": 0, "saved": 0, "partial_samples": 0, "skipped": [],
+        "invalid_observations": [], "scenes": [], "excluded_recordings": excluded,
     }
     try:
         for directory in eligible:
@@ -320,13 +324,79 @@ def export_dataset(source: Path, output: Path, dry_run: bool = False,
     return report
 
 
+# Recover observation data errors, not delivery write failures.
+_OBSERVATION_ERRORS = (ValueError, OSError, KeyError, TypeError, EOFError, BadZipFile, OverflowError)
+
+
+def _observation_stamp(value) -> int:
+    stamp = int(value)
+    if stamp <= 0 or stamp > np.iinfo(np.int64).max:
+        raise ValueError("invalid observation timestamp")
+    return stamp
+
+
+def _pose_record(recording, trajectory, stamp):
+    position, quaternion, segment = _pose_at(trajectory, [stamp])
+    q = quaternion[0]
+    return {"token": _token(recording, "pose:" + str(stamp)), "recording_token": recording,
+            "timestamp_ns": str(stamp), "translation": position[0].tolist(),
+            "rotation": [q[3], *q[:3]], "pose_segment": segment}
+
+
+def _camera_observation(directory, recording, key, sensor, row, params, trajectory, calibrations):
+    """Resolve one image independently; keep known metadata even if invalid."""
+    stamp = pose = source = calibration = None
+    errors = []
+    if row is None:
+        return stamp, pose, source, calibration, ["camera observation missing"]
+    try:
+        stamp = _observation_stamp(row["timestamp_ns"])
+        pose = _pose_record(recording, trajectory, stamp)
+    except _OBSERVATION_ERRORS as exc:
+        errors.append(str(exc))
+    try:
+        dimensions = (row["width"], row["height"])
+        if any(type(size) is not int or size <= 0 for size in dimensions):
+            raise ValueError("invalid camera dimensions")
+        identity = (key, dimensions)
+        if identity not in calibrations:
+            record = _calibration(recording, key, sensor, params, dimensions)
+            record["token"] = _token(recording, "calibration:{}:{}x{}".format(key, *dimensions))
+            calibrations[identity] = record
+        calibration = calibrations[identity]
+    except _OBSERVATION_ERRORS as exc:
+        errors.append(str(exc))
+    try:
+        candidate = directory / row["filename"]
+        if not candidate.is_file():
+            raise ValueError("image file missing")
+        token = row.get("token")
+        if not isinstance(token, str) or not token or Path(token).name != token:
+            raise ValueError("invalid image observation token")
+        source = candidate
+    except _OBSERVATION_ERRORS as exc:
+        errors.append(str(exc))
+    return stamp, pose, source, calibration, errors
+
+
+def _scene_record(recording, start, end, first_stamp, last_stamp, complete, max_gap):
+    # Preserve the legacy token for a scene that starts at frame zero.
+    token = _token(recording, "scene" if start == 0 else "scene:" + str(start))
+    row = {"token": token, "recording_token": recording,
+           "start_frame_index": start, "end_frame_index": end}
+    stats = {"scene_token": token, "recording_token": recording,
+             "start_frame_index": start, "end_frame_index": end, "samples": end-start,
+             "complete_samples": complete, "duration_sec": (last_stamp-first_stamp)/1e9,
+             "max_gap_ms": max_gap/1e6}
+    return row, stats
+
+
 def _export_recording(directory, manifest, names, topics, calibration, tables, output, report,
                       extrinsics, static_fusion):
     recording = _json(directory / "recording_meta.json")["token"]
     capture = manifest["recording"]
     cameras, lidars = capture["cameras"], capture["lidars"]
     keys = cameras + lidars
-    observations = {key: [] for key in keys}
     main = []
     with (directory / "index.jsonl").open(encoding="utf-8") as handle:
         for line in handle:
@@ -334,118 +404,168 @@ def _export_recording(directory, manifest, names, topics, calibration, tables, o
             path = directory / entry["filename"]
             group = _json(path)
             matched = group["observations"]
-            if set(matched) != set(keys):
-                raise ValueError("committed group must contain exactly the configured media: " + str(path))
+            if set(matched) - set(keys):
+                raise ValueError("committed group contains unknown media: " + str(path))
             if group["frame_index"] != len(main):
                 raise ValueError("recording index is out of order: " + str(path))
-            for key, row in matched.items():
-                row["filename"] = (path.parent.relative_to(directory) / row["filename"]).as_posix()
-                observations[key].append(row)
+            for row in matched.values():
+                if isinstance(row, dict) and isinstance(row.get("filename"), str):
+                    row["filename"] = (path.parent.relative_to(directory) / row["filename"]).as_posix()
             main.append({"token": group["token"], "frame_index": group["frame_index"],
                          "timestamp_ns": group["reference_timestamp_ns"], "matched": matched})
     if not main:
+        report["excluded_recordings"].append({"recording_token": recording, "reason": "no_valid_samples"})
         return
     try:
         trajectory = None if static_fusion else _poses(directory / "odom.csv")
-    except (ValueError, OSError) as exc:
+    except _OBSERVATION_ERRORS as exc:
+        # Every dynamic observation requires a pose; none can be valid.
         report["candidates"] += len(main)
-        report["skipped"].extend({"recording_token": recording, "frame_index": row.get("frame_index", index),
-                                  "reason": str(exc)} for index, row in enumerate(main))
+        report["skipped"].extend({"recording_token": recording, "frame_index": row["frame_index"],
+                                  "reason": str(exc)} for row in main)
+        report["excluded_recordings"].append({"recording_token": recording, "reason": "no_valid_samples"})
         return
-    # The fusion has its own identity, independent of any camera's source key
-    # or the chosen output label. Renaming never changes tokens or geometry.
+
     delivered = cameras + [None]
     sensors = {key: _token(recording, "sensor:camera:" + key) for key in cameras}
     sensors[None] = _token(recording, "sensor:lidar_fusion")
     calibrations = {}
-    # Calibration changes caused by actual image size get distinct records.
-    for key in cameras:
-        params = calibration["images"][topics[key]]
-        for row in observations[key]:
-            dimensions = (row["width"], row["height"])
-            if (key, dimensions) not in calibrations:
-                record = _calibration(recording, key, sensors[key], params, dimensions)
-                record["token"] = _token(recording, "calibration:{}:{}x{}".format(key, *dimensions))
-                calibrations[(key, dimensions)] = record
-    tables.add("recording", {"token": recording, "sensor_tokens": list(sensors.values())})
-    tables.add("scene", {"token": _token(recording, "scene"), "recording_token": recording,
-                         "start_frame_index": main[0].get("frame_index", 0),
-                         "end_frame_index": main[-1].get("frame_index", len(main)-1)+1})
-    for key in delivered:
-        tables.add("sensor", {"token": sensors[key], "channel": names[key],
-                              "modality": "camera" if key in cameras else "lidar_fusion"})
-    for record in calibrations.values():
-        tables.add("calibrated_sensor", record)
+    emitted_calibrations = set()
     emitted_poses = set()
     previous_timestamp = -1
-    for index, reference in enumerate(main):
-        index = reference.get("frame_index", index)
+    scene = None
+    recording_written = False
+
+    def close_scene():
+        if scene is not None:
+            row, stats = _scene_record(recording, *scene)
+            tables.add("scene", row)
+            report["scenes"].append(stats)
+
+    for reference in main:
+        index = reference["frame_index"]
         report["candidates"] += 1
-        timestamp = int(reference["timestamp_ns"])
         try:
+            timestamp = _observation_stamp(reference["timestamp_ns"])
             if timestamp <= previous_timestamp:
                 raise ValueError("non-increasing reference timestamp")
-            matched_cameras = {key: reference["matched"][key] for key in cameras}
-            matched_lidars = {key: reference["matched"][key] for key in lidars}
-            clouds = []
-            segments = []
-            for key, row in matched_lidars.items():
-                message = load_raw_cloud(directory / row["filename"])
-                if static_fusion:
-                    cloud = _static_cloud(message, extrinsics[key])
-                else:
-                    cloud, segment = _compensate(message, extrinsics[key], trajectory, timestamp)
-                    segments.append(segment)
-                clouds.append(cloud)
-            observation_times = [int(matched_cameras[k]["timestamp_ns"]) for k in cameras] + [timestamp]
-            if not static_fusion:
-                position, quaternion, segment = _pose_at(trajectory, observation_times)
-                if any(value != segment for value in segments):
-                    raise ValueError("pose segment boundary")
-            for row in matched_cameras.values():
-                if not (directory / row["filename"]).is_file():
-                    raise ValueError("image file missing")
-        except (ValueError, OSError, KeyError, TypeError, EOFError, BadZipFile) as exc:
+        except _OBSERVATION_ERRORS as exc:
             report["skipped"].append({"recording_token": recording, "frame_index": index, "reason": str(exc)})
             continue
-        finally:
-            previous_timestamp = max(previous_timestamp, timestamp)
+        previous_timestamp = timestamp
         sample = reference["token"]
-        fusion_path = Path("samples") / names[None] / (sample + ".pcd")
-        if output is not None:
-            _binary_pcd(output / fusion_path, np.vstack(clouds))
-        for i, key in enumerate(delivered):
-            stamp = observation_times[i]
-            if not static_fusion:
-                pose = _token(recording, "pose:" + str(stamp))
-                if pose not in emitted_poses:
-                    q = quaternion[i]
-                    tables.add("ego_pose", {"token": pose, "recording_token": recording,
-                                            "timestamp_ns": str(stamp), "translation": position[i].tolist(),
-                                            "rotation": [q[3], *q[:3]], "pose_segment": segment})
-                    emitted_poses.add(pose)
+        matched = reference["matched"]
+
+        # Never publish an incomplete (fewer than five lidars) fusion.
+        fusion_pose = None
+        cloud = None
+        fusion_errors = []
+        if not static_fusion:
+            try:
+                fusion_pose = _pose_record(recording, trajectory, timestamp)
+            except _OBSERVATION_ERRORS as exc:
+                fusion_errors.append(str(exc))
+        if not fusion_errors:
+            clouds = []
+            for key in lidars:
+                try:
+                    row = matched.get(key)
+                    if row is None:
+                        raise ValueError("lidar observation missing")
+                    message = load_raw_cloud(directory / row["filename"])
+                    if static_fusion:
+                        points = _static_cloud(message, extrinsics[key])
+                    else:
+                        points, segment = _compensate(message, extrinsics[key], trajectory, timestamp)
+                        if segment != fusion_pose["pose_segment"]:
+                            raise ValueError("pose segment boundary")
+                    clouds.append(points)
+                except _OBSERVATION_ERRORS as exc:
+                    fusion_errors.append(key + ": " + str(exc))
+            if not fusion_errors:
+                cloud = np.vstack(clouds)
+
+        # Each camera has its own timestamp, pose and validity.
+        resolved = {}
+        for key in cameras:
+            resolved[key] = _camera_observation(
+                directory, recording, key, sensors[key], matched.get(key),
+                calibration["images"][topics[key]], trajectory, calibrations)
+        failures = {key: item[4] for key, item in resolved.items() if item[4]}
+        if fusion_errors:
+            failures[None] = fusion_errors
+        if len(failures) == len(delivered):
+            reason = "; ".join(names[key] + ": " + "; ".join(errors) for key, errors in failures.items())
+            report["skipped"].append({"recording_token": recording, "frame_index": index, "reason": reason})
+            continue
+
+        if not recording_written:
+            tables.add("recording", {"token": recording, "sensor_tokens": list(sensors.values())})
+            for key in delivered:
+                tables.add("sensor", {"token": sensors[key], "channel": names[key],
+                                      "modality": "camera" if key in cameras else "lidar_fusion"})
+            recording_written = True
+
+        fusion_path = Path("samples") / names[None] / (sample + ".pcd") if cloud is not None else None
+        if output is not None and fusion_path is not None:
+            _binary_pcd(output / fusion_path, cloud)
+
+        for key in delivered:
+            stamp, pose, source, camera_calibration, errors = (
+                resolved[key] if key in cameras else (timestamp, fusion_pose, None, None, fusion_errors))
+            if pose is not None and pose["token"] not in emitted_poses:
+                tables.add("ego_pose", pose)
+                emitted_poses.add(pose["token"])
+            if camera_calibration is not None and camera_calibration["token"] not in emitted_calibrations:
+                tables.add("calibrated_sensor", camera_calibration)
+                emitted_calibrations.add(camera_calibration["token"])
             identity = "camera:" + key if key is not None else "lidar_fusion"
-            record = {"token": _token(recording, "data:" + sample + ":" + identity),
-                      "sample_token": sample, "sensor_token": sensors[key],
-                      "timestamp_ns": str(stamp), "valid": True}
-            if not static_fusion:
-                record["ego_pose_token"] = pose
-            if key in cameras:
-                row = matched_cameras[key]
+            # Camera exposure timing has not been independently verified.
+            # Known discontinuous pose segments cannot be aligned.
+            alignment = "unknown" if key in cameras else None
+            if (key in cameras and pose is not None and fusion_pose is not None
+                    and pose["pose_segment"] != fusion_pose["pose_segment"]):
+                alignment = "invalid"
+            relative = fusion_path if key is None else None
+            if source is not None:
+                row = matched[key]
                 relative = Path("samples") / names[key] / (row["token"] + ".jpg")
                 if output is not None:
                     path = output / relative
                     path.parent.mkdir(parents=True, exist_ok=True)
                     if not path.exists():
-                        os.link(directory / row["filename"], path)
-                record["calibrated_sensor_token"] = calibrations[(key, (row["width"], row["height"]))]["token"]
-            else:
-                relative = fusion_path
-            record["filename"] = relative.as_posix()
+                        os.link(source, path)
+            record = {"token": _token(recording, "data:" + sample + ":" + identity),
+                      "sample_token": sample, "sensor_token": sensors[key],
+                      "calibrated_sensor_token": camera_calibration["token"] if camera_calibration is not None else None,
+                      "timestamp_ns": str(stamp) if stamp is not None else None,
+                      "ego_pose_token": pose["token"] if pose is not None else None,
+                      "filename": relative.as_posix() if relative is not None else None,
+                      "valid": not errors, "alignment_status": alignment}
             tables.add("sample_data", record)
+            if errors:
+                report["invalid_observations"].append(
+                    {"recording_token": recording, "frame_index": index, "sensor_token": sensors[key],
+                     "channel": names[key], "reason": "; ".join(errors)})
+
         tables.add("sample", {"token": sample, "recording_token": recording, "frame_index": index})
         report["saved"] += 1
+        if failures:
+            report["partial_samples"] += 1
+        complete = int(not failures)
+        # Preserve RAW indices; a missing whole sample is a scene boundary.
+        if scene is None or index != scene[1]:
+            close_scene()
+            scene = [index, index+1, timestamp, timestamp, complete, 0]
+        else:
+            scene[1] = index+1
+            scene[4] += complete
+            scene[5] = max(scene[5], timestamp-scene[3])
+            scene[3] = timestamp
 
+    close_scene()
+    if not recording_written:
+        report["excluded_recordings"].append({"recording_token": recording, "reason": "no_valid_samples"})
 
 
 def parse_camera_map(items, option="--camera-map") -> Dict[str, str]:
@@ -479,7 +599,7 @@ def run_export(source: Path, output: Path, dry_run: bool = False,
 
 def format_export_summary(report: Dict[str, Any]) -> str:
     """Return the concise JSON summary printed by both export entry points."""
-    summary = {key: value if key != "skipped" else len(value)
+    summary = {key: len(value) if key in ("skipped", "invalid_observations", "scenes") else value
                for key, value in report.items()}
     return json.dumps(summary)
 

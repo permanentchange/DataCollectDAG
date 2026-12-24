@@ -177,14 +177,24 @@ def test_saved_groups_export_and_preview(collection, tmp_path):
         rows = json.loads((tmp_path / "delivery" / (table + ".json")).read_text())
         assert rows and all(set(record) == fields for record in rows)
     rows = json.loads((tmp_path / "delivery/sample_data.json").read_text())
-    fields = {"token", "sample_token", "sensor_token", "timestamp_ns", "valid", "ego_pose_token", "filename"}
+    fields = {"token", "sample_token", "sensor_token", "timestamp_ns", "valid", "ego_pose_token", "filename",
+              "calibrated_sensor_token", "alignment_status"}
     for record in rows:
-        assert set(record) == (fields | {"calibrated_sensor_token"} if record["filename"].endswith(".jpg") else fields)
-        assert isinstance(record["timestamp_ns"], str) and type(record["valid"]) is bool
+        assert set(record) == fields
+        assert isinstance(record["timestamp_ns"], str) and record["valid"] is True
+        if record["filename"].endswith(".jpg"):
+            assert record["calibrated_sensor_token"] and record["alignment_status"] == "unknown"
+        else:
+            assert record["calibrated_sensor_token"] is None and record["alignment_status"] is None
+    calibrations = json.loads((tmp_path / "delivery/calibrated_sensor.json").read_text())
+    assert all(record["camera_model"] == "fisheye" for record in calibrations)
+    assert not result["invalid_observations"] and result["partial_samples"] == 0
+    assert result["scenes"][0]["samples"] == result["scenes"][0]["complete_samples"] == 4
+    assert result["scenes"][0]["max_gap_ms"] == 100
     assert set(result) == {"camera_profile", "pointcloud_processing", "pointcloud_frame", "lidar_calibration_map",
                            "lidar_calibration_source", "lidar_calibration_path", "lidar_calibration_sha256",
                            "source_mode", "meets_target_only", "selected_recordings", "candidates", "saved",
-                           "skipped", "excluded_recordings"}
+                           "skipped", "excluded_recordings", "invalid_observations", "partial_samples", "scenes"}
     [recording] = segments(session)
     single = export_dataset(
         session.recording.root / recording["token"], tmp_path / "single_delivery", dry_run=True
@@ -504,3 +514,100 @@ def test_missing_camera_fails_session_setup_with_summary(collection):
     summary = json.loads((session.session_root / "session_summary.json").read_text())
     assert summary["end_reason"] == "setup_failed"
     assert not (session.session_root / "raw_recordings").exists()
+
+
+
+def test_export_keeps_independent_observations_and_splits_scene(collection, tmp_path):
+    session, _ = collection
+    session.start()
+    try:
+        for index in range(6):
+            feed(session, EPOCH + index * PERIOD_NS)
+    finally:
+        session.stop()
+    [recording] = segments(session)
+    folder = session.recording.root / recording["token"]
+    entries = [json.loads(line) for line in (folder / "index.jsonl").read_text().splitlines()]
+    paths = [folder / item["filename"] for item in entries]
+    groups = [json.loads(path.read_text()) for path in paths]
+    cameras = [key for key in session.recording.sources if session.app_config.topics[key].role == "image"]
+    camera = cameras[0]
+    lidar = next(key for key in session.recording.sources if session.app_config.topics[key].role == "pointcloud")
+    (paths[0].parent / groups[0]["observations"][camera]["filename"]).unlink()
+    (paths[1].parent / groups[1]["observations"][lidar]["filename"]).unlink()
+    for row in groups[2]["observations"].values():
+        (paths[2].parent / row["filename"]).unlink()
+    groups[3]["observations"].pop(camera)
+    paths[3].write_text(json.dumps(groups[3]))
+    # An image with its own unavailable pose is invalid, not the whole frame.
+    groups[4]["observations"][camera]["timestamp_ns"] = str(EPOCH + 99_000_000_000)
+    paths[4].write_text(json.dumps(groups[4]))
+
+    output = tmp_path / "delivery_partial"
+    dry = export_dataset(session.session_root, output, dry_run=True)
+    assert not output.exists() and not output.with_suffix(".report.json").exists()
+    report = export_dataset(session.session_root, output)
+    assert dry == report
+    assert report["candidates"] == 6 and report["saved"] == 5 and report["partial_samples"] == 4
+    assert [item["frame_index"] for item in report["skipped"]] == [2]
+    assert [item["frame_index"] for item in report["invalid_observations"]] == [0, 1, 3, 4]
+    assert [(item["start_frame_index"], item["end_frame_index"], item["complete_samples"])
+            for item in report["scenes"]] == [(0, 2, 0), (3, 6, 1)]
+    assert [item["duration_sec"] for item in report["scenes"]] == [0.1, 0.2]
+
+    def read(name):
+        return json.loads((output / (name + ".json")).read_text())
+    samples = {row["token"]: row["frame_index"] for row in read("sample")}
+    sensors = {row["token"]: row for row in read("sensor")}
+    poses = {row["token"]: row for row in read("ego_pose")}
+    calibrations = {row["token"]: row for row in read("calibrated_sensor")}
+    rows = read("sample_data")
+    assert sorted(samples.values()) == [0, 1, 3, 4, 5]
+    assert len(rows) == len(samples)*6
+    assert len({(row["sample_token"], row["sensor_token"]) for row in rows}) == len(rows)
+    assert [(row["start_frame_index"], row["end_frame_index"]) for row in read("scene")] == [(0, 2), (3, 6)]
+    assert len(read("recording")) == 1
+    for row in rows:
+        if row["ego_pose_token"] is not None:
+            pose = poses[row["ego_pose_token"]]
+            assert pose["timestamp_ns"] == row["timestamp_ns"]
+            assert pose["recording_token"] == recording["token"]
+        if row["calibrated_sensor_token"] is not None:
+            assert calibrations[row["calibrated_sensor_token"]]["sensor_token"] == row["sensor_token"]
+        if row["filename"] is not None:
+            assert (output / row["filename"]).is_file()
+        if row["valid"]:
+            assert row["timestamp_ns"] and row["filename"] and row["ego_pose_token"]
+    invalid = {samples[row["sample_token"]]: row for row in rows if not row["valid"]}
+    assert set(invalid) == {0, 1, 3, 4}
+    assert invalid[0]["filename"] is None and invalid[0]["ego_pose_token"]
+    assert invalid[0]["calibrated_sensor_token"] and invalid[0]["timestamp_ns"]
+    assert sensors[invalid[1]["sensor_token"]]["modality"] == "lidar_fusion"
+    assert invalid[1]["filename"] is None and invalid[1]["calibrated_sensor_token"] is None
+    assert invalid[1]["ego_pose_token"] and invalid[1]["alignment_status"] is None
+    assert invalid[3]["timestamp_ns"] is invalid[3]["ego_pose_token"] is invalid[3]["filename"] is None
+    assert invalid[3]["calibrated_sensor_token"] is None
+    assert invalid[4]["ego_pose_token"] is None and invalid[4]["filename"]
+    assert invalid[4]["timestamp_ns"] and invalid[4]["calibrated_sensor_token"]
+    assert len(list(output.rglob("*.pcd"))) == 4
+    assert generate_preview(output).is_file()
+
+
+def test_export_omits_recording_when_no_sample_is_usable(collection, tmp_path):
+    session, _ = collection
+    session.start()
+    try:
+        feed(session, EPOCH)
+    finally:
+        session.stop()
+    [recording] = segments(session)
+    folder = session.recording.root / recording["token"]
+    (folder / "odom.csv").unlink()
+    output = tmp_path / "empty_delivery"
+    report = export_dataset(session.session_root, output)
+    assert report["saved"] == 0 and report["candidates"] == len(report["skipped"]) == 1
+    assert report["scenes"] == [] and report["invalid_observations"] == []
+    assert report["excluded_recordings"] == [
+        {"recording_token": recording["token"], "reason": "no_valid_samples"}]
+    from data_collect_dag.nuscenes_export import TABLES
+    assert all(json.loads((output / (name + ".json")).read_text()) == [] for name in TABLES)

@@ -61,6 +61,8 @@ def _camera_preview(root, output, assets, row, sensor, calibrations, poses, reco
         camera["error"] = str(exc)
         return camera
     try:
+        if row.get("alignment_status") == "invalid":
+            raise ValueError("camera alignment marked invalid")
         if cloud_error:
             raise ValueError(cloud_error)
         calibration = calibrations.get(row.get("calibrated_sensor_token"))

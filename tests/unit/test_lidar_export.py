@@ -74,7 +74,8 @@ def test_static_fusion_tables_coordinates_and_dry_run(raw_session, tmp_path):
     samples = {row['token'] for row in tables['sample']}
     sensors = {row['token'] for row in tables['sensor']}
     for row in tables['sample_data']:
-        assert 'ego_pose_token' not in row
+        assert row['ego_pose_token'] is row['calibrated_sensor_token'] is row['alignment_status'] is None
+        assert row['valid'] is True
         assert row['sample_token'] in samples and row['sensor_token'] in sensors
         payload = (output/row['filename']).read_bytes().split(b'DATA binary\n', 1)[1]
         np.testing.assert_allclose(np.frombuffer(payload, dtype='<f4').reshape(-1, 3),
@@ -124,6 +125,9 @@ def test_bad_group_or_missing_declared_pose_is_reported(raw_session, tmp_path, p
     report = export(raw_session, tmp_path/'out', dry_run=True)
     assert report['saved'] == (0 if problem == 'pose' else 1)
     assert len(report['skipped']) == (2 if problem == 'pose' else 1)
+    assert len(report['scenes']) == report['saved']
+    assert len(report['excluded_recordings']) == len(report['skipped'])
+    assert all(row['reason'] == 'no_valid_samples' for row in report['excluded_recordings'])
 
 
 def test_shared_entry_mapping_and_no_image_filesystem_check(raw_session, tmp_path, monkeypatch):
