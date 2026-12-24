@@ -5,7 +5,11 @@ from typing import Any, Dict, Tuple
 
 import numpy as np
 
-from data_collect_dag.camera_calibration import read_distortion_params
+from data_collect_dag.camera_calibration import (
+    read_camera_matrix as _read_camera_matrix,
+    read_distortion_params,
+    read_resolution as _read_resolution,
+)
 from data_collect_dag.io_utils import save_jpg, write_json
 from data_collect_dag.models import ImageFrame, NodeOutcome, NodeResult
 from data_collect_dag.nodes.base import BaseNode
@@ -145,27 +149,6 @@ class ImageUndistortNode(BaseNode):
             },
             storage_tracker=storage_tracker,
         )
-
-
-def _read_camera_matrix(camera_params: Dict[str, Any]) -> np.ndarray:
-    try:
-        matrix = np.asarray(camera_params["camera_matrix"], dtype=np.float64)
-    except (KeyError, TypeError, ValueError) as exc:
-        raise ValueError("camera calibration missing valid camera_matrix") from exc
-    if matrix.shape != (3, 3) or not np.all(np.isfinite(matrix)):
-        raise ValueError("camera calibration camera_matrix must be a finite 3x3 matrix")
-    return matrix
-
-
-def _read_resolution(camera_params: Dict[str, Any]) -> Tuple[int, int]:
-    try:
-        width, height = camera_params["resolution"]
-        size = (int(width), int(height))
-    except (KeyError, TypeError, ValueError) as exc:
-        raise ValueError("camera calibration missing valid resolution") from exc
-    if size[0] <= 0 or size[1] <= 0:
-        raise ValueError("camera calibration resolution must be positive")
-    return size
 
 
 def _skip(node_id: str, suffix: str) -> NodeOutcome:

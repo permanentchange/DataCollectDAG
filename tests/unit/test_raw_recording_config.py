@@ -59,12 +59,14 @@ def test_record_group_rejects_invalid_lidar_calibration(tmp_path, pipeline_name,
     from data_collect_dag.nodes.recording import RecordGroupNode
 
     from data_collect_dag.config_templates import export_config_templates
-    car = "sa4" if pipeline_name == "x2" else "sa15"
+    car = "sa9" if pipeline_name == "x2" else "sa15"
     config = load_app_config(export_config_templates(tmp_path, car_id=car) / "cfg.yaml")
     calibration = load_calibration(config.calibration_path)
     sink = next(node for node in config.pipelines[pipeline_name].nodes_by_id.values()
                 if node.node_type == "record_group")
     session = SimpleNamespace(app_config=config, calibration=calibration)
+    if pipeline_name == "x2_v2":
+        calibration["images"] = load_calibration(Path("demo/calibration/sa9/cali.json"))["images"]
     node = RecordGroupNode(sink, session)
     node.setup()
     key = "top_lidar" if pipeline_name == "x2" else "top_lidar_scope"

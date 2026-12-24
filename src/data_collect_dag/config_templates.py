@@ -53,7 +53,7 @@ def available_car_ids(templates: Dict[str, bytes]) -> List[str]:
 
 
 def _main_lidar_topic(payload: bytes, car_id: str) -> str:
-    """Identify the reference lidar in both supported calibration layouts."""
+    """Identify the reference lidar from auxiliary sensor2lidar0 metadata."""
     calibration = json.loads(payload)
     clouds = calibration.get("pointclouds") if isinstance(calibration, dict) else None
     if not isinstance(clouds, dict):
@@ -61,7 +61,7 @@ def _main_lidar_topic(payload: bytes, car_id: str) -> str:
     candidates = [
         topic for topic, entry in clouds.items()
         if isinstance(entry, dict) and "sensor2base" in entry
-        and "sensor2lidar0" not in entry and "sensor2rslidar" not in entry
+        and "sensor2lidar0" not in entry
     ]
     if len(candidates) != 1 or not candidates[0].startswith("/"):
         raise ValueError(f"calibration for {car_id}: expected exactly one main lidar topic, found {candidates}")
@@ -162,7 +162,10 @@ def _check_directory(directory: Path, destination: Path) -> None:
             raise ValueError(f"dangling directory symlink: {ancestor}")
 
 
-def export_config_templates(destination: Path, force: bool = False, car_id: Optional[str] = None, ros_version: Optional[int] = None) -> Path:
+def export_config_templates(destination: Path, force: bool = False, car_id: Optional[str] = None,
+                            ros_version: Optional[int] = None, localization: Optional[Path] = None) -> Path:
+    if localization is not None and car_id is None:
+        raise ValueError("--localization requires --car-id")
     from data_collect_dag.ros_env import select_ros_version
     ros_version = select_ros_version(ros_version)
     destination = destination.expanduser().resolve()
@@ -178,6 +181,11 @@ def export_config_templates(destination: Path, force: bool = False, car_id: Opti
             "If the expected car is missing, update data-collect-dag in the same Python environment."
         )
     main_lidar_topic = _main_lidar_topic(templates[f"calibration/{config_car}/cali.json"], config_car)
+    if localization is not None:
+        from data_collect_dag.calibration import update_lidar_extrinsics
+        name = f"calibration/{config_car}/cali.json"
+        updated = update_lidar_extrinsics(json.loads(templates[name]), localization.expanduser())
+        templates[name] = (json.dumps(updated, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode("utf-8")
     files: Dict[Path, bytes] = {}
     for name, payload in templates.items():
         relative = Path(name)

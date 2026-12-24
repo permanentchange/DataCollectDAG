@@ -33,7 +33,7 @@ def test_resolve_output_path_expands_explicit_output_path():
     assert parser.resolve_output_path(Path("/tmp/vehicle"), Path("~/cali.json")) == Path.home() / "cali.json"
 
 
-def write_camera(path: Path) -> None:
+def write_camera(path: Path, transform=None) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fs = cv2.FileStorage(str(path), cv2.FILE_STORAGE_WRITE)
     try:
@@ -41,24 +41,27 @@ def write_camera(path: Path) -> None:
         fs.write("camera_matrix", np.eye(3))
         fs.write("dist_coeffs", np.array([[0.1], [-0.02], [0.003], [-0.004]]))
         fs.write("resolution", np.array([[1920], [1080]]))
-        fs.write("base2camera", np.eye(4))
+        fs.write("base2camera", np.eye(4) if transform is None else transform)
     finally:
         fs.release()
 
 
 def make_vehicle(path: Path) -> Path:
-    freespace = path / "freespace"
-    freespace.mkdir(parents=True)
-    transform = np.eye(4)
-    transform[0, 3] = 1.123456789
-    (freespace / "freespace.yaml").write_text(yaml.safe_dump({
-        "lidar": {
-            "rslidar2base": transform.tolist(),
-            "auxiliary_lidar_topic": ["/aux"],
-            "aux_lidar_calib_file": str(freespace / "lidar_ref.json"),
-        },
-    }), encoding="utf-8")
-    (freespace / "lidar_ref.json").write_text("2 0 0 1 0 0 0\n", encoding="utf-8")
+    params = path / "usr_param"
+    params.mkdir(parents=True, exist_ok=True)
+    (params / "lidar_extrinsic.json").write_text(json.dumps({
+        "car_id": path.name, "lidars": [
+            {"id": 0, "topic": "/rslidar_points"},
+            {"id": 1, "topic": "/aux", "extrinsic_to_lidar0": {
+                "t_xyz": [2, 0, 0], "q_wxyz": [1, 0, 0, 0]}},
+        ],
+    }))
+    (params / "localization.yaml").write_text(yaml.safe_dump({
+        "extrinsics": {"schema_version": 2, "sensors": {"lidar_main": {
+            "parent_frame": "base_link", "child_frame": "lidar",
+            "xyz_m": [1.123456789, 0, 0], "quaternion_xyzw": [0, 0, 0, 1],
+        }}},
+    }))
     return path
 
 
@@ -86,7 +89,7 @@ def test_camera_conversion_outputs_explicit_model_and_preserves_coefficients(tmp
 def test_lidar_only_conversion(tmp_path, empty_camera_dir, legacy):
     vehicle = make_vehicle(tmp_path / "SA3")
     if empty_camera_dir:
-        (vehicle / "camera").mkdir()
+        (vehicle / "usr_param" / "camera").mkdir()
     output = tmp_path / "output" / "cali.json"
     result = convert(vehicle, output, legacy)
     assert result.returncode == 0, result.stderr
@@ -101,7 +104,7 @@ def test_lidar_only_conversion(tmp_path, empty_camera_dir, legacy):
 
 def test_conversion_with_camera_preserves_both_sensor_types(tmp_path):
     vehicle = make_vehicle(tmp_path / "SA4")
-    write_camera(vehicle / "camera" / "front.yaml")
+    write_camera(vehicle / "usr_param" / "camera" / "front.yaml")
     output = tmp_path / "output" / "cali.json"
     result = convert(vehicle, output)
     assert result.returncode == 0, result.stderr
@@ -111,22 +114,24 @@ def test_conversion_with_camera_preserves_both_sensor_types(tmp_path):
     assert "camera count: 1" in result.stdout
 
 
-@pytest.mark.parametrize("problem", ["camera_file", "invalid_yaml", "duplicate", "lidar_ref", "freespace"])
+@pytest.mark.parametrize("problem", ["camera_file", "camera_symlink", "invalid_yaml", "duplicate", "lidar_json", "localization"])
 def test_invalid_calibration_does_not_write_output(tmp_path, problem):
     vehicle = make_vehicle(tmp_path / "SA3")
-    camera = vehicle / "camera"
+    camera = vehicle / "usr_param" / "camera"
     if problem == "camera_file":
         camera.write_text("not a directory")
+    elif problem == "camera_symlink":
+        camera.symlink_to(vehicle / "missing_camera")
     elif problem == "invalid_yaml":
         camera.mkdir()
         (camera / "front.yaml").write_text("%YAML:1.0\n---\nother: 1\n")
     elif problem == "duplicate":
         write_camera(camera / "front.yaml")
         write_camera(camera / "back.yaml")
-    elif problem == "lidar_ref":
-        (vehicle / "freespace" / "lidar_ref.json").write_text("invalid\n")
+    elif problem == "lidar_json":
+        (vehicle / "usr_param" / "lidar_extrinsic.json").write_text("invalid\n")
     else:
-        (vehicle / "freespace" / "freespace.yaml").unlink()
+        (vehicle / "usr_param" / "localization.yaml").unlink()
     output = tmp_path / "output" / "cali.json"
     result = convert(vehicle, output)
     assert result.returncode != 0
@@ -137,12 +142,12 @@ def test_invalid_calibration_does_not_write_output(tmp_path, problem):
     assert output.read_text() == "existing output"
 
 
-def test_batch_conversion_continues_after_missing_freespace(tmp_path):
+def test_batch_conversion_continues_after_missing_new_files(tmp_path):
     source = tmp_path / "source"
     (source / "SA2").mkdir(parents=True)
     make_vehicle(source / "SA3")
     with_camera = make_vehicle(source / "SA4")
-    write_camera(with_camera / "camera" / "front.yaml")
+    write_camera(with_camera / "usr_param" / "camera" / "front.yaml")
     output = tmp_path / "output"
     output.mkdir()
     unrelated = output / "keep.txt"
@@ -155,7 +160,7 @@ def test_batch_conversion_continues_after_missing_freespace(tmp_path):
     assert result.returncode == 1
     assert "Summary: 2 succeeded, 1 failed" in result.stdout
     assert "Failed vehicles: SA2" in result.stderr
-    assert "needs usr_param/lidar_extrinsic.json or freespace/freespace.yaml" in result.stderr
+    assert "needs usr_param/lidar_extrinsic.json and usr_param/localization.yaml" in result.stderr
     assert json.loads((output / "sa3/cali.json").read_text())["images"] == {}
     assert "/camera" in json.loads((output / "sa4/cali.json").read_text())["images"]
     assert not (output / "sa2").exists()
@@ -208,7 +213,7 @@ def make_new_vehicle(path: Path, with_base: bool = True) -> Path:
 
 def test_new_format_composes_lidar0_to_base_and_keeps_topics(tmp_path):
     vehicle = make_new_vehicle(tmp_path / "SA15")
-    write_camera(vehicle / "camera" / "front.yaml")
+    write_camera(vehicle / "usr_param" / "camera" / "front.yaml")
     output = tmp_path / "out.json"
     result = convert(vehicle, output)
     assert result.returncode == 0, result.stderr
@@ -224,14 +229,16 @@ def test_new_format_composes_lidar0_to_base_and_keeps_topics(tmp_path):
     assert clouds["/livox/lidar_lf"]["sensor2lidar0"]["qw"] == 1
 
 
-def test_missing_new_localization_uses_legacy_with_warning(tmp_path):
-    vehicle = make_vehicle(tmp_path / "SA15")
-    make_new_vehicle(vehicle, with_base=False)
+def test_missing_localization_never_uses_old_directory(tmp_path):
+    vehicle = make_new_vehicle(tmp_path / "SA15", with_base=False)
+    old = vehicle / "freespace"
+    old.mkdir()
+    (old / "freespace.yaml").write_text("lidar: {}")
     output = tmp_path / "cali.json"
     result = convert(vehicle, output)
-    assert result.returncode == 0, result.stderr
-    assert "using legacy calibration" in result.stderr
-    assert set(json.loads(output.read_text())["pointclouds"]) == {"/rslidar_points", "/aux"}
+    assert result.returncode != 0
+    assert "lidar0-to-base" in result.stderr
+    assert not output.exists()
 
 
 def test_missing_new_localization_without_legacy_preserves_output(tmp_path):
@@ -276,36 +283,27 @@ def test_invalid_new_format_preserves_existing_output(tmp_path, problem):
     assert output.read_text() == "keep"
 
 
-def test_batch_mixed_formats_and_missing_localization(tmp_path):
+def test_batch_requires_new_localization_even_when_old_sources_exist(tmp_path):
     source = tmp_path / "argus"
     make_vehicle(source / "SA3")
-    make_new_vehicle(source / "SA15", with_base=False)
+    vehicle = make_new_vehicle(source / "SA15", with_base=False)
+    old = vehicle / "freespace"
+    old.mkdir()
+    (old / "freespace.yaml").write_text("lidar: {}")
     output = tmp_path / "output"
     command = ["bash", str(ROOT / "tools/batch_cali_parser.sh"), "-i", str(source),
                "-o", str(output), "--python", sys.executable, "SA3", "sa15"]
     dry = subprocess.run(command + ["--dry-run"], capture_output=True, text=True, timeout=20)
-    assert dry.returncode == 1
-    assert "Dry run: 1 ready, 1 failed" in dry.stdout
-    assert not output.exists()
-    assert "needs usr_param/localization.yaml" in dry.stderr
-    make_vehicle(source / "SA15")
-    dry = subprocess.run(command + ["--dry-run"], capture_output=True, text=True, timeout=20)
-    assert dry.returncode == 0, dry.stderr
-    assert "would use legacy calibration" in dry.stderr
+    assert dry.returncode == 1 and "Dry run: 1 ready, 1 failed" in dry.stdout
     assert not output.exists()
     result = subprocess.run(command, capture_output=True, text=True, timeout=20)
-    assert result.returncode == 0, result.stderr
-    assert "using legacy calibration" in result.stderr
-    assert "/rslidar_points" in json.loads((output / "sa15/cali.json").read_text())["pointclouds"]
-    make_new_vehicle(source / "SA15")
-    dry = subprocess.run(command + ["--dry-run"], capture_output=True, text=True, timeout=20)
-    assert dry.returncode == 0, dry.stderr
-    assert "Dry run: 2 ready, 0 failed" in dry.stdout
-    assert "/rslidar_points" in json.loads((output / "sa15/cali.json").read_text())["pointclouds"]
+    assert result.returncode == 1
+    assert (output / "sa3/cali.json").is_file()
+    assert not (output / "sa15").exists()
+    make_new_vehicle(vehicle)
     result = subprocess.run(command, capture_output=True, text=True, timeout=20)
     assert result.returncode == 0, result.stderr
-    assert "/rslidar_points" in json.loads((output / "sa3/cali.json").read_text())["pointclouds"]
-    assert "/tanway/scope" in json.loads((output / "sa15/cali.json").read_text())["pointclouds"]
+    assert "Summary: 2 succeeded, 0 failed" in result.stdout
 
 
 @pytest.mark.parametrize("problem", ["schema", "missing_main", "parent", "child",
@@ -459,3 +457,40 @@ def test_invalid_new_localization_does_not_fall_back_to_legacy(tmp_path):
     assert "invalid localization YAML" in result.stderr
     assert "using legacy calibration" not in result.stderr
     assert output.read_text() == "keep"
+
+
+def test_only_new_camera_directory_is_read(tmp_path):
+    vehicle = make_vehicle(tmp_path / "SA9")
+    write_camera(vehicle / "camera/front.yaml")
+    output = tmp_path / "out.json"
+    result = convert(vehicle, output)
+    assert result.returncode == 0, result.stderr
+    assert json.loads(output.read_text())["images"] == {}
+    matrix = np.array([[0., -1, 0, 3], [1, 0, 0, -2], [0, 0, 1, 1], [0, 0, 0, 1]])
+    write_camera(vehicle / "usr_param/camera/front.yaml", matrix)
+    result = convert(vehicle, output)
+    assert result.returncode == 0, result.stderr
+    camera = json.loads(output.read_text())["images"]["/camera"]
+    assert "base2camera" not in camera
+    np.testing.assert_allclose(camera["base2sensor"], matrix)
+    np.testing.assert_allclose(camera["sensor2base"], np.linalg.inv(matrix))
+
+
+@pytest.mark.parametrize("invalid", [np.zeros((4, 4)), np.full((4, 4), np.nan), np.eye(3)])
+def test_invalid_camera_transform_preserves_existing_output(tmp_path, invalid):
+    vehicle = make_vehicle(tmp_path / "SA9")
+    write_camera(vehicle / "usr_param/camera/front.yaml", invalid)
+    output = tmp_path / "out.json"
+    output.write_text("keep")
+    assert convert(vehicle, output).returncode != 0
+    assert output.read_text() == "keep"
+
+
+def test_legacy_lidar_directory_without_usr_param_is_rejected(tmp_path):
+    vehicle = tmp_path / "SA9"
+    (vehicle / "freespace").mkdir(parents=True)
+    (vehicle / "freespace/freespace.yaml").write_text("lidar: {}")
+    result = convert(vehicle, tmp_path / "output/cali.json")
+    assert result.returncode != 0
+    assert "usr_param/lidar_extrinsic.json" in result.stderr
+    assert not (tmp_path / "output").exists()

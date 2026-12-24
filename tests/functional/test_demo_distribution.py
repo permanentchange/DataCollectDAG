@@ -17,7 +17,7 @@ import yaml
 
 
 ROOT = Path(__file__).resolve().parents[2]
-LIDAR_ONLY_CARS = ("sa3", "sa5", "sa7", "sa8", "sa10", "sa12", "sa13", "sa15")
+LIDAR_ONLY_CARS = ("sa4", "sa8", "sa10", "sa12", "sa13", "sa15")
 
 
 def _project_version():
@@ -166,7 +166,7 @@ import os
 import sys
 from pathlib import Path
 
-blocked = {"rclpy", "torch", "torchvision", "ultralytics", "onnx", "onnxruntime"}
+blocked = {"rclpy", "rospy", "cv2", "torch", "torchvision", "ultralytics", "onnx", "onnxruntime"}
 original_import = builtins.__import__
 def no_external_import(name, *args, **kwargs):
     if name.split(".", 1)[0] in blocked:
@@ -205,7 +205,7 @@ from data_collect_dag.config import load_app_config
 config = load_app_config(Path("exported/cfg.yaml"))
 assert config.calibration_path == Path.cwd() / "exported/calibration/sa4/cali.json"
 assert {path.name for path in Path("exported/calibration").iterdir()} == set(available_car_ids(read_templates()))
-assert load_calibration(config.calibration_path)["images"]
+assert load_calibration(config.calibration_path)["images"] == {}
 assert set(config.pipelines) == {"init", "x2", "x2_v2", "x2_v2_lidar_only"}
 assert not config.calibration_path.is_symlink()
 assert not list(Path("exported/models").iterdir())
@@ -213,11 +213,11 @@ Path("exported/cfg.yaml").write_text("outdated: configuration\n")
 Path("exported/custom.txt").write_bytes(b"user data")
 Path("exported/models/yolo26m.pt").write_bytes(b"user weights")
 Path("exported/calibration/sa4/cali.json").write_bytes(b"user SA4 calibration")
-sys.argv = ["data_collect_dag", "init", "exported", "--car-id", "SA20", "--force"]
+sys.argv = ["data_collect_dag", "init", "exported", "--car-id", "SA21", "--force"]
 assert main() == 0
 refreshed = load_app_config(Path("exported/cfg.yaml"))
 assert set(refreshed.pipelines) == {"init", "x2", "x2_v2", "x2_v2_lidar_only"}
-assert refreshed.calibration_path == Path.cwd() / "exported/calibration/sa20/cali.json"
+assert refreshed.calibration_path == Path.cwd() / "exported/calibration/sa21/cali.json"
 assert Path("exported/custom.txt").read_bytes() == b"user data"
 assert Path("exported/models/yolo26m.pt").read_bytes() == b"user weights"
 assert Path("exported/calibration/sa4/cali.json").read_bytes() == b"user SA4 calibration"
@@ -236,6 +236,18 @@ for car in available_car_ids(read_templates()):
     assert {path.name for path in (Path(car) / "calibration").iterdir()} == {car}
     sys.argv = ["data_collect_dag", "inspect", "--config", str(Path(car) / "cfg.yaml")]
     assert main() == 0
+import yaml
+localization = Path("localization.yaml")
+localization.write_text(yaml.safe_dump({"extrinsics": {"schema_version": 2, "sensors": {
+    "lidar_main": {"parent_frame": "base_link", "child_frame": "lidar",
+                   "xyz_m": [6, 7, 8], "quaternion_xyzw": [0, 0, 0, 1]},
+}}}))
+sys.argv = ["data_collect_dag", "init", "localized", "--car-id", "SA9",
+            "--localization", str(localization)]
+assert main() == 0
+updated = json.loads(Path("localized/calibration/sa9/cali.json").read_text())
+assert [row[3] for row in updated["pointclouds"]["/rslidar_points"]["sensor2base"][:3]] == [6, 7, 8]
+assert updated["images"] == json.loads(read_templates()["calibration/sa9/cali.json"])["images"]
 assert not blocked.intersection(sys.modules)
 '''
     run(["-c", script], tmp_path)

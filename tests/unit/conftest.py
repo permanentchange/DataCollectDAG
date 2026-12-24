@@ -69,7 +69,7 @@ def dummy_session(tmp_path):
         cache_policies={key: CachePolicy(20, 1.0) for key in topics},
         runtime=RuntimeConfig(),
         pipelines={},
-        calibration_path=ROOT / "demo" / "calibration" / "sa1" / "cali.json",
+        calibration_path=ROOT / "demo" / "calibration" / "sa9" / "cali.json",
     )
     session.session_root = tmp_path / "session"
     session.session_root.mkdir()
@@ -78,27 +78,27 @@ def dummy_session(tmp_path):
             "/miivii_gmsl_camera_node/miivii_gmsl/image2": {
                 "camera_matrix": [[1000.0, 0.0, 960.0], [0.0, 1000.0, 540.0], [0.0, 0.0, 1.0]],
                 "resolution": [1920, 1536],
-                "base2camera": np.eye(4, dtype=np.float64).tolist(),
+                "base2sensor": np.eye(4, dtype=np.float64).tolist(),
             },
             "/miivii_gmsl_camera_node/miivii_gmsl/image4": {
                 "camera_matrix": [[500.0, 0.0, 960.0], [0.0, 500.0, 540.0], [0.0, 0.0, 1.0]],
                 "resolution": [1920, 1080],
-                "base2camera": np.eye(4, dtype=np.float64).tolist(),
+                "base2sensor": np.eye(4, dtype=np.float64).tolist(),
             },
             "/miivii_gmsl_camera_node/miivii_gmsl/image5": {
                 "camera_matrix": [[500.0, 0.0, 960.0], [0.0, 500.0, 540.0], [0.0, 0.0, 1.0]],
                 "resolution": [1920, 1080],
-                "base2camera": np.eye(4, dtype=np.float64).tolist(),
+                "base2sensor": np.eye(4, dtype=np.float64).tolist(),
             },
             "/miivii_gmsl_camera_node/miivii_gmsl/image6": {
                 "camera_matrix": [[500.0, 0.0, 960.0], [0.0, 500.0, 540.0], [0.0, 0.0, 1.0]],
                 "resolution": [1920, 1080],
-                "base2camera": np.eye(4, dtype=np.float64).tolist(),
+                "base2sensor": np.eye(4, dtype=np.float64).tolist(),
             },
             "/miivii_gmsl_camera_node/miivii_gmsl/image7": {
                 "camera_matrix": [[500.0, 0.0, 960.0], [0.0, 500.0, 540.0], [0.0, 0.0, 1.0]],
                 "resolution": [1920, 1080],
-                "base2camera": np.eye(4, dtype=np.float64).tolist(),
+                "base2sensor": np.eye(4, dtype=np.float64).tolist(),
             },
         },
         "pointclouds": {
@@ -110,5 +110,6 @@ def dummy_session(tmp_path):
         },
     }
     for camera_params in session.calibration["images"].values():
+        camera_params["sensor2base"] = np.eye(4).tolist()
         camera_params.update({"dist_model": "equidistant", "dist_coeffs": [-0.1, 0.01, 0.0, 0.0]})
     return session

@@ -52,7 +52,7 @@ def test_export_rewrites_paths_and_loads_config_and_calibrations(tmp_path, monke
     assert config.pipelines["x2"] == load_app_config(
         Path(__file__).resolve().parents[2] / "demo/cfg.yaml"
     ).pipelines["x2"]
-    assert load_calibration(config.calibration_path)["images"]
+    assert load_calibration(config.calibration_path)["images"] == {}
     for name, payload in templates.items():
         if name.endswith(".json"):
             assert (destination / name).read_bytes() == payload
@@ -181,7 +181,7 @@ def test_cli_exports_without_runtime_and_reports_conflicts(tmp_path, monkeypatch
     assert main() == 0
 
 
-@pytest.mark.parametrize("car_id", ["sa3", "sa5", "sa7", "sa8", "sa10", "sa12", "sa13", "sa15"])
+@pytest.mark.parametrize("car_id", ["sa4", "sa8", "sa10", "sa12", "sa13", "sa15"])
 def test_lidar_only_templates_are_available(car_id):
     templates = read_templates()
     assert car_id in available_car_ids(templates)
@@ -286,7 +286,7 @@ def test_force_replaces_selected_calibration_symlink_not_its_target(tmp_path):
         export_config_templates(destination, car_id="sa14")
     export_config_templates(destination, car_id="sa14", force=True)
     assert not target.is_symlink()
-    assert load_calibration(target)["images"]
+    assert load_calibration(target)["pointclouds"]
     assert external.read_bytes() == b"outside calibration"
 
 

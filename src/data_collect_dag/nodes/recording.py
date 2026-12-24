@@ -1,5 +1,7 @@
 """Prepare a complete output batch from the sample graph."""
 import numpy as np
+from data_collect_dag.calibration import read_extrinsics
+from data_collect_dag.camera_calibration import read_camera_matrix, read_distortion_params, read_resolution
 
 from data_collect_dag.models import NodeOutcome, NodeResult, PointCloudFrame
 from data_collect_dag.nodes.base import BaseNode
@@ -34,6 +36,19 @@ class RecordGroupNode(BaseNode):
             if (matrix.shape != (4, 4) or not np.isfinite(matrix).all()
                     or not np.allclose(matrix[3], [0, 0, 0, 1])):
                 raise ValueError(f"invalid pointcloud extrinsics for {key} ({topic.topic})")
+        for key in self.config["sources"]:
+            topic = self.session.app_config.topics[key]
+            if topic.role == "image":
+                params = self.session.calibration.get("images", {}).get(topic.topic)
+                if params is None:
+                    raise ValueError(f"missing camera calibration for {key} ({topic.topic})")
+                try:
+                    read_distortion_params(params)
+                    read_camera_matrix(params)
+                    read_resolution(params)
+                    read_extrinsics(params, topic.topic)
+                except ValueError as exc:
+                    raise ValueError(f"invalid camera calibration for {key} ({topic.topic}): {exc}") from exc
 
     def run(self, sample) -> NodeOutcome:
         frames = {key: sample.get(self.inputs[key]) for key in self.config["sources"]}

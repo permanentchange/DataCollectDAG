@@ -10,6 +10,7 @@ from typing import Any, Dict
 
 from data_collect_dag.cli import build_parser
 from data_collect_dag.camera_calibration import read_distortion_params
+from data_collect_dag.calibration import read_extrinsics
 from data_collect_dag.config import load_app_config
 from data_collect_dag.control import ControlCommand
 from data_collect_dag.logging_utils import configure_logging
@@ -25,6 +26,7 @@ def load_calibration(calibration_path: Path) -> Dict[str, Any]:
     for topic, camera_params in images.items():
         try:
             read_distortion_params(camera_params)
+            read_extrinsics(camera_params, topic)
         except ValueError as exc:
             raise ValueError(f"invalid camera calibration for {topic}: {exc}") from exc
     pointclouds = payload.get("pointclouds") or {}

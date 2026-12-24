@@ -55,13 +55,16 @@ def _init(args: argparse.Namespace) -> int:
     from data_collect_dag.config import load_app_config
     from data_collect_dag.config_templates import DEFAULT_CAR_ID, export_config_templates
 
-    destination = export_config_templates(args.directory, force=args.force, car_id=args.car_id, ros_version=args.ros_version)
+    destination = export_config_templates(args.directory, force=args.force, car_id=args.car_id,
+                                          ros_version=args.ros_version, localization=args.localization)
     config = load_app_config(destination / "cfg.yaml")
     config_car = DEFAULT_CAR_ID if args.car_id is None else args.car_id.lower()
     print(f"configuration templates exported to {destination}")
     print(f"Config: {config.config_path}")
     print(f"calibrations: {'all cars' if args.car_id is None else config_car}; config car: {config_car}")
     print(f"Calibration: {config.calibration_path}")
+    if args.localization is not None:
+        print(f"Lidar localization: {args.localization.expanduser().resolve()}")
     print("Pipelines: " + ", ".join(config.pipelines))
     return 0
 
@@ -129,6 +132,8 @@ def build_parser() -> argparse.ArgumentParser:
     init.add_argument("--ros-version", type=int, choices=(1, 2), help="target ROS version; default: sourced ROS or Python version")
     init.add_argument("--car-id", metavar="CAR_ID", help="case-insensitive car ID; omitted: export all cars and select sa4")
     init.add_argument("--force", action="store_true", help="overwrite configuration template files")
+    init.add_argument("--localization", type=Path, metavar="PATH",
+                      help="update selected car lidar extrinsics from localization YAML; requires --car-id")
     init.set_defaults(handler=_init)
 
     inspect = commands.add_parser("inspect", help="validate and display configuration offline; no runtime checks")

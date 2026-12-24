@@ -75,7 +75,7 @@ def test_readme_cli_examples_parse_and_select_bundled_cars():
     cars = available_car_ids(read_templates())
     examples = 0
     for block in re.findall(r"```bash\n(.*?)```", text, re.DOTALL):
-        for line in block.splitlines():
+        for line in block.replace("\\\n", " ").splitlines():
             if not line.startswith("data_collect_dag "):
                 continue
             try:

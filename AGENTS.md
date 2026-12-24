@@ -24,7 +24,7 @@
 | 节点 | `nodes/`；新增类型注册到轻量 `node_registry.py::NODE_TYPES` |
 | ROS | `ros_adapter.py`、`ros_messages.py`、`ros_env.py` |
 | 已安装工具 | `ros_tools.py`、`session_stats.py`、`nuscenes_export.py`；ROS 诊断实现还包括 `ros_observe.py`、`timing_report.py`、`sync_report.py` |
-| 图像依赖 | `camera_calibration.py` 共享畸变校验，`opencv_compat.py` 延迟加载 OpenCV |
+| 标定与图像依赖 | `calibration.py` 共享双向外参及定位更新，`camera_calibration.py` 共享相机内参与畸变校验，`opencv_compat.py` 延迟加载 OpenCV |
 | 连续采集 | `recording.py`、`recording_files.py`、`nodes/recording.py`、`raw_data.py`、`input_recovery.py` |
 | 输出 | `storage.py` 容量及清理，`summary.py` 摘要 |
 | 模板打包 | `config_templates.py`、`setup.py`、`MANIFEST.in` |

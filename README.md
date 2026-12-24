@@ -1,6 +1,6 @@
 # DataCollectDAG
 
-当前版本：`0.8.7`。
+当前版本：`0.9.0`。
 
 支持 ROS1 Noetic/Python 3.8 和 ROS2 Humble/Python 3.10 的传感器采集程序：用 YAML 定义 DAG，完成消息同步、筛选、处理和文件保存。每个实例同时运行一个 pipeline，支持前后台启动和 ROS 控制。
 
@@ -49,7 +49,7 @@ python3 -m pip install --no-build-isolation \
 ```bash
 python3 -m pip install --no-build-isolation \
   --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
-  /path/to/data_collect_dag-0.8.7-py3-none-any.whl
+  /path/to/data_collect_dag-0.9.0-py3-none-any.whl
 ```
 
 whl 包含采集程序、ROS 工具命令、demo YAML 和车辆标定模板。ROS、模型权重、采集数据和源码工具由各自环境提供。安装 whl 本身不编译项目源码，但其依赖仍需满足；这不是包含全部依赖的离线安装包。
@@ -80,7 +80,7 @@ PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple bash setup.bash base
 | `yolo-arm` | Jetson YOLO，使用指定的本地 PyTorch wheels，固定 `psutil==6.1.1` |
 | `yolo-dev` | YOLO 和 pytest |
 
-本地使用 `python3 -m pip install --no-build-isolation -e '.[yolo]'`；GitHub 使用 `'data-collect-dag[yolo] @ git+https://github.com/permanentchange/DataCollectDAG.git@feat/ros1-ros2-py38-py310'`；whl 使用 `'/path/to/data_collect_dag-0.8.7-py3-none-any.whl[yolo]'`。其他 extra 同理。YOLO extra 使用 pip OpenCV；模型权重与模型导出所需依赖另行准备。
+本地使用 `python3 -m pip install --no-build-isolation -e '.[yolo]'`；GitHub 使用 `'data-collect-dag[yolo] @ git+https://github.com/permanentchange/DataCollectDAG.git@feat/ros1-ros2-py38-py310'`；whl 使用 `'/path/to/data_collect_dag-0.9.0-py3-none-any.whl[yolo]'`。其他 extra 同理。YOLO extra 使用 pip OpenCV；模型权重与模型导出所需依赖另行准备。
 
 Jetson 可在已激活的 `dcd` 环境中从 checkout 执行。
 
@@ -105,7 +105,7 @@ python3 -m pip install --no-build-isolation \
 source "$HOME/venvs/dcd/bin/activate"
 data_collect_dag --version
 data_collect_dag --help
-data_collect_dag init ~/data_collect_config --car-id sa4
+data_collect_dag init ~/data_collect_config --car-id sa9
 data_collect_dag inspect --config ~/data_collect_config/cfg.yaml
 ```
 
@@ -144,14 +144,22 @@ python3 -m pip wheel --no-deps --no-build-isolation --wheel-dir dist .
 
 ## 配置初始化与检查
 
-`init DIR [--car-id CAR_ID] [--ros-version {1,2}] [--force]` 导出所有 demo YAML、所选车辆标定及空 `models/` 目录。车辆 ID 不区分大小写；省略时导出全部可用标定并选择 SA4，未知 ID 在写入前报错，列出可选值、当前模板版本及安装更新提示。
+`init DIR [--car-id CAR_ID] [--ros-version {1,2}] [--localization PATH] [--force]` 导出所有 demo YAML、所选车辆标定及空 `models/` 目录。车辆 ID 不区分大小写；省略时导出全部可用标定并选择 SA4，未知 ID 在写入前报错，列出可选值、当前模板版本及安装更新提示。
 
 ```bash
-data_collect_dag init ~/data_collect_config --car-id sa4
+data_collect_dag init ~/data_collect_config --car-id sa9
 data_collect_dag inspect --config ~/data_collect_config/cfg.yaml --pipeline x2
 ```
 
-无相机车辆可正常导出空 `images` 和雷达标定。`init` 从所选车辆标定识别唯一主雷达（新版 `sensor2lidar0` 或旧版 `sensor2rslidar` 标记辅助雷达）；两套采集配置始终保留独立的 topic：`top_lidar` 为 `/rslidar_points`，`top_lidar_scope` 为 `/tanway/scope`，两者的存储名均为 `top_lidar`。导出时只让检查用的 `init` pipeline 选择与标定匹配的主雷达 key，不改采集 pipeline。主雷达无法唯一识别或不匹配模板时在写入前报错。SA4、SA9 等选择 `x2`；SA15 使用 `x2_v2_lidar_only`，有五相机和 Scope 主雷达且标定匹配的车辆可选择 `x2_v2`。初始化和静态检查通过不代表相机采集流程能在无相机车辆运行。连续采集的 `record_group` 在 session setup 阶段检查所选雷达 topic 的外参存在且为有限 4×4 齐次矩阵，不匹配则拒绝开始采集。
+无相机标定的车辆可正常导出空 `images` 和雷达标定。当前模板中 SA9 提供五路相机和五路雷达，可选择 `x2`；SA4 等相机标定为空的车辆不能开始五相机采集。SA15 等 Scope 车辆可使用 `x2_v2_lidar_only`；`x2_v2` 需要另行提供匹配的五相机和 Scope 五雷达标定。主雷达通过辅助雷达的 `sensor2lidar0` 标记识别；初始化只适配检查用 `init` pipeline，不修改采集 DAG 或两种主雷达 topic。完整输出契约及采集 setup 检查见 [运行参考](docs/architecture.md#4-数据与文件)。
+
+指定 `--localization PATH` 时必须同时指定 `--car-id`，使用文件中的主雷达到车体外参，结合模板的辅助雷达相对外参，重算该车全部雷达的 `sensor2base` 和 `base2sensor`；相机标定保持不变。省略参数时直接导出内置标定，不读取系统车辆目录。文件缺失、内容错误或模板相对外参不足时，在创建目标目录及覆盖文件前失败。
+
+```bash
+data_collect_dag init ~/data_collect_config_sa9 --car-id SA9 --localization /opt/igv/configs/usr_param/localization.yaml
+```
+
+定位文件要求及矩阵组合规则见 [标定转换](tools/README.md#标定转换)。更新已有目录仍使用 `--force`，覆盖范围与普通初始化相同；程序启动后不热加载配置或标定，更新后需要重启。
 
 初始化时可用 `--ros-version 1` 或 `--ros-version 2` 显式选择目标配置。省略时优先依据已 source 的 ROS 环境，无 ROS 环境时按 Python 3.8 选择 ROS1、Python 3.10 选择 ROS2。初始化不导入 ROS，允许在任一受支持解释器中为另一环境生成模板。
 

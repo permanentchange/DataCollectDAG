@@ -252,7 +252,7 @@ def test_build_camera_config_scales_intrinsics_to_image_resolution():
     camera_params = {
         "camera_matrix": [[1000.0, 0.0, 960.0], [0.0, 800.0, 540.0], [0.0, 0.0, 1.0]],
         "resolution": [1920, 1080],
-        "base2camera": base2camera,
+        "base2sensor": base2camera,
     }
 
     result = _build_camera_config(camera_params, SimpleNamespace(width=960, height=270))
@@ -272,7 +272,7 @@ def test_build_camera_config_does_not_rescale_matching_resolution():
     camera_params = {
         "camera_matrix": [[1000.0, 0.0, 960.0], [0.0, 800.0, 540.0], [0.0, 0.0, 1.0]],
         "resolution": [1920, 1080],
-        "base2camera": np.eye(4).tolist(),
+        "base2sensor": np.eye(4).tolist(),
     }
 
     result = _build_camera_config(camera_params, SimpleNamespace(width=1920, height=1080))
@@ -288,7 +288,7 @@ def test_build_camera_config_does_not_rescale_matching_resolution():
 def test_build_camera_config_preserves_intrinsics_without_calibration_resolution():
     camera_params = {
         "camera_matrix": [[1000.0, 0.0, 960.0], [0.0, 800.0, 540.0], [0.0, 0.0, 1.0]],
-        "base2camera": np.eye(4).tolist(),
+        "base2sensor": np.eye(4).tolist(),
     }
 
     result = _build_camera_config(camera_params, SimpleNamespace(width=960, height=540))
@@ -308,7 +308,7 @@ def test_build_camera_config_rejects_invalid_calibration_resolution(resolution):
     camera_params = {
         "camera_matrix": [[1000.0, 0.0, 960.0], [0.0, 800.0, 540.0], [0.0, 0.0, 1.0]],
         "resolution": resolution,
-        "base2camera": np.eye(4).tolist(),
+        "base2sensor": np.eye(4).tolist(),
     }
 
     with pytest.raises(ValueError, match="camera calibration resolution"):

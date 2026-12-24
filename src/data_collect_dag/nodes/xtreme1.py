@@ -188,7 +188,7 @@ def _build_camera_config(camera_params: Dict[str, Any], image, include_distortio
         },
         "width": width,
         "height": height,
-        "camera_external": np.asarray(camera_params["base2camera"], dtype=np.float64).reshape(-1, order="F").tolist(),
+        "camera_external": np.asarray(camera_params["base2sensor"], dtype=np.float64).reshape(-1, order="F").tolist(),
         "rowMajor": False,
     }
     if include_distortion_params:

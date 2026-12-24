@@ -13,6 +13,7 @@ from typing import Dict, Optional
 import uuid
 
 from data_collect_dag.io_utils import write_json
+from data_collect_dag.calibration import recording_calibration
 from data_collect_dag.models import NodeResult
 from data_collect_dag.recording_files import MediaBatch, MediaFiles, PoseFile
 from data_collect_dag.storage import tracked_write
@@ -77,7 +78,7 @@ class RecordingRuntime:
         self._save_limit = stop.max_saved_samples if stop else None
         self.draining = False
         self.error = None
-        write_json(self.root / "calibration.json", session.calibration, self.tracker)
+        write_json(self.root / "calibration.json", recording_calibration(session.calibration), self.tracker)
         write_json(self.root / "manifest.json", {
             "format_version": 2, "pipeline": session.pipeline.name, "main_source": self.main_source,
             "recording": {"cameras": [key for key, topic in self.sources.items() if topic.role == "image"],

@@ -15,6 +15,8 @@ from zipfile import BadZipFile
 
 import numpy as np
 
+from data_collect_dag.calibration import read_extrinsics
+from data_collect_dag.camera_calibration import read_camera_matrix, read_resolution
 from data_collect_dag.config import validate_storage_name
 from data_collect_dag.raw_data import interpolate_pose, load_raw_cloud, rotation_quaternion
 from data_collect_dag.ros_messages import _parse_pointcloud_message
@@ -141,7 +143,7 @@ def _calibration(recording, key, sensor, params, dimensions):
     expected = {"opencv_fisheye": (4,), "opencv_pinhole": (4, 5), "opencv_rational": (8,)}
     if len(coefficients) not in expected[models[model]] or not np.isfinite(coefficients).all():
         raise ValueError("invalid camera distortion: " + key)
-    transform = np.linalg.inv(np.asarray(params["base2camera"], dtype=float))
+    transform, _ = read_extrinsics(params, "camera " + key)
     q = rotation_quaternion(transform[:3, :3])
     return {"token": _token(recording, "calibration:" + key), "sensor_token": sensor,
             "translation": transform[:3, 3].tolist(), "rotation": [q[3], *q[:3]],
@@ -253,6 +255,16 @@ def export_dataset(source: Path, output: Path, dry_run: bool = False,
     if not calibration_path.is_file():
         raise ValueError("RAW session calibration not found: " + str(calibration_path))
     calibration, snapshot_digest = _read_calibration(calibration_path)
+    for key in cameras:
+        params = calibration.get("images", {}).get(topics[key])
+        if params is None:
+            raise ValueError(f"missing camera calibration for {key} ({topics[key]})")
+        try:
+            read_extrinsics(params, topics[key])
+            read_camera_matrix(params)
+            read_resolution(params)
+        except ValueError as exc:
+            raise ValueError(f"invalid camera calibration for {key} ({topics[key]}): {exc}") from exc
     lidar_path = calibration_path.resolve()
     lidar_digest = snapshot_digest
     lidar_params = calibration

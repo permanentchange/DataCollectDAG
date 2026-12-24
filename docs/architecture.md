@@ -222,11 +222,11 @@ pipelines:
 
 `Image` 解码支持 `bgr8`、`rgb8`、`bgra8`、`rgba8`、`mono8` 和 `bayer_rggb8`；`PointCloud2` 要求 `x/y/z` 字段，`intensity` 和点级 `timestamp` 可选。点级时间戳仅识别秒或纳秒量级；缺少有效点级时间戳时，默认 `required: true` 的运动补偿节点会跳过样本。
 
-标定 JSON 通过 `app.py::load_calibration` 读取，使用顶层 `images` 和 `pointclouds`；点云变换只选取包含 `sensor2base` 的条目。
+标定 JSON 通过 `app.py::load_calibration` 读取，使用顶层 `images` 和 `pointclouds`。标定文件的相机、雷达条目提供 `sensor2base` 和 `base2sensor` 双向矩阵；相机加载时校验两者有限、可逆且互逆，必须使用这两个相机外参字段。内部点云计算将雷达条目归一化为 `sensor2base` 单矩阵；写入新 RAW `calibration.json` 时恢复双向矩阵条目。RAW manifest 保持格式版本 2，媒体、索引及轨迹文件格式不变。
 
 采集运行时目前只接受相机标定 `dist_model: equidistant`，要求 `dist_coeffs` 含四个有限数值，顺序为 OpenCV fisheye 的 `[k1, k2, k3, k4]`。加载标定时会校验 `images` 中的每一项，即使选中的 pipeline 不去畸变也要通过此校验。`image_undistort` 使用 OpenCV fisheye 映射；输入与标定宽高比一致时缩放内参，宽高比不一致时跳过该样本。`write_debug_artifacts: true` 将诊断图像和参数写入会话的 `diagnostics/undistort/` 目录，默认值为 `false`。图像处理经 `opencv_compat.py` 按需导入 `cv2`，可复用系统 OpenCV；安装方式见 [README](../README.md#环境要求)。
 
-车型标定位于 `demo/calibration/<car-id>/cali.json`，仓库 YAML 默认指向 SA4。`init` 按所选车辆标定识别唯一参考雷达：包含 `sensor2base` 且不含辅助雷达字段 `sensor2lidar0`、`sensor2rslidar` 的条目。保持 `top_lidar`（`/rslidar_points`）和 `top_lidar_scope`（`/tanway/scope`）的独立定义及三个采集 DAG 不变，只将检查用 `init` pipeline 的主雷达预检查和同步 source 选择为与标定匹配的 key；无法唯一识别或不匹配模板则导出前失败。`python3 tools/toolkit.py calibration convert VEHICLE_DIR -o OUTPUT` 读取外部车型目录并生成标定 JSON，自动创建输出父目录；省略 `-o` 时写入输入车型目录内的 `cali.json`。`tools/cali_parser.py` 委托同一实现。
+车型标定位于 `demo/calibration/<car-id>/cali.json`，仓库 YAML 默认指向 SA4。`init` 按所选车辆标定识别唯一参考雷达：包含 `sensor2base` 且不含辅助雷达字段 `sensor2lidar0` 的条目。保持 `top_lidar`（`/rslidar_points`）和 `top_lidar_scope`（`/tanway/scope`）的独立定义及三个采集 DAG 不变，只将检查用 `init` pipeline 的主雷达预检查和同步 source 选择为与标定匹配的 key；无法唯一识别或不匹配模板则导出前失败。`python3 tools/toolkit.py calibration convert VEHICLE_DIR -o OUTPUT` 读取外部车型目录并生成标定 JSON，来源及双向矩阵规则见 [标定转换](../tools/README.md#标定转换)。全部解析成功后自动创建输出父目录；省略 `-o` 时写入输入车型目录内的 `cali.json`。`tools/cali_parser.py` 委托同一实现。
 
 `bash tools/batch_cali_parser.sh [OPTIONS] [CAR_ID ...]` 批量调用同一转换入口，将结果写入 `<output-root>/<小写 car-id>/cali.json`。其默认车辆列表是待转换目标，不代表这些车辆全部已有随包标定；`init` 可导出的车型以实际模板资源为准。输入来源、覆盖行为和预演参数见 [批量标定转换](../tools/README.md#批量标定转换)。
 
@@ -276,7 +276,7 @@ JPEG 质量为 95。ASCII PCD 字段为 `x y z intensity has_intensity`：有效
 
 `time_sync.config.min_offset_ms` 和 `max_offset_ms` 为闭区间，表示消息源时间减参考时间。可用负值、正值或不对称区间。两者的窗口匹配在当前缓存中有合格候选时立即返回最近候选，等距取较早者；无候选且最新源时间到达窗口上界时可提前报告缺失。各节点的等待截止时间从主帧进入会话计算，含主帧延迟、排队和上游依赖耗时，不逐节点叠加。该规则对应两者的有界 time_sync、speed_gate 和 record_group；普通 nearest 节点仍使用各自的等待实现。
 
-`record_group.inputs` 通过上下文键取各路处理结果，`config.sources` 指定对应媒体 topic key，要求非空且唯一、与输入名称集合一致；点云保留原始 PointCloud2。节点 setup 检查各录制雷达实际 topic 对应的 `sensor2base` 外参（有限 4×4 齐次矩阵）；缺失或无效时 session setup 失败，不生成 RAW 标定快照或接纳媒体。可在保存前插入筛选或图像处理节点，用处理后点云的 Pipeline 可连接 Xtreme1 保存节点。指定 `pose_source` 后，每组需要从最早媒体时间减 `pose_padding_ms` 到最晚媒体时间加该值的定位覆盖，轨迹内相邻源时间差不得超过 `pose_max_gap_ms`。每段独立写入覆盖所需的定位样本并去重，实际定位频率取决于输入；相邻片段的插值保护区可能引用同一源观测。每段拥有自己的局部坐标原点和 CSV。
+`record_group.inputs` 通过上下文键取各路处理结果，`config.sources` 指定对应媒体 topic key，要求非空且唯一、与输入名称集合一致；点云保留原始 PointCloud2。节点 setup 按实际 topic 检查全部录制相机的标定、畸变参数及双向外参，并检查各录制雷达的 `sensor2base`（有限 4×4 齐次矩阵）；缺失或无效时 session setup 失败，不生成 RAW 标定快照或接纳媒体。此时会话目录及日志可能已经创建，尝试写入 `setup_failed` 会话摘要，不写样本索引。可在保存前插入筛选或图像处理节点，用处理后点云的 Pipeline 可连接 Xtreme1 保存节点。指定 `pose_source` 后，每组需要从最早媒体时间减 `pose_padding_ms` 到最晚媒体时间加该值的定位覆盖，轨迹内相邻源时间差不得超过 `pose_max_gap_ms`。每段独立写入覆盖所需的定位样本并去重，实际定位频率取决于输入；相邻片段的插值保护区可能引用同一源观测。每段拥有自己的局部坐标原点和 CSV。
 
 当前门控版本在按序处理出现普通同步/速度/定位失败、观测复用、媒体或主帧断层、定位断层或队列反压时，关闭周期并重置输入代次，排空已经接纳的完整组，重新预热后才允许下一段；未接纳的旧代次任务或触发切段的候选不会进入下一段。会话级错误和取消按停止流程处理。手动暂停、源时间重置或输入恢复也可结束片段并重置缓存，门控开启前等待旧任务排空。门控不补造缺失观测，不放宽同步或连续性阈值。
 

@@ -52,7 +52,7 @@ def test_calibration_loader_validates_models_and_identifies_camera(tmp_path):
 
 def test_calibration_loader_preserves_pointcloud_normalization(tmp_path):
     path = tmp_path / "calibration.json"
-    image = {"dist_model": "equidistant", "dist_coeffs": [0.1, 0.2, 0.3, 0.4]}
+    image = {"sensor2base": np.eye(4).tolist(), "base2sensor": np.eye(4).tolist(), "dist_model": "equidistant", "dist_coeffs": [0.1, 0.2, 0.3, 0.4]}
     transform = np.eye(4).tolist()
     path.write_text(json.dumps({
         "images": {"/camera": image},
@@ -70,5 +70,5 @@ def test_all_committed_demo_calibrations_use_new_model():
     for path in paths:
         assert not path.is_symlink()
         images = load_calibration(path)["images"]
-        assert images
+        assert bool(images) == (path.parent.name == "sa9")
         assert all(entry["dist_model"] == "equidistant" and "is_fisheye" not in entry for entry in images.values())

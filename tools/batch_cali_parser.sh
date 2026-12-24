@@ -19,9 +19,9 @@ Convert vehicle calibration directories to <output-root>/<car-id>/cali.json.
 CAR_ID is case-insensitive (e.g. sa4); source directory names use uppercase.
 Without CAR_ID, process the original 25-vehicle list: SA1, SA3-SA16, SA20-SA29.
 Existing cali.json files are overwritten. Other files are left in place.
-The camera/ directory is optional. Prefer the pair usr_param/lidar_extrinsic.json
-and usr_param/localization.yaml. When a new file is missing, use legacy
-freespace/freespace.yaml if available. Invalid new calibration is not ignored.
+Only usr_param/ sources are read. Both usr_param/lidar_extrinsic.json and
+usr_param/localization.yaml are required. usr_param/camera/*.yaml is optional.
+Missing camera calibration produces empty images; no legacy fallback is used.
 
 Options:
   -i, --input-root DIR   Vehicle parent directory (default: <checkout>/../argus)
@@ -92,26 +92,8 @@ for car in "${cars[@]}"; do
     fi
     new_json="$source_dir/usr_param/lidar_extrinsic.json"
     localization_yaml="$source_dir/usr_param/localization.yaml"
-    legacy_yaml="$source_dir/freespace/freespace.yaml"
-    if [[ -e "$new_json" || -L "$new_json" ]]; then
-        if [[ ! -f "$new_json" ]]; then
-            printf 'Error: invalid lidar calibration file: %s\n' "$new_json" >&2
-            failed+=("$car")
-            continue
-        fi
-        if [[ ! -f "$localization_yaml" ]]; then
-            if [[ ! -e "$localization_yaml" && ! -L "$localization_yaml" && -f "$legacy_yaml" ]]; then
-                if [[ "$dry_run" == true ]]; then
-                    printf 'Warning: %s missing; would use legacy calibration %s\n' "$localization_yaml" "$legacy_yaml" >&2
-                fi
-            else
-                printf 'Error: %s needs usr_param/localization.yaml or a usable legacy calibration\n' "$source_dir" >&2
-                failed+=("$car")
-                continue
-            fi
-        fi
-    elif [[ ! -f "$legacy_yaml" ]]; then
-        printf 'Error: %s needs usr_param/lidar_extrinsic.json or freespace/freespace.yaml\n' "$source_dir" >&2
+    if [[ ! -f "$new_json" || ! -f "$localization_yaml" ]]; then
+        printf 'Error: %s needs usr_param/lidar_extrinsic.json and usr_param/localization.yaml\n' "$source_dir" >&2
         failed+=("$car")
         continue
     fi

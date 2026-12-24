@@ -47,6 +47,7 @@ def collection(tmp_path, monkeypatch, request):
     pipeline.runtime.main_frame_delay_ms = 0
     pipeline.continuity.recover_after_sec = 0
     pipeline.runtime.stop_timeout_sec = 5
+    cfg.calibration_path = Path("demo/calibration/sa9/cali.json")
     calibration = load_calibration(cfg.calibration_path)
     if profile == "x2_v2":
         # Synthetic Scope + five-camera vehicle for end-to-end coverage. This
@@ -158,6 +159,32 @@ def test_saved_groups_export_and_preview(collection, tmp_path):
     result = export_dataset(session.session_root, tmp_path / "delivery")
     assert result["saved"] == 4 and not result["skipped"]
     assert result["source_mode"] == "session"
+    from data_collect_dag.calibration import read_extrinsics
+    snapshot_payload = json.loads((session.recording.root / "calibration.json").read_text())
+    for group in ("images", "pointclouds"):
+        for topic, params in snapshot_payload[group].items():
+            read_extrinsics(params, topic)
+    expected = {
+        "recording": {"token", "sensor_tokens"},
+        "scene": {"token", "recording_token", "start_frame_index", "end_frame_index"},
+        "sensor": {"token", "channel", "modality"},
+        "calibrated_sensor": {"token", "sensor_token", "translation", "rotation", "camera_intrinsic",
+                              "camera_model", "camera_distortion"},
+        "sample": {"token", "recording_token", "frame_index"},
+        "ego_pose": {"token", "recording_token", "timestamp_ns", "translation", "rotation", "pose_segment"},
+    }
+    for table, fields in expected.items():
+        rows = json.loads((tmp_path / "delivery" / (table + ".json")).read_text())
+        assert rows and all(set(record) == fields for record in rows)
+    rows = json.loads((tmp_path / "delivery/sample_data.json").read_text())
+    fields = {"token", "sample_token", "sensor_token", "timestamp_ns", "valid", "ego_pose_token", "filename"}
+    for record in rows:
+        assert set(record) == (fields | {"calibrated_sensor_token"} if record["filename"].endswith(".jpg") else fields)
+        assert isinstance(record["timestamp_ns"], str) and type(record["valid"]) is bool
+    assert set(result) == {"camera_profile", "pointcloud_processing", "pointcloud_frame", "lidar_calibration_map",
+                           "lidar_calibration_source", "lidar_calibration_path", "lidar_calibration_sha256",
+                           "source_mode", "meets_target_only", "selected_recordings", "candidates", "saved",
+                           "skipped", "excluded_recordings"}
     [recording] = segments(session)
     single = export_dataset(
         session.recording.root / recording["token"], tmp_path / "single_delivery", dry_run=True
@@ -177,11 +204,11 @@ def test_saved_groups_export_and_preview(collection, tmp_path):
     snapshot = session.recording.root / "calibration.json"
     original_bytes = snapshot.read_bytes()
     clouds = json.loads(original_bytes)["pointclouds"]
-    for matrix in clouds.values():
-        matrix[0][3] += 2.0
+    for entry in clouds.values():
+        entry["sensor2base"][0][3] += 2.0
     external = tmp_path / "cali.json"
     external.write_text(json.dumps({"images": {}, "pointclouds": {
-        topic: {"sensor2base": matrix} for topic, matrix in clouds.items()
+        topic: {"sensor2base": entry["sensor2base"]} for topic, entry in clouds.items()
     }}))
     corrected = tmp_path / "corrected"
     recalibrated = export_dataset(session.session_root, corrected, lidar_calibration=external)
@@ -448,3 +475,32 @@ def test_export_includes_short_recording_unless_target_filter(collection, tmp_pa
     )
     assert target_only["saved"] == 3
     assert [row["recording_token"] for row in target_only["excluded_recordings"]] == [rows[1]["token"]]
+
+
+def test_old_camera_snapshot_rejected_before_export_output(collection, tmp_path):
+    session, _ = collection
+    session.start()
+    try:
+        feed(session, EPOCH)
+    finally:
+        session.stop()
+    snapshot = session.recording.root / "calibration.json"
+    payload = json.loads(snapshot.read_text())
+    camera = next(iter(payload["images"].values()))
+    camera["base2camera"] = camera.pop("base2sensor")
+    snapshot.write_text(json.dumps(payload))
+    output = tmp_path / "delivery"
+    with pytest.raises(ValueError, match="base2camera is no longer supported"):
+        export_dataset(session.session_root, output)
+    assert not output.exists() and not output.with_suffix(".partial").exists()
+    assert not output.with_suffix(".report.json").exists()
+
+
+def test_missing_camera_fails_session_setup_with_summary(collection):
+    session, _ = collection
+    session.calibration["images"].clear()
+    with pytest.raises(ValueError, match="missing camera calibration"):
+        session.start()
+    summary = json.loads((session.session_root / "session_summary.json").read_text())
+    assert summary["end_reason"] == "setup_failed"
+    assert not (session.session_root / "raw_recordings").exists()

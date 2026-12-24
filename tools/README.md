@@ -112,7 +112,7 @@ data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR \
   --lidar-calibration-map top_lidar_scope=/rslidar_points
 ```
 
-默认映射使用录制快照 `calibration.json` 中的外参；指定 `--lidar-calibration PATH` 时，映射使用该文件的外参，不修改快照或原始媒体，也不自动猜测不同 topic 对应的物理雷达。支持车辆模板 `pointclouds.<topic>.sensor2base` 和 RAW 快照 `pointclouds.<topic>` 两种结构，只替换本次导出的雷达外参，相机标定仍读取原快照。指定文件须完整覆盖录制的全部雷达，缺失时不回退旧标定。重复或未知逻辑名、缺失目标标定、非有限或非 4×4 齐次矩阵均在创建输出前报错，并提示缺失项。`--camera-map` 仍只重命名相机输出，不改变标定匹配。
+默认映射使用录制快照 `calibration.json` 中的外参；指定 `--lidar-calibration PATH` 时，映射使用该文件的外参，不修改快照或原始媒体，也不自动猜测不同 topic 对应的物理雷达。支持车型及新 RAW 快照的 `pointclouds.<topic>.sensor2base` 条目，也接受 `pointclouds.<topic>` 直接为 4×4 矩阵，只替换本次导出的雷达外参，相机标定仍读取原快照。相机条目须提供互逆的 `sensor2base` 和 `base2sensor`；缺失或无效时在创建交付目录前失败。指定文件须完整覆盖录制的全部雷达，缺失时不回退旧标定。重复或未知逻辑名、缺失目标标定、非有限或非 4×4 齐次矩阵均在创建输出前报错，并提示缺失项。`--camera-map` 仍只重命名相机输出，不改变标定匹配。
 
 例如 SA15 的历史 RAW 点云可以使用核实适用于采集时物理安装的新版标定重新融合：
 
@@ -123,7 +123,7 @@ data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR \
 
 该参数同时适用于静态融合和运动补偿；不改变原始时间戳、位姿、相机参数或同步关系。若录制 topic 与新标定 topic 不同，可同时使用 `--lidar-calibration-map`。原 Session 标定快照仍须存在。
 
-交付包括七张 JSON 数组表：`recording`、`scene`、`sensor`、`calibrated_sensor`、`sample`、`sample_data`、`ego_pose`，以及 `samples/<channel>/` 媒体。每个 recording 对应一个 scene。相机保留自己的观测时间；融合点云为二进制 PCD，坐标为参考时刻 `base_link`。位姿对应各观测时刻，四元数为 wxyz；相机外参转换为 sensor-to-base，内参按保存分辨率缩放，宽高比变化拒绝导出；`equidistant` 对应 `opencv_fisheye`。原始雷达和连续 CSV 留在采集目录。静态纯雷达交付保留这七张表，但 `calibrated_sensor.json` 和 `ego_pose.json` 为空数组；只有融合雷达的传感器与媒体记录，`sample_data` 省略 `ego_pose_token`，不生成相机目录或虚构位姿。
+标定的双向矩阵字段仅用于采集标定及 RAW 快照；导出交付的表字段、媒体格式、目录结构及报告字段保持固定契约。交付包括七张 JSON 数组表：`recording`、`scene`、`sensor`、`calibrated_sensor`、`sample`、`sample_data`、`ego_pose`，以及 `samples/<channel>/` 媒体。每个 recording 对应一个 scene。相机保留自己的观测时间；融合点云为二进制 PCD，坐标为参考时刻 `base_link`。位姿对应各观测时刻，四元数为 wxyz；相机外参转换为 sensor-to-base，内参按保存分辨率缩放，宽高比变化拒绝导出；`equidistant` 对应 `opencv_fisheye`。原始雷达和连续 CSV 留在采集目录。静态纯雷达交付保留这七张表，但 `calibrated_sensor.json` 和 `ego_pose.json` 为空数组；只有融合雷达的传感器与媒体记录，`sample_data` 省略 `ego_pose_token`，不生成相机目录或虚构位姿。
 
 Session 模式会检查发现的所有 Recording；单段模式只检查指定 Recording。所选 Recording 必须标记 `closed: true`，未正常关闭时拒绝导出。默认导出全部已关闭且无错误的片段，短片段也会尝试导出；指定 `--meets-target-only` 时才筛选 `meets_target: true`。有错误的片段不会导出，并在报告的 `excluded_recordings` 中说明原因。输出目录、同名 `.partial` 目录及 `.report.json` 旁路报告均须不存在。图像只硬链接，要求同一文件系统，无复制回退；无相机时只生成派生点云和 JSON，无此文件系统限制。转换先写 `.partial`，完成后重命名为交付目录，再写旁路报告；失败可能留下临时目录，报告写入失败也可能留下已完成交付。相同录制重复导出的 token 稳定，重命名不改变 token。
 
@@ -278,13 +278,15 @@ python3 tools/toolkit.py calibration convert VEHICLE_DIR -o calibration.json
 bash tools/batch_cali_parser.sh --input-root /path/to/argus --output-root /tmp/calibration --python "$HOME/venvs/dcd/bin/python3" sa4 SA5
 ```
 
-单车优先读取完整的 `usr_param/lidar_extrinsic.json` 和 `usr_param/localization.yaml`（新版）。新版雷达 JSON 不存在时使用 `freespace/freespace.yaml` 及 `lidar.aux_lidar_calib_file`（旧版）；新版 JSON 存在但新版 localization 文件缺失时，若同车旧版标定存在则打印警告并使用旧版，旧版也不存在则失败。已存在的新版文件类型错误或内容无效时不回退旧版；`usr_param/freespace.yaml` 的车体范围参数不用于标定转换。`camera/*.yaml` 可选。相机目录不存在或没有 YAML 时输出 `"images": {}`；相机路径为普通文件、相机 YAML 内容错误或 topic 重复时仍报错。
+单车仅读取 `usr_param/lidar_extrinsic.json`、`usr_param/localization.yaml` 和可选的 `usr_param/camera/*.yaml`。两份雷达文件都必须存在且有效；不读取车辆根目录的相机目录或 freespace 配置。相机目录缺失或没有 YAML 时输出 `"images": {}`，并打印相机目录及数量；路径类型错误、相机 YAML 内容错误或 topic 重复时报错。
 
-新版 JSON 的 `car_id` 是来源校验元数据：缺失、null 或空字符串时警告并以车辆目录为准；字符串大小写、首尾空白和 SA 编号前导零不影响匹配。非空 ID 不匹配时默认报错，显示 JSON 值与目录名；仅在人工核实标定确实属于该车辆后，才可显式使用 `--allow-car-id-mismatch`，此时仍打印警告并保持全部外参校验。不要对未经核实的车辆批量跳过校验。
+相机和雷达条目统一输出 `sensor2base`、`base2sensor` 两个互逆的 4×4 齐次矩阵，分别把传感器坐标变换到 `base_link` 及反方向。相机源 YAML 的 `base2camera` 用作 `base2sensor`，求逆得到 `sensor2base`；内参、四个畸变系数和分辨率保留，输出模型为 `dist_model: equidistant`。矩阵必须有限、末行为 `[0, 0, 0, 1]` 且可逆。
 
-新版按 `lidars[].id == 0` 找参考雷达，不依赖数组顺序；每路使用 JSON 中的实际 `topic`（如 `/tanway/scope`），其余雷达的 `extrinsic_to_lidar0.t_xyz`（米）与 `q_wxyz` 组成到参考雷达的刚体变换。四元数归一化后计算旋转，输出沿用 `pointclouds.<topic>.sensor2base`，辅助雷达另保存 `sensor2lidar0` 位姿。主雷达到车体的外参读取同车 `usr_param/localization.yaml` 的 `extrinsics.sensors.lidar_main`：要求 `extrinsics.schema_version: 2`、`parent_frame: base_link`、非空且不同于 `base_link` 的 `child_frame`，使用 `xyz_m`（米）和 `quaternion_xyzw`（注意与 JSON 的 `q_wxyz` 顺序不同）。该 `child_frame` 是定位配置中的逻辑主雷达坐标系名称，不要求等于 JSON 中的 ROS `frame_id`。ID 0 直接使用此矩阵，其余雷达按 `T_base_lidar = T_base_lidar0 @ T_lidar0_lidar` 组合。只读取 `lidar_main`，不使用 `imu`、`rtk`、`lidar.base_match`、根目录或 `common_param` 的 localization 配置。缺少外参或标定不合法时失败，不默认单位矩阵。安装更新后通过 `init --car-id` 导出配置时，两套主雷达 topic 保持独立，只适配检查用 `init` pipeline。已有配置须重新导出或手动核对 topic 与物理雷达一致，不自动建立旧 topic 别名。
+雷达 JSON 按 `lidars[].id == 0` 找参考雷达，不依赖数组顺序；每路保留实际 `topic`。辅助雷达的 `extrinsic_to_lidar0.t_xyz`（米）及 `q_wxyz` 构成到参考雷达的变换，并保存在输出的 `sensor2lidar0` 中。主雷达到车体的外参读取 `localization.yaml` 的 `extrinsics.sensors.lidar_main`：要求 `extrinsics.schema_version: 2`、`parent_frame: base_link`，`child_frame` 非空且不为 `base_link`；使用 `xyz_m`（米）和 `quaternion_xyzw`（顺序与 JSON 的 `q_wxyz` 不同）。四元数先归一化；主雷达直接使用该变换，辅助雷达按 `T_base_lidar = T_base_lidar0 @ T_lidar0_lidar` 组合，再计算反向矩阵。`child_frame` 为定位配置逻辑坐标系名，不要求等于 ROS `frame_id`。只读取 `lidar_main`，缺失时失败，不使用其它传感器位姿或默认单位矩阵。
 
-`-o/--output` 默认 `VEHICLE_DIR/cali.json`，`--indent` 默认 2；全部标定解析成功后创建父目录并覆盖同名 JSON，保留 `images/pointclouds` 结构，浮点保留八位小数，打印相机／雷达数。解析失败不创建输出目录、不修改已有输出；写入阶段失败可能留下目录或不完整 JSON。
+JSON 的 `car_id` 用于来源校验：缺失、null 或空字符串时警告并使用车辆目录名；大小写、首尾空白及 SA 编号前导零不影响匹配。非空 ID 不匹配时默认报错；仅在核实标定归属后，可使用 `--allow-car-id-mismatch` 显式接受，仍打印警告并执行外参校验。
+
+`-o/--output` 默认 `VEHICLE_DIR/cali.json`，`--indent` 默认 2；全部解析成功后创建父目录并覆盖 JSON，保留 `images/pointclouds` 结构，浮点保留八位小数。解析失败不创建输出目录、不修改已有输出；写入阶段失败可能留下目录或不完整 JSON。安装后的 `init --car-id CAR_ID --localization PATH` 使用同一定位解析规则重算内置模板的雷达外参，见 [配置初始化与检查](../README.md#配置初始化与检查)。
 
 ### 批量标定转换
 
@@ -295,7 +297,7 @@ bash tools/batch_cali_parser.sh --input-root /path/to/argus --output-root /tmp/c
 | `-o`、`--output-root DIR` | checkout 的 `demo/calibration` |
 | `--python PATH` | python3 |
 | `--allow-car-id-mismatch` | 仅在核实标定归属后显式允许新版 JSON 的非空车辆 ID 不匹配，仍打印警告 |
-| `--dry-run` | 检查来源目录及新旧标定文件是否齐备，提示旧版回退并打印命令；不运行 Python、不写输出，不校验 `car_id` 或外参内容 |
+| `--dry-run` | 检查来源目录及两份新版雷达文件是否齐备，并打印命令；不运行 Python、不写输出，不校验 `car_id` 或外参内容 |
 
 来源子目录使用大写车辆名，输出为 `<output-root>/<小写 car-id>/cali.json`；相对路径按调用者工作目录解析。默认车辆列表是转换目标，不代表随包已有标定。覆盖已有输出，保留无关文件；逐车失败继续，最终有失败返回 1，参数错误返回 2。预演不检查标定内容及依赖。
 
