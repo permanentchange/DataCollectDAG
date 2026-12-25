@@ -71,12 +71,14 @@ def test_static_fusion_tables_coordinates_and_dry_run(raw_session, tmp_path):
     assert tables['ego_pose'] == tables['calibrated_sensor'] == []
     assert len(tables['sample']) == len(tables['sample_data']) == 2
     assert all(row['modality'] == 'lidar_fusion' for row in tables['sensor'])
+    assert {row['channel'] for row in tables['sensor']} == {'LIDAR_FUSED'}
     samples = {row['token'] for row in tables['sample']}
     sensors = {row['token'] for row in tables['sensor']}
     for row in tables['sample_data']:
         assert row['ego_pose_token'] is row['calibrated_sensor_token'] is row['alignment_status'] is None
         assert row['valid'] is True
         assert row['sample_token'] in samples and row['sensor_token'] in sensors
+        assert row['filename'].startswith('samples/LIDAR_FUSED/')
         payload = (output/row['filename']).read_bytes().split(b'DATA binary\n', 1)[1]
         np.testing.assert_allclose(np.frombuffer(payload, dtype='<f4').reshape(-1, 3),
                                    [[i-2, 11, 23] for i in range(5)])
@@ -130,7 +132,8 @@ def test_bad_group_or_missing_declared_pose_is_reported(raw_session, tmp_path, p
     assert all(row['reason'] == 'no_valid_samples' for row in report['excluded_recordings'])
 
 
-def test_shared_entry_mapping_and_no_image_filesystem_check(raw_session, tmp_path, monkeypatch):
+@pytest.mark.parametrize('lidar_name', [None, 'LIDAR'])
+def test_shared_entry_mapping_and_no_image_filesystem_check(raw_session, tmp_path, monkeypatch, lidar_name):
     from data_collect_dag import nuscenes_export
 
     def unexpected_filesystem_check(*args):
@@ -138,9 +141,13 @@ def test_shared_entry_mapping_and_no_image_filesystem_check(raw_session, tmp_pat
 
     monkeypatch.setattr(nuscenes_export, 'nearest_existing_path', unexpected_filesystem_check)
     output = tmp_path/'out'
+    options = {} if lidar_name is None else {'lidar_name': lidar_name}
     report = run_export(raw_session, output,
-                        lidar_calibration_map_items=['top_lidar=/rslidar_points'])
+                        lidar_calibration_map_items=['top_lidar=/rslidar_points'], **options)
     assert report['saved'] == 2
+    expected_name = 'LIDAR_FUSED' if lidar_name is None else lidar_name
+    assert {row['channel'] for row in json.loads((output/'sensor.json').read_text())} == {expected_name}
+    assert len(list((output/'samples'/expected_name).glob('*.pcd'))) == 2
     with pytest.raises(ValueError, match='already exists'):
         export(raw_session, output)
 

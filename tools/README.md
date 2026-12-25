@@ -86,17 +86,17 @@ data_collect_dag tools export \
 | `--dry-run` | 读取、匹配并执行补偿检查，不创建输出 |
 | `--meets-target-only` | 只导出 `meets_target: true` 的 Recording；默认包含所有已关闭且无错误的 Recording，包括短片段 |
 | `--camera-map OLD=NEW` | 可重复，按录制时的相机存储名称重命名 |
-| `--lidar-name NAME` | 融合雷达目录及 channel 名，默认 `LIDAR` |
+| `--lidar-name NAME` | 融合雷达目录及 channel 名，默认 `LIDAR_FUSED` |
 | `--lidar-calibration PATH` | 可选，使用指定 JSON 的全部录制雷达外参，默认读取采集快照 |
 | `--lidar-calibration-map KEY=CALIBRATION_TOPIC` | 可重复，按逻辑雷达名映射到本次选用的标定 topic |
 
 采集在 `ros.topics.<key>` 下用 `topic` 指定 ROS 来源、`sensor_name` 指定存储名称；未填名称时使用 key。名称不推断安装方向，须与车辆接线及标定核对。当前格式的完整组位于 `<recording>/frames/<frame_token>/`，包含 `frame.json`、全部 `images/<sensor_name>.jpg` 和 `lidars/<sensor_name>.npz`，组索引为 `index.jsonl`，连续定位为 `odom.csv`。详细结构见 [运行参考](../docs/architecture.md#连续原始采集)。
 
-支持零相机、五相机或七相机，均为五雷达。相机默认保留录制名称，融合点云使用 `samples/LIDAR/`。重命名同时作用于目录和 `sensor.json` 的 `channel`：
+支持零相机、五相机或七相机，均为五雷达。相机默认保留录制名称，融合点云使用 `samples/LIDAR_FUSED/`，`sensor.json` 中对应的 `channel` 为 `LIDAR_FUSED`。重命名同时作用于目录和 `sensor.json` 的 `channel`：
 
 ```bash
 data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR \
-  --camera-map front_ext_camera=FRONT_CAMERA --lidar-name LIDAR_FUSED
+  --camera-map front_ext_camera=FRONT_CAMERA --lidar-name LIDAR_CUSTOM
 ```
 
 未指定的相机保留原名；最终相机和融合雷达名称须唯一，且为非空单层目录名。录制快照保存媒体名称、topic、各组实际同步关系及标定，后续配置编辑不修改已录制组。导出按组读取已选媒体，不跨组重新匹配。

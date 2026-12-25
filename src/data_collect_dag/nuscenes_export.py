@@ -186,7 +186,7 @@ def _lidar_extrinsics(calibration, resolved):
 
 
 def export_dataset(source: Path, output: Path, dry_run: bool = False,
-                   camera_map: Optional[Dict[str, str]] = None, lidar_name: str = "LIDAR",
+                   camera_map: Optional[Dict[str, str]] = None, lidar_name: str = "LIDAR_FUSED",
                    meets_target_only: bool = False,
                    lidar_calibration_map: Optional[Dict[str, str]] = None,
                    lidar_calibration: Optional[Path] = None) -> Dict[str, Any]:
@@ -583,7 +583,7 @@ def parse_camera_map(items, option="--camera-map") -> Dict[str, str]:
 
 
 def run_export(source: Path, output: Path, dry_run: bool = False,
-               camera_map_items=(), lidar_name: str = "LIDAR",
+               camera_map_items=(), lidar_name: str = "LIDAR_FUSED",
                meets_target_only: bool = False, lidar_calibration_map_items=(),
                lidar_calibration: Optional[Path] = None) -> Dict[str, Any]:
     """Shared export entry used by the installed CLI and compatibility script."""
@@ -615,7 +615,7 @@ def main() -> int:
                         help="override lidar extrinsics from a calibration JSON; keep recorded camera calibration")
     parser.add_argument("--lidar-calibration-map", action="append", default=[], metavar="KEY=CALIBRATION_TOPIC",
                         help="map a captured lidar key to a calibration topic; repeat as needed")
-    parser.add_argument("--lidar-name", default="LIDAR", help="fused lidar directory and channel (default: LIDAR)")
+    parser.add_argument("--lidar-name", default="LIDAR_FUSED", help="fused lidar directory and channel (default: LIDAR_FUSED)")
     parser.add_argument("--meets-target-only", action="store_true",
                         help="export only recordings with meets_target=true (default: include all closed, error-free recordings)")
     args = parser.parse_args()

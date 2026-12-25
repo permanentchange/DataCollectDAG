@@ -185,6 +185,7 @@ def test_saved_groups_export_and_preview(collection, tmp_path):
         if record["filename"].endswith(".jpg"):
             assert record["calibrated_sensor_token"] and record["alignment_status"] == "unknown"
         else:
+            assert record["filename"].startswith("samples/LIDAR_FUSED/")
             assert record["calibrated_sensor_token"] is None and record["alignment_status"] is None
     calibrations = json.loads((tmp_path / "delivery/calibrated_sensor.json").read_text())
     assert all(record["camera_model"] == "fisheye" for record in calibrations)

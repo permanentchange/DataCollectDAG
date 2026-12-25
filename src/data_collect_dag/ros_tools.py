@@ -77,8 +77,8 @@ def add_ros_tools(parser: argparse.ArgumentParser) -> None:
                                help="override lidar extrinsics from a calibration JSON; keep recorded camera calibration")
     export_parser.add_argument("--lidar-calibration-map", action="append", default=[], metavar="KEY=CALIBRATION_TOPIC",
                                help="map a captured lidar key to a calibration topic; repeat as needed")
-    export_parser.add_argument("--lidar-name", default="LIDAR",
-                               help="fused lidar directory and channel (default: LIDAR)")
+    export_parser.add_argument("--lidar-name", default="LIDAR_FUSED",
+                               help="fused lidar directory and channel (default: LIDAR_FUSED)")
     export_parser.add_argument("--meets-target-only", action="store_true",
                                help="export only recordings with meets_target=true; default includes all closed, error-free recordings")
     export_parser.set_defaults(handler=export_nuscenes)

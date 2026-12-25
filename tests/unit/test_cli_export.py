@@ -10,7 +10,7 @@ def test_export_arguments_are_registered_under_tools():
     args = build_parser().parse_args([
         "tools", "export", "/data/session", "-o", "/data/delivery",
         "--dry-run", "--camera-map", "front=FRONT", "--camera-map", "rear=REAR",
-        "--lidar-name", "LIDAR_FUSED", "--meets-target-only",
+        "--lidar-name", "LIDAR", "--meets-target-only",
         "--lidar-calibration", "/data/cali.json",
         "--lidar-calibration-map", "top_lidar=/rslidar_points",
     ])
@@ -20,12 +20,13 @@ def test_export_arguments_are_registered_under_tools():
     assert args.output.as_posix() == "/data/delivery"
     assert args.dry_run is True
     assert args.camera_map == ["front=FRONT", "rear=REAR"]
-    assert args.lidar_name == "LIDAR_FUSED"
+    assert args.lidar_name == "LIDAR"
     assert args.meets_target_only is True
     assert args.lidar_calibration_map == ["top_lidar=/rslidar_points"]
     assert args.lidar_calibration.as_posix() == "/data/cali.json"
     defaults = build_parser().parse_args(["tools", "export", "/data/session", "-o", "/data/out"])
     assert defaults.lidar_calibration is None
+    assert defaults.lidar_name == "LIDAR_FUSED"
 
 
 def test_export_dispatches_to_shared_exporter(monkeypatch, capsys):
@@ -45,6 +46,7 @@ def test_export_dispatches_to_shared_exporter(monkeypatch, capsys):
     assert calls[0][0].as_posix() == "/data/session"
     assert calls[0][1].as_posix() == "/data/delivery"
     assert calls[0][2] is True
+    assert calls[0][4] == "LIDAR_FUSED"
     assert calls[0][5] is False
     assert calls[0][6] == ["top_lidar=/rslidar_points"]
     assert calls[0][7].as_posix() == "/data/cali.json"
