@@ -18,7 +18,7 @@ ros:
       qos:
         depth: 8
         reliability: reliable
-    front_camera:
+    right_camera:
       topic: /miivii_gmsl_camera_node/miivii_gmsl/image4
       msg_type: sensor_msgs/msg/Image
       role: image
@@ -26,7 +26,7 @@ ros:
       qos:
         depth: 8
         reliability: reliable
-    rear_camera:
+    left_camera:
       topic: /miivii_gmsl_camera_node/miivii_gmsl/image5
       msg_type: sensor_msgs/msg/Image
       role: image
@@ -34,7 +34,7 @@ ros:
       qos:
         depth: 8
         reliability: reliable
-    left_camera:
+    rear_camera:
       topic: /miivii_gmsl_camera_node/miivii_gmsl/image6
       msg_type: sensor_msgs/msg/Image
       role: image
@@ -42,7 +42,7 @@ ros:
       qos:
         depth: 8
         reliability: reliable
-    right_camera:
+    front_camera:
       topic: /miivii_gmsl_camera_node/miivii_gmsl/image7
       msg_type: sensor_msgs/msg/Image
       role: image
