@@ -17,7 +17,7 @@ import yaml
 
 
 ROOT = Path(__file__).resolve().parents[2]
-LIDAR_ONLY_CARS = ("sa4", "sa8", "sa10", "sa12", "sa13", "sa15")
+LIDAR_ONLY_CARS = ("sa8", "sa10", "sa12", "sa13", "sa15")
 
 
 def _project_version():
@@ -205,7 +205,13 @@ from data_collect_dag.config import load_app_config
 config = load_app_config(Path("exported/cfg.yaml"))
 assert config.calibration_path == Path.cwd() / "exported/calibration/sa4/cali.json"
 assert {path.name for path in Path("exported/calibration").iterdir()} == set(available_car_ids(read_templates()))
-assert load_calibration(config.calibration_path)["images"] == {}
+images = load_calibration(config.calibration_path)["images"]
+assert images == json.loads(read_templates()["calibration/sa4/cali.json"])["images"]
+assert len(images) == 5
+assert set(images) == {
+    config.topics[key].topic for key in config.pipelines["x2"].topics
+    if config.topics[key].role == "image"
+}
 assert set(config.pipelines) == {"init", "x2", "x2_v2", "x2_v2_lidar_only"}
 assert not config.calibration_path.is_symlink()
 assert not list(Path("exported/models").iterdir())

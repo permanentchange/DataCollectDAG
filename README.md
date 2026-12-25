@@ -151,7 +151,7 @@ data_collect_dag init ~/data_collect_config --car-id sa9
 data_collect_dag inspect --config ~/data_collect_config/cfg.yaml --pipeline x2
 ```
 
-无相机标定的车辆可正常导出空 `images` 和雷达标定。当前模板中 SA9 提供五路相机和五路雷达，可选择 `x2`；SA4 等相机标定为空的车辆不能开始五相机采集。SA15 等 Scope 车辆可使用 `x2_v2_lidar_only`；`x2_v2` 需要另行提供匹配的五相机和 Scope 五雷达标定。主雷达通过辅助雷达的 `sensor2lidar0` 标记识别；初始化只适配检查用 `init` pipeline，不修改采集 DAG 或两种主雷达 topic。完整输出契约及采集 setup 检查见 [运行参考](docs/architecture.md#4-数据与文件)。
+当前模板中 SA4、SA9 等车辆提供五路相机和五路雷达，可选择 `x2`。SA8、SA10、SA12、SA13、SA15 的相机标定为空，可正常导出空 `images` 和雷达标定，但不能开始五相机采集。SA15 等 Scope 车辆可使用 `x2_v2_lidar_only`；`x2_v2` 需要另行提供匹配的五相机和 Scope 五雷达标定。主雷达通过辅助雷达的 `sensor2lidar0` 标记识别；初始化只适配检查用 `init` pipeline，不修改采集 DAG 或两种主雷达 topic。完整输出契约及采集 setup 检查见 [运行参考](docs/architecture.md#4-数据与文件)。
 
 指定 `--localization PATH` 时必须同时指定 `--car-id`，使用文件中的主雷达到车体外参，结合模板的辅助雷达相对外参，重算该车全部雷达的 `sensor2base` 和 `base2sensor`；相机标定保持不变。省略参数时直接导出内置标定，不读取系统车辆目录。文件缺失、内容错误或模板相对外参不足时，在创建目标目录及覆盖文件前失败。
 

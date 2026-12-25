@@ -52,7 +52,12 @@ def test_export_rewrites_paths_and_loads_config_and_calibrations(tmp_path, monke
     assert config.pipelines["x2"] == load_app_config(
         Path(__file__).resolve().parents[2] / "demo/cfg.yaml"
     ).pipelines["x2"]
-    assert load_calibration(config.calibration_path)["images"] == {}
+    images = load_calibration(config.calibration_path)["images"]
+    assert len(images) == 5
+    assert set(images) == {
+        config.topics[key].topic for key in config.pipelines["x2"].topics
+        if config.topics[key].role == "image"
+    }
     for name, payload in templates.items():
         if name.endswith(".json"):
             assert (destination / name).read_bytes() == payload
@@ -181,7 +186,7 @@ def test_cli_exports_without_runtime_and_reports_conflicts(tmp_path, monkeypatch
     assert main() == 0
 
 
-@pytest.mark.parametrize("car_id", ["sa4", "sa8", "sa10", "sa12", "sa13", "sa15"])
+@pytest.mark.parametrize("car_id", ["sa8", "sa10", "sa12", "sa13", "sa15"])
 def test_lidar_only_templates_are_available(car_id):
     templates = read_templates()
     assert car_id in available_car_ids(templates)

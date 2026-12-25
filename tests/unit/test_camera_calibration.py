@@ -5,6 +5,7 @@ import numpy as np
 import pytest
 
 from data_collect_dag.app import load_calibration
+from data_collect_dag.calibration import read_extrinsics
 from data_collect_dag.camera_calibration import read_distortion_params
 
 
@@ -66,9 +67,15 @@ def test_all_committed_demo_calibrations_use_new_model():
     assert not list(directory.glob("*.json"))
     paths = list(directory.glob("*/cali.json"))
     assert {"sa4", "sa9"} <= {path.parent.name for path in paths}
-    assert (directory / "sa4/cali.json") in paths
+    lidar_only_cars = {"sa8", "sa10", "sa12", "sa13", "sa15"}
+    assert lidar_only_cars <= {path.parent.name for path in paths}
     for path in paths:
         assert not path.is_symlink()
         images = load_calibration(path)["images"]
-        assert bool(images) == (path.parent.name == "sa9")
+        assert len(images) == (0 if path.parent.name in lidar_only_cars else 5), str(path)
         assert all(entry["dist_model"] == "equidistant" and "is_fisheye" not in entry for entry in images.values())
+        payload = json.loads(path.read_text())
+        assert len(payload["pointclouds"]) == 5
+        for group in (payload["images"], payload["pointclouds"]):
+            for topic, entry in group.items():
+                read_extrinsics(entry, f"{path}: {topic}")
