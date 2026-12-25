@@ -186,10 +186,19 @@ def _lidar_extrinsics(calibration, resolved):
 
 
 def export_dataset(source: Path, output: Path, dry_run: bool = False,
-                   camera_map: Optional[Dict[str, str]] = None, lidar_name: str = "LIDAR_FUSED",
+                   camera_map: Optional[Dict[str, str]] = None, lidar_name: Optional[str] = None,
                    meets_target_only: bool = False,
                    lidar_calibration_map: Optional[Dict[str, str]] = None,
-                   lidar_calibration: Optional[Path] = None) -> Dict[str, Any]:
+                   lidar_calibration: Optional[Path] = None, mode: str = "raw") -> Dict[str, Any]:
+    """Export RAW inputs, or rename an existing delivery with explicit mode=nus."""
+    if mode not in ("raw", "nus"):
+        raise ValueError("export mode must be raw or nus")
+    if mode == "nus":
+        if meets_target_only or lidar_calibration_map or lidar_calibration is not None:
+            raise ValueError("--meets-target-only, --lidar-calibration and --lidar-calibration-map require --mode raw")
+        from data_collect_dag.nuscenes_delivery import rename_delivery
+        return rename_delivery(source, output, dry_run, camera_map, lidar_name)
+    lidar_name = "LIDAR_FUSED" if lidar_name is None else lidar_name
     source = source.expanduser().resolve()
     if not source.is_dir():
         raise ValueError("source directory does not exist: " + str(source))
@@ -583,9 +592,9 @@ def parse_camera_map(items, option="--camera-map") -> Dict[str, str]:
 
 
 def run_export(source: Path, output: Path, dry_run: bool = False,
-               camera_map_items=(), lidar_name: str = "LIDAR_FUSED",
+               camera_map_items=(), lidar_name: Optional[str] = None,
                meets_target_only: bool = False, lidar_calibration_map_items=(),
-               lidar_calibration: Optional[Path] = None) -> Dict[str, Any]:
+               lidar_calibration: Optional[Path] = None, mode: str = "raw") -> Dict[str, Any]:
     """Shared export entry used by the installed CLI and compatibility script."""
     return export_dataset(
         source, output, dry_run,
@@ -594,6 +603,7 @@ def run_export(source: Path, output: Path, dry_run: bool = False,
         meets_target_only=meets_target_only,
         lidar_calibration_map=parse_camera_map(lidar_calibration_map_items, "--lidar-calibration-map"),
         lidar_calibration=lidar_calibration,
+        mode=mode,
     )
 
 
@@ -605,17 +615,18 @@ def format_export_summary(report: Dict[str, Any]) -> str:
 
 
 def main() -> int:
-    parser = argparse.ArgumentParser(description="Export raw recordings as a Custom nuScenes delivery")
-    parser.add_argument("source", type=Path, help="session directory, raw_recordings directory, or one recording directory")
+    parser = argparse.ArgumentParser(description="Export RAW recordings or rename a Custom nuScenes delivery")
+    parser.add_argument("source", type=Path, help="RAW session/recording, or delivery directory with --mode nus")
+    parser.add_argument("--mode", choices=("raw", "nus"), default="raw", help="input format (default: raw)")
     parser.add_argument("-o", "--output", type=Path, required=True)
-    parser.add_argument("--dry-run", action="store_true", help="process candidates without creating output")
+    parser.add_argument("--dry-run", action="store_true", help="check input and processing without creating output")
     parser.add_argument("--camera-map", action="append", default=[], metavar="OLD=NEW",
-                        help="rename a captured camera directory and channel; repeat for multiple cameras")
+                        help="rename a camera directory and channel using current names; repeat as needed")
     parser.add_argument("--lidar-calibration", type=Path, metavar="PATH",
                         help="override lidar extrinsics from a calibration JSON; keep recorded camera calibration")
     parser.add_argument("--lidar-calibration-map", action="append", default=[], metavar="KEY=CALIBRATION_TOPIC",
                         help="map a captured lidar key to a calibration topic; repeat as needed")
-    parser.add_argument("--lidar-name", default="LIDAR_FUSED", help="fused lidar directory and channel (default: LIDAR_FUSED)")
+    parser.add_argument("--lidar-name", help="fused lidar directory and channel (raw default: LIDAR_FUSED; nus: preserve current)")
     parser.add_argument("--meets-target-only", action="store_true",
                         help="export only recordings with meets_target=true (default: include all closed, error-free recordings)")
     args = parser.parse_args()
@@ -628,7 +639,7 @@ def main() -> int:
         report = export_dataset(args.source, args.output, args.dry_run,
                                 camera_map=camera_map, lidar_name=args.lidar_name,
                                 meets_target_only=args.meets_target_only, lidar_calibration_map=lidar_map,
-                                lidar_calibration=args.lidar_calibration)
+                                lidar_calibration=args.lidar_calibration, mode=args.mode)
     except (ValueError, OSError, ImportError, RuntimeError) as exc:
         print("error: " + str(exc), file=sys.stderr)
         return 1

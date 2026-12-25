@@ -29,7 +29,7 @@
 | 输出 | `storage.py` 容量及清理，`summary.py` 摘要 |
 | 模板打包 | `config_templates.py`、`setup.py`、`MANIFEST.in` |
 | 通用工具 | `tools/toolkit.py` 分发，`tools/lib/` 实现，`tools/lib/viewer.html` 模板 |
-| Custom nuScenes | `data_collect_dag tools export` 调用 `nuscenes_export.py`；支持 Session 全部 Recording 或单个 Recording；默认导出关闭且无错误片段，`--meets-target-only` 才筛选目标时长；`tools/nuscenes/export.py` 保留兼容入口；`viewer.py`、`preview.py` 生成离线查看器 |
+| Custom nuScenes | `data_collect_dag tools export` 调用 `nuscenes_export.py`；默认 `--mode raw` 支持 Session 全部 Recording 或单个 Recording，`--mode nus` 由 `nuscenes_delivery.py` 对已有交付重命名并硬链接输出；RAW 默认导出关闭且无错误片段，`--meets-target-only` 才筛选目标时长；`tools/nuscenes/export.py` 保留兼容入口；`viewer.py`、`preview.py` 生成离线查看器 |
 | 测试 | `tests/unit/`、`tests/functional/`；`tests/helpers.py` 共享配置及有界进程辅助，`tests/unit/config_cases.py` 存配置错误用例 |
 
 上述 Python 文件未标目录时均位于 `src/data_collect_dag/`。demo/cfg.yaml 提供 DAG 示例，车辆标定在 demo/calibration/<car-id>/cali.json；同一 cfg.yaml 的 `x2` 和 `x2_v2` 保存连续完整组和高频定位，`x2_v2_lidar_only` 仅保存五雷达完整组。批量标定脚本的默认转换车辆列表不等于已打包标定列表。

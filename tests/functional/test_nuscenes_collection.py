@@ -210,6 +210,12 @@ def test_saved_groups_export_and_preview(collection, tmp_path):
             dry_run=True,
         )
     assert generate_preview(tmp_path / "delivery").is_file()
+    renamed = tmp_path / "renamed_delivery"
+    renamed_report = export_dataset(tmp_path / "delivery", renamed, mode="nus",
+                                    camera_map={"front_camera": "FRONT"}, lidar_name="FUSED")
+    assert renamed_report["saved"] == result["saved"]
+    assert (renamed / "samples/FRONT").is_dir() and (renamed / "samples/FUSED").is_dir()
+    assert generate_preview(renamed, workers=1).is_file()
 
     # Override only lidar extrinsics, including the motion-compensated path.
     snapshot = session.recording.root / "calibration.json"

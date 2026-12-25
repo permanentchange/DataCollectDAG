@@ -26,7 +26,8 @@ def test_export_arguments_are_registered_under_tools():
     assert args.lidar_calibration.as_posix() == "/data/cali.json"
     defaults = build_parser().parse_args(["tools", "export", "/data/session", "-o", "/data/out"])
     assert defaults.lidar_calibration is None
-    assert defaults.lidar_name == "LIDAR_FUSED"
+    assert defaults.lidar_name is None
+    assert defaults.mode == "raw"
 
 
 def test_export_dispatches_to_shared_exporter(monkeypatch, capsys):
@@ -34,7 +35,7 @@ def test_export_dispatches_to_shared_exporter(monkeypatch, capsys):
 
     calls = []
     monkeypatch.setattr(nuscenes_export, "run_export",
-                        lambda *args: calls.append(args) or {"candidates": 3, "saved": 2, "skipped": [1]})
+                        lambda *args, **kwargs: calls.append((args, kwargs)) or {"candidates": 3, "saved": 2, "skipped": [1]})
     monkeypatch.setattr(sys, "argv", [
         "data_collect_dag", "tools", "export", "/data/session",
         "-o", "/data/delivery", "--dry-run",
@@ -43,13 +44,15 @@ def test_export_dispatches_to_shared_exporter(monkeypatch, capsys):
     ])
     assert main() == 0
     assert len(calls) == 1
-    assert calls[0][0].as_posix() == "/data/session"
-    assert calls[0][1].as_posix() == "/data/delivery"
-    assert calls[0][2] is True
-    assert calls[0][4] == "LIDAR_FUSED"
-    assert calls[0][5] is False
-    assert calls[0][6] == ["top_lidar=/rslidar_points"]
-    assert calls[0][7].as_posix() == "/data/cali.json"
+    args, kwargs = calls[0]
+    assert args[0].as_posix() == "/data/session"
+    assert args[1].as_posix() == "/data/delivery"
+    assert args[2] is True
+    assert args[4] is None
+    assert args[5] is False
+    assert args[6] == ["top_lidar=/rslidar_points"]
+    assert args[7].as_posix() == "/data/cali.json"
+    assert kwargs == {"mode": "raw"}
     assert capsys.readouterr().out.strip() == '{"candidates": 3, "saved": 2, "skipped": 1}'
 
 
@@ -71,12 +74,13 @@ def test_export_help_does_not_import_optional_ros_or_visualization_dependencies(
     assert "--meets-target-only" in output
     assert "--lidar-calibration-map" in output
     assert "--lidar-calibration PATH" in output
+    assert "--mode {raw,nus}" in output
 
 
 def test_export_error_is_reported_under_tools_export(monkeypatch, capsys):
     from data_collect_dag import nuscenes_export
 
-    monkeypatch.setattr(nuscenes_export, "run_export", lambda *args: (_ for _ in ()).throw(ValueError("bad source")))
+    monkeypatch.setattr(nuscenes_export, "run_export", lambda *args, **kwargs: (_ for _ in ()).throw(ValueError("bad source")))
     monkeypatch.setattr(sys, "argv", [
         "data_collect_dag", "tools", "export", "/missing", "-o", "/delivery",
     ])

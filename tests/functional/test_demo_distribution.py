@@ -179,6 +179,24 @@ from importlib import metadata
 assert data_collect_dag.__version__ == metadata.version("data-collect-dag") == os.environ["DCD_EXPECTED_VERSION"]
 from data_collect_dag.cli import main
 from data_collect_dag.config_templates import available_car_ids, read_templates
+# Installed delivery renaming needs neither RAW data nor optional image/ROS packages.
+from data_collect_dag.nuscenes_export import TABLES
+delivery = Path("only_delivery")
+(delivery / "samples/OLD").mkdir(parents=True)
+(delivery / "samples/OLD/cloud.pcd").write_bytes(b"existing point cloud")
+delivery_tables = {name: [] for name in TABLES}
+delivery_tables["recording"] = [{"token": "r", "sensor_tokens": ["l"]}]
+delivery_tables["scene"] = [{"token": "sc", "recording_token": "r", "start_frame_index": 0, "end_frame_index": 1}]
+delivery_tables["sensor"] = [{"token": "l", "modality": "lidar_fusion", "channel": "OLD"}]
+delivery_tables["sample"] = [{"token": "s", "recording_token": "r", "frame_index": 0}]
+delivery_tables["sample_data"] = [{"token": "d", "sample_token": "s", "sensor_token": "l",
+                                  "valid": True, "filename": "samples/OLD/cloud.pcd"}]
+for name, rows in delivery_tables.items():
+    (delivery / (name + ".json")).write_text(json.dumps(rows))
+sys.argv = ["data_collect_dag", "tools", "export", str(delivery), "--mode", "nus",
+            "-o", "renamed_delivery", "--lidar-name", "NEW"]
+assert main() == 0
+assert Path("renamed_delivery/samples/NEW/cloud.pcd").stat().st_ino == (delivery / "samples/OLD/cloud.pcd").stat().st_ino
 sys.argv = ["data_collect_dag", "init", "exported"]
 assert main() == 0
 for words in (["tools"], ["tools", "ros"], *(

@@ -60,7 +60,9 @@ data_collect_dag tools stats ~/DATA_COLLECT/SESSION_ID --summary-only
 
 导出命令属于安装后的 CLI，可从任意工作目录运行，不需要源码 checkout，也不需要启动 ROS 节点。
 
-使用 [统一模板](../demo/cfg.yaml) 的 `x2`、`x2_v2` 或 `x2_v2_lidar_only` pipeline 完成并停止会话后，可使用会话保存的 manifest 和标定导出。支持两种输入模式：
+`--mode {raw,nus}` 显式选择输入格式，默认 `raw`，不自动识别或回退。`raw` 从采集数据生成交付，`nus` 从已有交付目录重命名并输出新交付，见 [已有交付目录重新命名](#已有交付目录重新命名)。
+
+使用 [统一模板](../demo/cfg.yaml) 的 `x2`、`x2_v2` 或 `x2_v2_lidar_only` pipeline 完成并停止会话后，`raw` 模式使用会话保存的 manifest 和标定导出，支持整个 Session 或单个 Recording：
 
 ```bash
 # 导出整个 Session 下所有已关闭且无错误的 Recording（包含短片段）
@@ -81,14 +83,17 @@ data_collect_dag tools export \
 
 | 参数 | 说明 |
 | --- | --- |
-| `source` | Session 目录、Session 的 `raw_recordings/` 目录，或单个 Recording 目录 |
-| `-o`、`--output DIR` | 必填，新的交付目录；必须位于 `raw_recordings/` 之外，；含相机时须与原始图像在同一文件系统 |
-| `--dry-run` | 读取、匹配并执行补偿检查，不创建输出 |
-| `--meets-target-only` | 只导出 `meets_target: true` 的 Recording；默认包含所有已关闭且无错误的 Recording，包括短片段 |
-| `--camera-map OLD=NEW` | 可重复，按录制时的相机存储名称重命名 |
-| `--lidar-name NAME` | 融合雷达目录及 channel 名，默认 `LIDAR_FUSED` |
-| `--lidar-calibration PATH` | 可选，使用指定 JSON 的全部录制雷达外参，默认读取采集快照 |
-| `--lidar-calibration-map KEY=CALIBRATION_TOPIC` | 可重复，按逻辑雷达名映射到本次选用的标定 topic |
+| `--mode {raw,nus}` | 默认 `raw`；`nus` 读取已有 Custom nuScenes 交付目录 |
+| `source` | `raw`：Session、`raw_recordings/` 或单个 Recording；`nus`：包含七张 JSON 表及媒体的交付目录 |
+| `-o`、`--output DIR` | 必填，新的交付目录；`raw` 须位于 `raw_recordings/` 之外，含相机时须与原图同一文件系统；`nus` 须位于源交付目录之外，且与全部媒体同一文件系统 |
+| `--dry-run` | 完成当前模式的预检，不创建输出；`raw` 还执行匹配及点云处理 |
+| `--meets-target-only` | 仅 `raw`：只导出 `meets_target: true` 的 Recording；默认包含所有已关闭且无错误的 Recording，包括短片段 |
+| `--camera-map OLD=NEW` | 可重复；`raw` 使用录制时的相机存储名称，`nus` 使用当前交付的相机 channel |
+| `--lidar-name NAME` | 融合雷达目录及 channel 名；省略时 `raw` 使用 `LIDAR_FUSED`，`nus` 保留现有名称 |
+| `--lidar-calibration PATH` | 仅 `raw`：使用指定 JSON 的全部录制雷达外参，默认读取采集快照 |
+| `--lidar-calibration-map KEY=CALIBRATION_TOPIC` | 仅 `raw`，可重复：按逻辑雷达名映射到本次选用的标定 topic |
+
+以下采集快照、融合和筛选说明均适用于 `raw` 模式。
 
 采集在 `ros.topics.<key>` 下用 `topic` 指定 ROS 来源、`sensor_name` 指定存储名称；未填名称时使用 key。名称不推断安装方向，须与车辆接线及标定核对。当前格式的完整组位于 `<recording>/frames/<frame_token>/`，包含 `frame.json`、全部 `images/<sensor_name>.jpg` 和 `lidars/<sensor_name>.npz`，组索引为 `index.jsonl`，连续定位为 `odom.csv`。详细结构见 [运行参考](../docs/architecture.md#连续原始采集)。
 
@@ -152,6 +157,28 @@ Session 模式会检查发现的所有 Recording；单段模式只检查指定 R
 | `scenes` | 实际 scene 的索引范围、sample 数、全部观测有效的 sample 数、首末参考时间差（秒）及最大相邻参考时间间隔（毫秒）；终端显示数量 |
 
 dry-run 执行相同的片段筛选和点云处理检查，不创建交付目录及旁路报告；无达标片段时同样报错。采集片段达标不表示离线导出后仍满足同样的连续时长，转换不跨片段拼接，按整帧排除处重新切分 scene，但不自动按离线目标时长二次筛选。交付前检查 `partial_samples`、无效观测、scene 连续性及实际媒体。
+
+### 已有交付目录重新命名
+
+只有导出的交付目录时，显式使用 `--mode nus`，以当前 `sensor.json` 中的相机 channel 为映射源：
+
+```bash
+data_collect_dag tools export DELIVERY_DIR --mode nus -o RENAMED_DELIVERY \
+  --camera-map FRONT_CAM=CAM_FRONT \
+  --camera-map FRONT_WIDE_CAM=CAM_FRONT_WIDE \
+  --lidar-name MY_LIDAR
+
+data_collect_dag tools export DELIVERY_DIR --mode nus -o RENAMED_DELIVERY \
+  --camera-map FRONT_CAM=CAM_FRONT --dry-run
+```
+
+省略的相机及雷达名称保持原值，可在新交付上再次运行。映射同时应用于所有 Recording，名称允许互换；每个 Recording 内的相机和融合雷达最终名称必须唯一，且为非空单层目录名。未知相机名报错并列出可用名称。`nus` 拒绝 `--meets-target-only`、`--lidar-calibration` 和 `--lidar-calibration-map`。
+
+该模式读取七张 JSON 表，只修改 `sensor.json` 的 `channel` 和 `sample_data.json` 的 `filename`，媒体路径为 `samples/<新名称>/<原文件名>`。其他字段、token、标定、位姿、时间戳、有效性、scene 和行顺序保持不变；其他五张表保留原文件内容。JPEG 和 PCD 均硬链接，不解码、不重新融合，不要求 RAW Session、系统标定或旧旁路报告。重复媒体引用复用同一目标文件，不搬运未引用文件、旧 Viewer 或缓存；新目录可重新生成 Viewer。
+
+写入前校验七表基础结构及引用、媒体路径和文件、名称及目标路径冲突。非空媒体路径必须指向源交付目录内的实际文件，包括无效观测仍保留的媒体；无效观测的空路径保持为空。输出不得与源目录相同、包含源目录或位于源目录内；输出、同名 `.partial` 及 `.report.json` 均须不存在。全部媒体必须与输出位于同一文件系统，硬链接失败不回退复制。
+
+`--dry-run` 执行同样预检，不创建输出。实际操作先写 `.partial`，完成后发布新目录，再写旁路报告；失败可能保留临时目录，报告写入失败也可能留下已完成交付，源目录保持不变。新报告仅记录本次重命名：`source_mode: delivery`、`source_path`、实际 `camera_map`、实际 `lidar_map`、`saved`（sample 数）和 `media_files`（实际链接的媒体路径数）。不生成或复制 RAW 筛选、补偿及排除统计。
 
 ## Custom nuScenes 离线查看器
 

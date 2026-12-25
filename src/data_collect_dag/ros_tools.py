@@ -39,12 +39,12 @@ def _split_duration(value: str) -> int:
 
 
 def export_nuscenes(args: argparse.Namespace) -> int:
-    """Export one completed RAW recording or a full session without a source checkout."""
+    """Export RAW data or rename a delivery without a source checkout."""
     from data_collect_dag.nuscenes_export import format_export_summary, run_export
 
     report = run_export(args.source, args.output, args.dry_run,
                         args.camera_map, args.lidar_name, args.meets_target_only,
-                        args.lidar_calibration_map, args.lidar_calibration)
+                        args.lidar_calibration_map, args.lidar_calibration, mode=args.mode)
     print(format_export_summary(report))
     return 0
 
@@ -66,19 +66,20 @@ def add_ros_tools(parser: argparse.ArgumentParser) -> None:
     groups = tools.add_subparsers(dest="tool_group")
     tools.set_defaults(handler=lambda _: tools.print_help() or 0)
 
-    export_parser = groups.add_parser("export", help="export one RAW recording or a full session as Custom nuScenes")
-    export_parser.add_argument("source", type=Path, help="session directory, raw_recordings directory, or one recording directory")
+    export_parser = groups.add_parser("export", help="export RAW data or rename a Custom nuScenes delivery")
+    export_parser.add_argument("source", type=Path, help="RAW session/recording, or delivery directory with --mode nus")
+    export_parser.add_argument("--mode", choices=("raw", "nus"), default="raw", help="input format (default: raw)")
     export_parser.add_argument("-o", "--output", type=Path, required=True, help="new delivery directory")
     export_parser.add_argument("--dry-run", action="store_true",
-                               help="check candidates and pointcloud processing without creating output")
+                               help="check input and processing without creating output")
     export_parser.add_argument("--camera-map", action="append", default=[], metavar="OLD=NEW",
-                               help="rename a captured camera directory and channel; repeat as needed")
+                               help="rename a camera directory and channel using current names; repeat as needed")
     export_parser.add_argument("--lidar-calibration", type=Path, metavar="PATH",
                                help="override lidar extrinsics from a calibration JSON; keep recorded camera calibration")
     export_parser.add_argument("--lidar-calibration-map", action="append", default=[], metavar="KEY=CALIBRATION_TOPIC",
                                help="map a captured lidar key to a calibration topic; repeat as needed")
-    export_parser.add_argument("--lidar-name", default="LIDAR_FUSED",
-                               help="fused lidar directory and channel (default: LIDAR_FUSED)")
+    export_parser.add_argument("--lidar-name",
+                               help="fused lidar directory and channel (raw default: LIDAR_FUSED; nus: preserve current)")
     export_parser.add_argument("--meets-target-only", action="store_true",
                                help="export only recordings with meets_target=true; default includes all closed, error-free recordings")
     export_parser.set_defaults(handler=export_nuscenes)

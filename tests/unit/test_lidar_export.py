@@ -83,7 +83,7 @@ def test_static_fusion_tables_coordinates_and_dry_run(raw_session, tmp_path):
         np.testing.assert_allclose(np.frombuffer(payload, dtype='<f4').reshape(-1, 3),
                                    [[i-2, 11, 23] for i in range(5)])
     assert not list(output.rglob('*.jpg'))
-    single = export(raw_session/('{:032x}'.format(2)), tmp_path/'single', dry_run=True)
+    single = export(raw_session/('{:032x}'.format(2)), tmp_path/'single', dry_run=True, mode='raw')
     assert single['saved'] == 1 and single['source_mode'] == 'recording'
     assert export(raw_session, tmp_path/'qualified', dry_run=True, meets_target_only=True)['saved'] == 1
 
