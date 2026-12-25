@@ -5,21 +5,31 @@ import shutil
 import threading
 from typing import Optional
 
+from data_collect_dag import __version__
 from data_collect_dag.models import RecentSessionStatus, SessionMetrics, StatusSnapshot, ToolState
 
 
 class StatusManager:
-    def __init__(self, disk_usage_path: Optional[Path] = None) -> None:
+    def __init__(self, disk_usage_path: Optional[Path] = None, *,
+                 config_path: Optional[Path] = None, calibration_path: Optional[Path] = None) -> None:
         self._lock = threading.Lock()
-        self._snapshot = StatusSnapshot()
+        self._snapshot = StatusSnapshot(
+            version=__version__,
+            config_path=str(config_path.expanduser().resolve()) if config_path is not None else None,
+            calibration_path=str(calibration_path.expanduser().resolve()) if calibration_path is not None else None,
+            output_root_dir=str(disk_usage_path.expanduser().resolve()) if disk_usage_path is not None else None,
+        )
         self._disk_usage_path = disk_usage_path
 
-    def set_running(self, session_id: str, pipeline_name: str, start_time: str) -> None:
+    def set_running(self, session_id: str, pipeline_name: str, start_time: str,
+                    session_root: Optional[Path] = None) -> None:
+        root = str(session_root.expanduser().resolve()) if session_root is not None else None
         with self._lock:
             self._snapshot.tool_state = ToolState.RUNNING
             self._snapshot.current_session_id = session_id
             self._snapshot.current_pipeline_name = pipeline_name
             self._snapshot.start_time = start_time
+            self._snapshot.current_session_root = root
             self._snapshot.last_error = None
             self._snapshot.warnings = 0
             self._snapshot.received_messages = {}
@@ -40,13 +50,19 @@ class StatusManager:
         with self._lock:
             self._snapshot.tool_state = ToolState.RUNNING
 
-    def set_idle(self, recent_status: RecentSessionStatus) -> None:
+    def set_idle(self, recent_status: RecentSessionStatus, *, session_id: Optional[str] = None,
+                 pipeline_name: Optional[str] = None, session_root: Optional[Path] = None) -> None:
+        root = str(session_root.expanduser().resolve()) if session_root is not None else None
         with self._lock:
+            self._snapshot.recent_session_id = session_id if session_id is not None else self._snapshot.current_session_id
+            self._snapshot.recent_pipeline_name = pipeline_name if session_id is not None else self._snapshot.current_pipeline_name
+            self._snapshot.recent_session_root = root if session_id is not None else self._snapshot.current_session_root
             self._snapshot.tool_state = ToolState.IDLE
             self._snapshot.recent_session_status = recent_status
             self._snapshot.current_session_id = None
             self._snapshot.current_pipeline_name = None
             self._snapshot.start_time = None
+            self._snapshot.current_session_root = None
 
     def update_metrics(self, metrics: SessionMetrics) -> None:
         with self._lock:

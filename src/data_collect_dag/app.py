@@ -48,7 +48,9 @@ class AppRuntime:
         self.pipeline_name = pipeline_name
         if self.app_config.calibration_path is None:
             raise ValueError("calibration.path is required")
-        self.status_manager = StatusManager(disk_usage_path=self.app_config.output_root_dir)
+        self.status_manager = StatusManager(disk_usage_path=self.app_config.output_root_dir,
+                                            config_path=self.app_config.config_path,
+                                            calibration_path=self.app_config.calibration_path)
         self.status_manager.update_storage(None, self.app_config.disk_storage_limit_gb, self.app_config.disk_storage_need_gb)
         self.ros_adapter = RosAdapter(self.app_config.topics, self.app_config.ros_node_name, self.app_config.control)
         self.calibration = load_calibration(self.app_config.calibration_path)

@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 
+from data_collect_dag import __version__
 from data_collect_dag.models import RecentSessionStatus, SessionSummary, SessionMetrics
 from data_collect_dag.status import StatusManager
 from data_collect_dag.summary import SummaryWriter
@@ -33,6 +34,41 @@ def test_set_idle_clears_all_current_session_fields():
     assert snapshot.current_session_id is None
     assert snapshot.current_pipeline_name is None
     assert snapshot.start_time is None
+    assert snapshot.current_session_root is None
+
+
+def test_context_and_recent_paths_survive_lifecycle_without_creating_directories(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    manager = StatusManager(disk_usage_path=tmp_path / "data", config_path=tmp_path / "cfg.yaml",
+                            calibration_path=tmp_path / "cali.json")
+    initial = manager.snapshot().to_dict()
+    assert initial["version"] == __version__
+    assert initial["config_path"] == str(tmp_path / "cfg.yaml")
+    assert initial["calibration_path"] == str(tmp_path / "cali.json")
+    assert initial["output_root_dir"] == str(tmp_path / "data")
+    assert initial["current_session_root"] is initial["recent_session_root"] is None
+    assert not list(tmp_path.iterdir())
+    root = tmp_path / "data/first"
+    manager.set_running("first", "init", "t0", session_root=root)
+    for transition in (manager.set_paused, manager.set_resumed):
+        transition()
+        assert manager.snapshot().current_session_root == str(root)
+    manager.set_idle(RecentSessionStatus.STOPPED)
+    idle = manager.snapshot()
+    assert idle.current_session_root is None
+    assert (idle.recent_session_id, idle.recent_pipeline_name, idle.recent_session_root) == ("first", "init", str(root))
+    manager.set_running("second", "x2", "t1", session_root=tmp_path / "data/second")
+    running = manager.snapshot()
+    assert running.recent_session_status.value == "STOPPED"
+    assert running.recent_session_root == str(root)
+    assert running.current_session_root == str(tmp_path / "data/second")
+    assert running.config_path == idle.config_path
+    manager.set_idle(RecentSessionStatus.FAILED, session_id="failed", pipeline_name="x2")
+    failed = manager.snapshot()
+    assert failed.current_session_root is None and failed.recent_session_root is None
+    assert failed.recent_session_id == "failed" and failed.recent_pipeline_name == "x2"
+    assert failed.config_path == initial["config_path"] and failed.output_root_dir == initial["output_root_dir"]
+    assert not list(tmp_path.iterdir())
 
 
 def test_set_running_resets_previous_session_metrics_and_error():

@@ -104,6 +104,10 @@ def test_topic_precheck_failure_stops_session_setup_before_building_nodes(tmp_pa
     assert snapshot.tool_state.value == "IDLE"
     assert snapshot.recent_session_status.value == "FAILED"
     assert snapshot.last_error == expected_error
+    assert snapshot.current_session_root is None
+    assert snapshot.recent_session_id == session.session_id
+    assert snapshot.recent_pipeline_name == session.pipeline.name
+    assert snapshot.recent_session_root == str(session.session_root)
     summary = json.loads((session.session_root / "session_summary.json").read_text(encoding="utf-8"))
     assert summary["end_status"] == "FAILED"
     assert summary["end_reason"] == "setup_failed"
@@ -128,8 +132,13 @@ def test_topic_precheck_success_continues_normal_session_start(tmp_path):
     try:
         assert wait_calls == [(["front_wide_camera", "top_lidar"], 100)]
         assert session.status_manager.snapshot().tool_state.value == "RUNNING"
+        assert session.status_manager.snapshot().current_session_root == str(session.session_root)
     finally:
         session.stop()
+    snapshot = session.status_manager.snapshot()
+    assert snapshot.current_session_root is None
+    assert snapshot.recent_session_root == str(session.session_root)
+    assert snapshot.recent_session_id == session.session_id
 
 
 @pytest.mark.parametrize("cleanup_fails", [False, True])
@@ -275,7 +284,42 @@ def test_start_directory_collision_reports_failed_without_overwriting_existing_s
     assert snapshot.tool_state.value == "IDLE"
     assert snapshot.recent_session_status.value == "FAILED"
     assert "File exists" in snapshot.last_error
+    assert snapshot.recent_session_id == session.session_id
+    assert snapshot.recent_session_root is None
     assert existing_summary.read_text(encoding="utf-8") == "existing session"
+
+
+def test_admission_failure_clears_previous_directory_from_recent_status(tmp_path, monkeypatch):
+    session, _collector = _make_session(tmp_path)
+    session.status_manager.set_running("old", "old-pipeline", "t0", session_root=tmp_path / "old")
+    session.status_manager.set_idle(RecentSessionStatus.STOPPED)
+
+    def fail_admission(*_args):
+        raise RuntimeError("insufficient_disk_space")
+
+    monkeypatch.setattr("data_collect_dag.session.check_disk_free", fail_admission)
+    with pytest.raises(RuntimeError, match="insufficient_disk_space"):
+        session.start()
+    snapshot = session.status_manager.snapshot()
+    assert not session.session_root.exists()
+    assert snapshot.recent_session_status.value == "FAILED"
+    assert snapshot.recent_session_id == session.session_id and snapshot.recent_pipeline_name == session.pipeline.name
+    assert snapshot.recent_session_root is snapshot.current_session_root is None
+
+
+def test_unknown_pipeline_preserves_current_and_recent_session_paths(tmp_path):
+    session, _collector = _make_session(tmp_path)
+    session.app_config.pipelines[session.pipeline.name] = session.pipeline
+    manager = SessionManager(session.app_config, {}, session.ros_adapter, session.status_manager, lambda _: None)
+    session.status_manager.set_running("old", "init", "t0", session_root=tmp_path / "old")
+    session.status_manager.set_idle(RecentSessionStatus.STOPPED)
+    session.status_manager.set_running("current", "test", "t1", session_root=tmp_path / "current")
+    manager.active_session = session
+    before = session.status_manager.snapshot().to_dict()
+    with pytest.raises(KeyError, match="unknown pipeline"):
+        manager.start("missing")
+    assert session.status_manager.snapshot().to_dict() == before
+    assert manager.active_session is session
 
 
 def test_enqueue_main_frame_event_drops_oldest(tmp_path):

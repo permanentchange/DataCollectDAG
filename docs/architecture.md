@@ -88,6 +88,8 @@ ROS2 节点使用独立 Context 和 Executor。应用处理信号，Context 关�
 | `runtime` | 线程、队列、延时、超时配置 |
 | `pipelines.<name>` | `main_source`、`nodes`、`edges`，以及可选 `description`、`topics`/`time_delay_ms`、`runtime`、`continuity` 和 `stop_conditions` |
 
+`data_collect_dag status` 的运行摘要包含采集进程版本、已加载配置及标定的绝对路径、输出根目录和当前／最近会话目录；路径随会话生命周期更新，容量准入失败不报告未创建的会话目录。字段、兼容性及失败语义见 [ROS 状态消息](ros_external_system_architecture.md#状态消息)。查询不读取配置或扫描数据目录。
+
 运行时默认值：
 
 | `runtime` 参数 | 默认值 |

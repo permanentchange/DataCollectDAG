@@ -46,11 +46,16 @@ def wait_status(env, state, pipeline=None, error=None):
     deadline = time.monotonic() + 10
     while True:
         result = cli(env, "status", "--timeout", "2")
-        if result.returncode == 0 and f"State:       {state}" in result.stdout:
-            if (pipeline is None or f"Pipeline:    {pipeline}" in result.stdout) and (error is None or error in result.stdout):
+        fields = status_fields(result.stdout)
+        if result.returncode == 0 and fields.get("State") == state:
+            if (pipeline is None or fields.get("Pipeline") == pipeline) and (error is None or error in result.stdout):
                 return result.stdout
         assert time.monotonic() < deadline, result.stdout + result.stderr
         time.sleep(0.05)
+
+
+def status_fields(text):
+    return {label: value.strip() for label, _, value in (line.partition(":") for line in text.splitlines())}
 
 
 def write_config(tmp_path, name):
@@ -103,7 +108,14 @@ def test_real_ros_cli_lifecycle(tmp_path, ros_env, background):
     raw["ros"]["control"]["status_service"] = "/data_collect/status_snapshot"
     config = write_payload(tmp_path, raw)
     with (tmp_path / "collector.log").open("w") as log, collector(ros_env, config, background, log) as (process, pid):
-        wait_status(ros_env, "RUNNING", "init")
+        initial = status_fields(wait_status(ros_env, "RUNNING", "init"))
+        from data_collect_dag import __version__
+        assert initial["Version"] == __version__
+        assert initial["Config"] == str(config.resolve())
+        assert initial["Calibration"] == str(tmp_path / "calibration.json")
+        assert initial["Output Root"] == str(tmp_path / "output")
+        initial_root = tmp_path / "output" / initial["Session"]
+        assert initial["Session Dir"] == str(initial_root) and initial_root.is_dir()
         with ros_node("dcd_test_observer") as node:
             wait_until(lambda: any(f"{namespace.rstrip('/')}/{base}" == name for base, namespace in node.get_node_names_and_namespaces()))
             service = node.create_client(Trigger, "/data_collect/status_snapshot")
@@ -113,19 +125,35 @@ def test_real_ros_cli_lifecycle(tmp_path, ros_env, background):
             executor.add_node(node)
             try:
                 executor.spin_until_future_complete(future, timeout_sec=2)
-                assert json.loads(future.result().message)["tool_state"] == "RUNNING"
+                snapshot = json.loads(future.result().message)
+                assert snapshot["tool_state"] == "RUNNING"
+                assert snapshot["config_path"] == initial["Config"]
+                assert snapshot["calibration_path"] == initial["Calibration"]
+                assert snapshot["output_root_dir"] == initial["Output Root"]
+                assert snapshot["current_session_root"] == initial["Session Dir"]
             finally:
                 executor.shutdown(timeout_sec=1)
         assert cli(ros_env, "run", "start", "fps").returncode == 0
-        wait_status(ros_env, "RUNNING", "fps")
+        second = status_fields(wait_status(ros_env, "RUNNING", "fps"))
+        assert second["Recent Dir"] == str(initial_root)
+        assert second["Recent Session"] == initial["Session"] and second["Recent Pipeline"] == "init"
+        assert second["Recent State"] == "STOPPED"
+        assert second["Session Dir"] != initial["Session Dir"]
         assert cli(ros_env, "run", "pause").returncode == 0
-        wait_status(ros_env, "PAUSED", "fps")
+        paused = status_fields(wait_status(ros_env, "PAUSED", "fps"))
+        assert paused["Session Dir"] == second["Session Dir"]
         assert cli(ros_env, "run", "resume").returncode == 0
-        wait_status(ros_env, "RUNNING", "fps")
+        resumed = status_fields(wait_status(ros_env, "RUNNING", "fps"))
+        assert resumed["Session Dir"] == second["Session Dir"]
         assert cli(ros_env, "run", "start", "missing").returncode == 0
-        wait_status(ros_env, "RUNNING", "fps", "unknown pipeline: missing")
+        invalid = status_fields(wait_status(ros_env, "RUNNING", "fps", "unknown pipeline: missing"))
+        assert invalid["Session Dir"] == second["Session Dir"] and invalid["Recent Dir"] == str(initial_root)
         assert cli(ros_env, "run", "stop").returncode == 0
-        wait_status(ros_env, "IDLE")
+        idle = status_fields(wait_status(ros_env, "IDLE"))
+        assert idle["Session Dir"] == idle["Pipeline"] == idle["Session"] == "N/A"
+        assert idle["Recent Dir"] == second["Session Dir"] and idle["Recent Session"] == second["Session"]
+        assert idle["Recent Pipeline"] == "fps" and idle["Recent State"] == "STOPPED"
+        assert idle["Config"] == initial["Config"] and idle["Output Root"] == initial["Output Root"]
         duplicate = cli(ros_env, "run", "launch", "--config", str(config))
         assert duplicate.returncode == 1 and "already running" in duplicate.stderr
         missing = cli(ros_env, "run", "pause", "--control-topic", "/absent/control", "--timeout", "0.2")

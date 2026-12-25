@@ -119,7 +119,8 @@ class SessionRuntime:
             self._last_error = str(exc)
             self.logger.exception("session admission or directory creation failed session_id=%s", self.session_id)
             self.status_manager.set_last_error(self._last_error)
-            self.status_manager.set_idle(RecentSessionStatus.FAILED)
+            self.status_manager.set_idle(RecentSessionStatus.FAILED, session_id=self.session_id,
+                                         pipeline_name=self.pipeline.name)
             raise
         try:
             self._log_handler = attach_session_log_file(self.session_root / "debug.log")
@@ -128,7 +129,8 @@ class SessionRuntime:
             self._active = True
             self._accepting_frames = True
             self._run_started_monotonic = time.monotonic()
-            self.status_manager.set_running(self.session_id, self.pipeline.name, self._start_time)
+            self.status_manager.set_running(self.session_id, self.pipeline.name, self._start_time,
+                                            session_root=self.session_root)
             self.ros_adapter.bind_session(self)
             self._workers = []
             effective_workers = self.runtime.sample_workers
@@ -200,7 +202,8 @@ class SessionRuntime:
                 end_status = RecentSessionStatus.FAILED
             self._refresh_storage_metadata()
             self.status_manager.set_last_error(self._last_error)
-            self.status_manager.set_idle(end_status)
+            self.status_manager.set_idle(end_status, session_id=self.session_id,
+                                         pipeline_name=self.pipeline.name, session_root=self.session_root)
             if cleanup_errors:
                 raise RuntimeError(self._last_error) from exc
             raise
@@ -255,7 +258,8 @@ class SessionRuntime:
         self._refresh_storage_metadata()
         if self._last_error is not None:
             self.status_manager.set_last_error(self._last_error)
-        self.status_manager.set_idle(self._end_status)
+        self.status_manager.set_idle(self._end_status, session_id=self.session_id,
+                                     pipeline_name=self.pipeline.name, session_root=self.session_root)
         self.logger.info(
             "session stopped session_id=%s samples_started=%s samples_saved=%s samples_skipped=%s samples_failed=%s",
             self.session_id,

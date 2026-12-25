@@ -96,9 +96,17 @@ ros2 topic echo --qos-reliability reliable --qos-durability transient_local /dat
 ```json
 {
   "tool_state": "RUNNING",
+  "version": "0.9.4",
+  "config_path": "/home/operator/data_collect_config/cfg.yaml",
+  "calibration_path": "/home/operator/data_collect_config/calibration/sa4/cali.json",
+  "output_root_dir": "/data/DATA_COLLECT",
   "recent_session_status": null,
   "current_session_id": "20261014_120000_abcd1234",
   "current_pipeline_name": "x2",
+  "current_session_root": "/data/DATA_COLLECT/20261014_120000_abcd1234",
+  "recent_session_id": null,
+  "recent_pipeline_name": null,
+  "recent_session_root": null,
   "start_time": "2026-10-14T12:00:00.123456789",
   "disk_free_gb": 120.5,
   "output_size_gb": 25.3,
@@ -123,8 +131,13 @@ ros2 topic echo --qos-reliability reliable --qos-durability transient_local /dat
 | 字段 | 含义 |
 | --- | --- |
 | `tool_state` | 当前状态：`IDLE`、`RUNNING` 或 `PAUSED` |
+| `version` | 采集进程的程序版本，不是查询客户端版本 |
+| `config_path`、`calibration_path` | 应用启动时加载的配置、标定文件绝对路径；IDLE 时保留，不随文件内容修改而热加载 |
+| `output_root_dir` | 配置的输出根目录绝对路径；IDLE 时保留，不表示目录已创建 |
 | `recent_session_status` | 最近结束 session 的结果：`STOPPED`、`COMPLETED`、`FAILED` 或 `null` |
 | `current_session_id`、`current_pipeline_name`、`start_time` | 活动 session 信息；`IDLE` 时为 `null` |
+| `current_session_root` | 成功启动的活动 session 目录绝对路径；暂停时保留，IDLE 时为 `null` |
+| `recent_session_id`、`recent_pipeline_name`、`recent_session_root` | 与 `recent_session_status` 对应的最近结束或启动失败的 session；未产生记录时为 `null`。本次成功创建过目录才提供路径，容量准入或目录创建失败时路径为 `null` |
 | `disk_free_gb` | 输出目录所在文件系统的可用空间，查询失败时为 `null` |
 | `output_size_gb` | 输出目录普通文件总大小的缓存值；未启用限额统计或查询失败时为 `null` |
 | `disk_storage_limit_gb`、`disk_storage_need_gb` | 配置的目录容量上限和启动空闲空间门槛；关闭时为 `null` |
@@ -137,7 +150,9 @@ ros2 topic echo --qos-reliability reliable --qos-durability transient_local /dat
 
 `samples_saved` 按样本计数：一个样本即使由多个保存节点输出，也只增加一次；保存已成功而后续节点失败时，保存计数与失败计数可以同时增加。自定义多保存节点 DAG 的多个数据集不分别计为多个样本。样本索引和多数据集路径的关系见 [数据与文件](architecture.md#4-数据与文件)。
 
-`RUNNING`、`PAUSED` 是活动状态；`STOPPED`、`COMPLETED`、`FAILED` 属于最近 session 的最终结果。状态切换至 `IDLE` 后，当前 session 的三个字段被清空，计数仍保留到下一次成功启动。成功启动重置计数和 `last_error`，但 `recent_session_status` 保留最近结束结果；不能据此字段单独判断当前是否运行。`start_time` 为 session 构造时的本机时间。状态 topic 会向新订阅者发送保留的最近一条状态；不能单凭发布命令成功或一条缓存状态判断命令已执行，应等待活动状态/session id 变化并检查 `last_error`。
+`RUNNING`、`PAUSED` 是活动状态；`STOPPED`、`COMPLETED`、`FAILED` 属于最近 session 的最终结果。状态切换至 `IDLE` 后，当前 session 的 ID、pipeline、启动时间和目录被清空，计数仍保留到下一次成功启动。成功启动重置计数和 `last_error`，但最近会话结果、ID、pipeline 和目录保留，RUNNING 可与先前 STOPPED 并存。启动失败更新最近会话信息，目录已创建的 setup 失败保留该路径，未创建目录的失败清空最近路径，避免错误引用上一个会话；未知 pipeline 等未创建会话的控制错误不覆盖这些信息。`start_time` 为 session 构造时的本机时间。状态 topic 会向新订阅者发送保留的最近一条状态；不能单凭发布命令成功或一条缓存状态判断命令已执行，应等待活动状态/session id 变化并检查 `last_error`。
+
+CLI 的 `status` 默认显示上述版本和路径、当前及最近会话、启动时间、保存／跳过／失败／取消数、告警数、磁盘可用空间、输出占用、容量门槛和最近错误。ROS1／ROS2 使用同一份摘要格式；字段为空或旧服务端未提供时显示 `N/A`。路径来自采集进程，客户端不读取配置、不扫描目录，也不使用本机路径推测远端结果。会话目录包含日志、索引、摘要及按 pipeline 生成的数据；连续采集媒体位于其 `raw_recordings/` 子目录。路径存在不保证已保存样本或输出写入成功。
 
 容量字段使用十进制 GB；`disk_free_gb` 和 `output_size_gb` 保留两位小数，配置门槛保留配置数值。`output_size_gb` 使用缓存，状态查询不扫描输出目录。容量检查规则见 [YAML 配置](architecture.md#2-yaml-配置)。
 

@@ -1,6 +1,6 @@
 # DataCollectDAG
 
-当前版本：`0.9.3`。
+当前版本：`0.9.4`。
 
 支持 ROS1 Noetic/Python 3.8 和 ROS2 Humble/Python 3.10 的传感器采集程序：用 YAML 定义 DAG，完成消息同步、筛选、处理和文件保存。每个实例同时运行一个 pipeline，支持前后台启动和 ROS 控制。
 
@@ -49,7 +49,7 @@ python3 -m pip install --no-build-isolation \
 ```bash
 python3 -m pip install --no-build-isolation \
   --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
-  /path/to/data_collect_dag-0.9.3-py3-none-any.whl
+  /path/to/data_collect_dag-0.9.4-py3-none-any.whl
 ```
 
 whl 包含采集程序、ROS 工具命令、demo YAML 和车辆标定模板。ROS、模型权重、采集数据和源码工具由各自环境提供。安装 whl 本身不编译项目源码，但其依赖仍需满足；这不是包含全部依赖的离线安装包。
@@ -80,7 +80,7 @@ PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple bash setup.bash base
 | `yolo-arm` | Jetson YOLO，使用指定的本地 PyTorch wheels，固定 `psutil==6.1.1` |
 | `yolo-dev` | YOLO 和 pytest |
 
-本地使用 `python3 -m pip install --no-build-isolation -e '.[yolo]'`；GitHub 使用 `'data-collect-dag[yolo] @ git+https://github.com/permanentchange/DataCollectDAG.git@feat/ros1-ros2-py38-py310'`；whl 使用 `'/path/to/data_collect_dag-0.9.3-py3-none-any.whl[yolo]'`。其他 extra 同理。YOLO extra 使用 pip OpenCV；模型权重与模型导出所需依赖另行准备。
+本地使用 `python3 -m pip install --no-build-isolation -e '.[yolo]'`；GitHub 使用 `'data-collect-dag[yolo] @ git+https://github.com/permanentchange/DataCollectDAG.git@feat/ros1-ros2-py38-py310'`；whl 使用 `'/path/to/data_collect_dag-0.9.4-py3-none-any.whl[yolo]'`。其他 extra 同理。YOLO extra 使用 pip OpenCV；模型权重与模型导出所需依赖另行准备。
 
 Jetson 可在已激活的 `dcd` 环境中从 checkout 执行。
 
@@ -217,6 +217,8 @@ data_collect_dag clean --config CFG --keep-days N
 也可使用 `python3 -m data_collect_dag`。裸 `run` 显示组帮助并返回 0；成功命令返回 0，操作失败返回 1，参数错误返回 2。
 
 控制客户端无需配置文件，默认使用 `/data_collect/control` 和 `/data_collect/status`，超时默认 5 秒。自定义 topic 时通过上述参数覆盖。命令发送成功表示异步提交，须查询状态及会话摘要确认执行结果，见 [ROS 控制接口](docs/ros_external_system_architecture.md)。
+
+`data_collect_dag status` 显示采集进程的版本、配置和标定文件绝对路径、输出根目录、当前会话目录、最近结束会话信息，以及计数、容量和错误摘要。停止后当前会话字段显示 `N/A`，最近会话目录仍可用于定位数据。信息由采集进程报告，客户端不读取配置或扫描目录；旧进程未提供的新字段显示 `N/A`。路径只表示会话位置，不保证已经保存样本或输出成功；字段及失败路径说明见 [状态消息](docs/ros_external_system_architecture.md#状态消息)。
 
 本机每个 DDS 域内，同一完整 ROS 节点名只允许一个实例，`IDLE` 时仍持锁；相对名称使用 `ROS_NAMESPACE`。多实例须使用不同节点名和独立的控制／状态 topic。后台日志追加至 `<output.root_dir>/background.log`，PID 只表示进程已创建，初始化结果须查日志及状态。SIGINT、SIGTERM 和外部 ROS 关闭均触发收尾；已接纳的写入可能延迟退出。
 

@@ -127,6 +127,19 @@ def test_successful_start_clears_previous_control_error(make_runtime):
     assert runtime.status_manager.snapshot().last_error is None
 
 
+def test_initial_idle_reports_loaded_configuration_paths(make_runtime):
+    from data_collect_dag import __version__
+
+    runtime = make_runtime(_SuccessfulSessionManager())
+    snapshot = runtime.status_manager.snapshot()
+    assert snapshot.tool_state.value == "IDLE"
+    assert snapshot.version == __version__
+    assert snapshot.config_path == str(runtime.app_config.config_path)
+    assert snapshot.calibration_path == str(runtime.app_config.calibration_path)
+    assert snapshot.output_root_dir == str(runtime.app_config.output_root_dir)
+    assert snapshot.current_session_root is snapshot.recent_session_root is None
+
+
 def test_shutdown_stops_control_loop_when_session_cleanup_fails(make_runtime):
     runtime = make_runtime(_FailingStopSessionManager())
 

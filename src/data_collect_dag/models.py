@@ -351,6 +351,14 @@ class StatusSnapshot:
     drop_reasons: Dict[str, int] = field(default_factory=dict)
     skip_reasons: Dict[str, int] = field(default_factory=dict)
     fail_reasons: Dict[str, int] = field(default_factory=dict)
+    version: Optional[str] = None
+    config_path: Optional[str] = None
+    calibration_path: Optional[str] = None
+    output_root_dir: Optional[str] = None
+    current_session_root: Optional[str] = None
+    recent_session_id: Optional[str] = None
+    recent_pipeline_name: Optional[str] = None
+    recent_session_root: Optional[str] = None
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -374,6 +382,14 @@ class StatusSnapshot:
             "drop_reasons": self.drop_reasons,
             "skip_reasons": self.skip_reasons,
             "fail_reasons": self.fail_reasons,
+            "version": self.version,
+            "config_path": self.config_path,
+            "calibration_path": self.calibration_path,
+            "output_root_dir": self.output_root_dir,
+            "current_session_root": self.current_session_root,
+            "recent_session_id": self.recent_session_id,
+            "recent_pipeline_name": self.recent_pipeline_name,
+            "recent_session_root": self.recent_session_root,
         }
 
 

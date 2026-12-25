@@ -143,6 +143,8 @@ def test_publish_status_keeps_existing_full_payload():
         received_messages={"front_wide_camera": 4},
         main_frame_events=4,
         samples_saved=2,
+        version="server-version", config_path="/remote/cfg.yaml", calibration_path="/remote/cali.json",
+        output_root_dir="/data/collect", current_session_root="/data/collect/session-1",
     )
     adapter.bind_app(
         status_callback=lambda: snapshot,

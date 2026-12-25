@@ -9,6 +9,7 @@ from typing import Any, Dict, Optional
 from xmlrpc.client import ServerProxy, Transport
 
 from data_collect_dag.ros_env import ensure_ros_python_path
+from data_collect_dag.status_display import format_status
 
 
 DEFAULT_CONTROL_TOPIC = "/data_collect/control"
@@ -50,21 +51,6 @@ def _import_ros():
     from std_msgs.msg import String  # type: ignore
 
     return rospy, String
-
-
-def format_status(snapshot: Dict[str, Any]) -> str:
-    free = snapshot.get("disk_free_gb")
-    rows = [
-        ("State", snapshot["tool_state"]),
-        ("Pipeline", snapshot.get("current_pipeline_name")),
-        ("Session", snapshot.get("current_session_id")),
-        ("Saved", snapshot.get("samples_saved", 0)),
-        ("Skipped", snapshot.get("samples_skipped", 0)),
-        ("Failed", snapshot.get("samples_failed", 0)),
-        ("Disk Free", f"{free:g} GB" if free is not None else None),
-        ("Last Error", snapshot.get("last_error")),
-    ]
-    return "\n".join(f"{label + ':':<13}{value}" for label, value in rows)
 
 
 def run_control_command(
