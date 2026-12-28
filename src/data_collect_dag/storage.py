@@ -308,8 +308,9 @@ class StorageTracker:
                 if replaced_size is not None:
                     self._size -= replaced_size
                 if old_size is not None:
+                    # The source bytes are already included in _size; this is
+                    # a path transfer, not a new write.
                     self._sizes[new] = old_size
-                    self._size += old_size
                 self._versions[old] = completed_version
                 self._versions[new] = completed_version
                 self._decrement(self._moving, old)
