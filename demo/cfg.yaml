@@ -423,7 +423,7 @@ pipelines:
         - rear_left_lidar
         - rear_right_lidar
         pose_source: localization
-        pose_max_gap_ms: 100
+        pose_max_gap_ms: 150
         pose_padding_ms: 80
         wait_timeout_ms: 1000
     - node_id: end
@@ -635,7 +635,7 @@ pipelines:
         - rear_left_lidar
         - rear_right_lidar
         pose_source: localization
-        pose_max_gap_ms: 100
+        pose_max_gap_ms: 150
         pose_padding_ms: 80
         wait_timeout_ms: 1000
     - node_id: end
