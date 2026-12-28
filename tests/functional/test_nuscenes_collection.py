@@ -149,6 +149,8 @@ def test_saved_groups_export_and_preview(collection, tmp_path):
         session.stop()
     [row] = segments(session)
     verify_segment(session, row)
+    timings = json.loads((session.session_root / "session_summary.json").read_text())["metrics"]["performance"]["timings"]
+    assert {"index_commit", "frame_json_write", "frame_directory_publish", "index_append"} <= set(timings)
     manifest = json.loads((session.recording.root / "manifest.json").read_text())
     top_key = "top_lidar_scope" if session.pipeline.name == "x2_v2" else "top_lidar"
     top_topic = "/tanway/scope" if top_key == "top_lidar_scope" else "/rslidar_points"
