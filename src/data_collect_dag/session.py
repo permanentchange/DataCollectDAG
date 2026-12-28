@@ -612,7 +612,11 @@ class SessionRuntime:
         next_scan = time.monotonic() + STORAGE_RECONCILE_INTERVAL_SEC
         while not self._storage_stop.is_set():
             self.storage_tracker.refresh(self.session_root / "debug.log")
+            if self._storage_stop.is_set():
+                break
             self.storage_tracker.refresh(self.app_config.output_root_dir / BACKGROUND_LOG_FILENAME)
+            if self._storage_stop.is_set():
+                break
             if time.monotonic() >= next_scan:
                 if not self.storage_tracker.reconcile(cancel_event=self._storage_stop):
                     break
