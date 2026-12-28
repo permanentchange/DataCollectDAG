@@ -215,7 +215,8 @@ def test_storage_monitor_scan_is_cancelled_during_session_stop(runtime, monkeypa
 
 
 def test_storage_status_publication_is_throttled_but_capacity_checks_continue(runtime, monkeypatch):
-    monkeypatch.setattr("data_collect_dag.session.STORAGE_STATUS_INTERVAL_SEC", 0.05)
+    monkeypatch.setattr("data_collect_dag.session.STORAGE_STATUS_INTERVAL_SEC", 1.0)
+    monkeypatch.setattr("data_collect_dag.session.STORAGE_LOG_INTERVAL_SEC", 10.0)
     session = _start(runtime)
     checks = []
     publications = []
@@ -232,18 +233,20 @@ def test_storage_status_publication_is_throttled_but_capacity_checks_continue(ru
 
     monkeypatch.setattr(session.storage_tracker, "check", checked)
     monkeypatch.setattr(session.status_manager, "update_storage", published)
+    session._storage_status_published_at = time.monotonic()
     try:
         for index in range(8):
             path = session.session_root / f"tracked-{index}.bin"
             with tracked_write(path, session.storage_tracker):
                 path.write_bytes(b"x")
         assert len(checks) >= 8
-        assert len(publications) <= 1
-        time.sleep(0.06)
-        with tracked_write(session.session_root / "tracked-final.bin", session.storage_tracker):
-            (session.session_root / "tracked-final.bin").write_bytes(b"x")
+        assert publications == []
+        time.sleep(1.01)
+        final_path = session.session_root / "tracked-final.bin"
+        with tracked_write(final_path, session.storage_tracker):
+            final_path.write_bytes(b"x")
         assert len(checks) >= 9
-        assert len(publications) >= 2
+        assert len(publications) == 1
     finally:
         runtime.session_manager.stop()
 
