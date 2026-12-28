@@ -199,12 +199,6 @@ class StorageTracker:
                 self.fail(exc)
                 return False
             self._record_timing("storage_scan", scan_started)
-            if self.on_timing is not None:
-                try:
-                    self.on_timing("storage_scan_files", float(len(scanned)))
-                except Exception:
-                    pass
-
             # Build the replacement map and total without holding the shared lock.
             merged = dict(scanned)
             total = sum(scanned.values())
