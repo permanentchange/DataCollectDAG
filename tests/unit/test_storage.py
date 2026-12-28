@@ -9,7 +9,7 @@ import pytest
 from data_collect_dag.app import build_parser
 from data_collect_dag.config import ConfigError, load_app_config, load_output_config, parse_output_config
 from data_collect_dag.io_utils import write_json
-from data_collect_dag.storage import StorageError, StorageScanCancelled, StorageTracker, check_disk_free, clean_sessions, scan_files
+from data_collect_dag.storage import StorageError, StorageTracker, check_disk_free, clean_sessions, scan_files
 
 
 @pytest.mark.parametrize("key", ["disk_storage_limit_GB", "disk_storage_need_GB"])
