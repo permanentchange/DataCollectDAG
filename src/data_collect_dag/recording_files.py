@@ -108,7 +108,7 @@ class MediaFiles:
         row["filename"] = relative.as_posix()
         return row, encode, write
 
-    def commit(self, directory, token, index, main_key, stamp, rows, references) -> None:
+    def commit(self, directory, token, index, main_key, stamp, rows, references) -> Dict[str, float]:
         staging = directory / ".pending" / token
         destination = directory / "frames" / token
         destination.parent.mkdir(exist_ok=True)
@@ -118,15 +118,23 @@ class MediaFiles:
                 rows[key]["offset_ms"] = (int(rows[key]["timestamp_ns"]) - int(rows[reference]["timestamp_ns"])) / 1e6
         document = {"token": token, "frame_index": index, "reference_key": main_key,
                     "reference_timestamp_ns": str(stamp), "observations": rows}
+
+        started = time.monotonic()
         write_json(staging / "frame.json", document, self.tracker)
+        frame_json_write = time.monotonic() - started
+
+        started = time.monotonic()
         if self.tracker:
             paths = [Path(row["filename"]) for row in rows.values()]
             self.tracker.rename_tree(staging, destination, [*paths, Path("frame.json")])
         else:
             staging.rename(destination)
+        frame_directory_publish = time.monotonic() - started
+
         entry = {key: document[key] for key in ("token", "frame_index", "reference_timestamp_ns")}
         entry["filename"] = (destination.relative_to(directory) / "frame.json").as_posix()
         path = directory / "index.jsonl"
+        started = time.monotonic()
         try:
             with tracked_write(path, self.tracker), path.open("ab") as stream:
                 cursor = stream.tell()
@@ -140,6 +148,11 @@ class MediaFiles:
         except Exception:
             self.remove(destination)
             raise
+        return {
+            "frame_json_write": frame_json_write,
+            "frame_directory_publish": frame_directory_publish,
+            "index_append": time.monotonic() - started,
+        }
 
     def remove(self, directory: Path) -> None:
         paths = list(directory.rglob("*")) if self.tracker else ()
