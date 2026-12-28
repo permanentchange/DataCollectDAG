@@ -221,6 +221,43 @@ def test_rename_tree_does_not_hold_tracker_lock_during_rename(tmp_path, monkeypa
     assert (target / "cloud.npz").read_bytes() == b"cloud"
 
 
+def test_reconcile_during_directory_rename_keeps_size_and_new_path(tmp_path, monkeypatch):
+    source = tmp_path / "pending"
+    target = tmp_path / "frames"
+    source.mkdir()
+    file = source / "cloud.npz"
+    file.write_bytes(b"cloud")
+    tracker = StorageTracker(tmp_path, 1, lambda: None)
+    tracker.refresh(file)
+    renamed = threading.Event()
+    release = threading.Event()
+    original = Path.rename
+
+    def rename_then_wait(candidate, destination):
+        result = original(candidate, destination)
+        if candidate == source:
+            renamed.set()
+            assert release.wait(2)
+        return result
+
+    monkeypatch.setattr(Path, "rename", rename_then_wait)
+    worker = threading.Thread(target=tracker.rename_tree, args=(source, target))
+    worker.start()
+    try:
+        assert renamed.wait(2)
+        # The filesystem rename has happened, but tracker path bookkeeping is
+        # deliberately paused. Reconciliation must preserve the in-flight move.
+        assert tracker.reconcile()
+        assert tracker.size_bytes == 5
+    finally:
+        release.set()
+        worker.join(2)
+    assert not worker.is_alive()
+    assert tracker.size_bytes == 5
+    assert target / "cloud.npz" in tracker._sizes
+    assert source / "cloud.npz" not in tracker._sizes
+
+
 def test_reconcile_cancellation_is_not_a_storage_error(tmp_path):
     path = tmp_path / "file"
     path.write_bytes(b"data")
