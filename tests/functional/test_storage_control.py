@@ -236,11 +236,14 @@ def test_stalled_storage_scan_does_not_block_session_shutdown(runtime, monkeypat
         assert monitor is not None and monitor.is_alive()
         assert runtime.session_manager.active_session is None
         assert runtime.status_manager.snapshot().recent_session_status.value == "STOPPED"
+        summary = json.loads((session.session_root / "session_summary.json").read_text())
+        scan_count = summary["metrics"]["performance"]["timings"]["storage_scan"]["count"]
     finally:
         release.set()
         if monitor is not None:
             monitor.join(2)
     assert monitor is not None and not monitor.is_alive()
+    assert session.metrics.report()["performance"]["timings"]["storage_scan"]["count"] == scan_count
 
 
 def test_storage_status_publication_is_throttled_but_capacity_checks_continue(runtime, monkeypatch):
