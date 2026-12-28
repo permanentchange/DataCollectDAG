@@ -467,6 +467,45 @@ def test_recording_gate_drains_and_rewarms_after_sync_failure(collection):
     assert not output.with_name(output.name + ".partial").exists()
 
 
+@pytest.mark.parametrize("collection", [True], indirect=True)
+def test_recording_gate_splits_on_pose_gap_without_rewarming(collection):
+    session, _ = collection
+    session.start()
+    try:
+        for index in range(6):
+            feed(session, EPOCH + index * PERIOD_NS)
+        assert session.recording.gate_open
+
+        generation = session.cache.generation
+        last_pose_ns = session._clocks.heads["localization"].timestamp_ns
+        bad_stamp = EPOCH + 6 * PERIOD_NS
+        # Leave a 200 ms source-time hole inside this group's required pose span.
+        session.accept_frame("localization", pose(session, last_pose_ns + 200_000_000))
+        feed(session, bad_stamp, padding=False)
+
+        assert session.cache.generation == generation
+        assert session.recording.gate_open and not session.recording.draining
+        assert session.recording._current is None
+        assert session._next_commit == session._next_sequence
+
+        # The next complete group starts a new Recording without a gate warmup.
+        feed(session, EPOCH + 9 * PERIOD_NS)
+        assert session.cache.generation == generation
+        assert session.recording.gate_open and not session.recording.draining
+    finally:
+        session.stop()
+
+    rows = segments(session)
+    assert [row["end_reason"] for row in rows] == ["pose_gap", "external_stop"]
+    assert [row["saved"] for row in rows] == [1, 1]
+    counts = session.metrics.report()["performance"]["counts"]
+    assert counts["recording_gate_opened"] == 1
+    assert counts.get("recording_gate_closed", 0) == 0
+    assert counts.get("dag_results_discarded", 0) == 0
+    assert session.metrics.metrics.drop_reasons.get("admission_paused", 0) == 0
+    assert session.metrics.metrics.skip_reasons["pose_gap"] == 1
+
+
 def test_export_includes_short_recording_unless_target_filter(collection, tmp_path):
     session, _ = collection
     session.pipeline.continuity.target_sec = 0.2
