@@ -14,7 +14,7 @@ from data_collect_dag.control import ControlCommand
 from data_collect_dag.models import FrameMeta
 from data_collect_dag.nodes.base import BaseNode
 from data_collect_dag.node_registry import load_node_type
-from data_collect_dag.storage import tracked_write
+from data_collect_dag.storage import StorageScanCancelled, tracked_write
 
 
 @pytest.fixture
@@ -169,7 +169,7 @@ def test_background_monitor_stops_without_incoming_frames(runtime, monkeypatch, 
     monkeypatch.setattr("data_collect_dag.session.STORAGE_LOG_INTERVAL_SEC", 0.01)
     session = _start(runtime)
     if source == "scan_failure":
-        def fail(root):
+        def fail(root, cancel_event=None):
             raise PermissionError("scan denied")
         monkeypatch.setattr("data_collect_dag.storage.scan_files", fail)
         expected_reason = "storage_check_failed"
@@ -187,6 +187,65 @@ def test_background_monitor_stops_without_incoming_frames(runtime, monkeypatch, 
     assert expected_reason in snapshot.last_error
     summary = json.loads((session.session_root / "session_summary.json").read_text())
     assert summary["end_reason"] == expected_reason
+
+
+def test_storage_monitor_scan_is_cancelled_during_session_stop(runtime, monkeypatch):
+    monkeypatch.setattr("data_collect_dag.session.STORAGE_RECONCILE_INTERVAL_SEC", 0.01)
+    monkeypatch.setattr("data_collect_dag.session.STORAGE_LOG_INTERVAL_SEC", 0.01)
+    session = _start(runtime)
+    entered = threading.Event()
+    monitor = session._storage_thread
+
+    def cancellable_scan(root, cancel_event=None):
+        entered.set()
+        deadline = time.monotonic() + 2
+        while cancel_event is not None and not cancel_event.is_set():
+            assert time.monotonic() < deadline
+            time.sleep(0.005)
+        raise StorageScanCancelled()
+
+    monkeypatch.setattr("data_collect_dag.storage.scan_files", cancellable_scan)
+    assert entered.wait(2)
+    started = time.monotonic()
+    runtime.session_manager.stop()
+    assert time.monotonic() - started < 1
+    assert monitor is not None and not monitor.is_alive()
+    assert runtime.session_manager.active_session is None
+    assert runtime.status_manager.snapshot().recent_session_status.value == "STOPPED"
+
+
+def test_storage_status_publication_is_throttled_but_capacity_checks_continue(runtime, monkeypatch):
+    monkeypatch.setattr("data_collect_dag.session.STORAGE_STATUS_INTERVAL_SEC", 0.05)
+    session = _start(runtime)
+    checks = []
+    publications = []
+    original_check = session.storage_tracker.check
+    original_publish = session.status_manager.update_storage
+
+    def checked():
+        checks.append(time.monotonic())
+        return original_check()
+
+    def published(*args):
+        publications.append(time.monotonic())
+        return original_publish(*args)
+
+    monkeypatch.setattr(session.storage_tracker, "check", checked)
+    monkeypatch.setattr(session.status_manager, "update_storage", published)
+    try:
+        for index in range(8):
+            path = session.session_root / f"tracked-{index}.bin"
+            with tracked_write(path, session.storage_tracker):
+                path.write_bytes(b"x")
+        assert len(checks) >= 8
+        assert len(publications) <= 1
+        time.sleep(0.06)
+        with tracked_write(session.session_root / "tracked-final.bin", session.storage_tracker):
+            (session.session_root / "tracked-final.bin").write_bytes(b"x")
+        assert len(checks) >= 9
+        assert len(publications) >= 2
+    finally:
+        runtime.session_manager.stop()
 
 
 def test_background_log_is_monitored_without_directory_scan(runtime, monkeypatch):
