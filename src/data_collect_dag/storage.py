@@ -13,7 +13,7 @@ from typing import Callable, Dict, Iterable, Iterator, Optional
 
 
 GB = 1_000_000_000
-SESSION_NAME = re.compile(r"\\d{8}_\\d{6}_[0-9a-f]{8}\\Z")
+SESSION_NAME = re.compile(r"\d{8}_\d{6}_[0-9a-f]{8}\Z")
 
 
 class StorageError(RuntimeError):
