@@ -106,7 +106,7 @@ class SessionRuntime:
         self.storage_tracker = (
             StorageTracker(
                 app_config.output_root_dir, app_config.disk_storage_limit_gb, self._check_storage,
-                on_timing=self.metrics.duration,
+                on_timing=self._record_storage_timing,
             )
             if app_config.disk_storage_limit_gb else None
         )
@@ -557,6 +557,12 @@ class SessionRuntime:
         self.metrics.sample_saved()
         self._check_saved_sample_limit()
         self.status_manager.update_metrics(self.metrics.metrics)
+
+    def _record_storage_timing(self, name: str, elapsed: float) -> None:
+        # A detached, cancelled monitor may return from a blocking filesystem call
+        # after the session summary has been written. Do not mutate final metrics.
+        if not self._storage_stop.is_set():
+            self.metrics.duration(name, elapsed)
 
     def _publish_storage(self, *, force: bool = True) -> None:
         now = time.monotonic()
