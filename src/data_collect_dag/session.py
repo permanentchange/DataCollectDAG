@@ -529,11 +529,16 @@ class SessionRuntime:
                 for key, detail in sample.metadata.get("missing_inputs", {}).items():
                     self.metrics.count(f"sync_miss/{key}/{detail}")
                 reason = outcome.reason or "missing_media_batch"
-                if reason != "recording_gate_closed":
+                if outcome.status == NodeResult.SKIP_SAMPLE and reason == "pose_gap":
+                    # A pose gap invalidates this media group and ends only the
+                    # current Recording. Keep the input cache, gate and generation
+                    # so later complete groups can resume without a full warmup.
+                    self.recording.boundary("pose_gap")
+                elif reason != "recording_gate_closed":
                     if self.recording.gate_enabled and outcome.status not in {
                         NodeResult.FAIL_SESSION, NodeResult.CANCEL_SESSION,
                     }:
-                        # One ordered failure closes the cycle. Clearing the
+                        # Other ordered failures close the cycle. Clearing the
                         # generation discards later in-flight work, not admitted
                         # saves. Reopen only after drain and fresh input warmup.
                         self.recording.backpressure(reason)
