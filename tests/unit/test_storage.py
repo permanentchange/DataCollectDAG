@@ -289,6 +289,28 @@ def test_reconcile_ignores_incomplete_write(tmp_path):
     assert tracker.size_bytes == 9
 
 
+def test_tracker_reports_lock_and_filesystem_phase_timings(tmp_path):
+    timings = {}
+    tracker = StorageTracker(
+        tmp_path, 1, lambda: None,
+        on_timing=lambda name, elapsed: timings.setdefault(name, []).append(elapsed),
+    )
+    tracker.reconcile()
+    source = tmp_path / "pending"
+    source.mkdir()
+    path = source / "frame.bin"
+    with tracker.writing(path):
+        path.write_bytes(b"frame")
+    tracker.rename_tree(source, tmp_path / "frames")
+    tracker.reconcile()
+
+    assert {
+        "storage_lock_wait", "storage_lock_hold", "storage_stat",
+        "storage_rename", "storage_scan", "storage_reconcile_apply",
+    } <= set(timings)
+    assert all(value >= 0 for values in timings.values() for value in values)
+
+
 def test_storage_limit_exact_boundary_and_scan_failure(tmp_path, monkeypatch):
     path = tmp_path / "data"
     path.write_bytes(b"123")
