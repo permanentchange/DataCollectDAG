@@ -14,7 +14,7 @@ from data_collect_dag.control import ControlCommand
 from data_collect_dag.models import FrameMeta
 from data_collect_dag.nodes.base import BaseNode
 from data_collect_dag.node_registry import load_node_type
-from data_collect_dag.storage import StorageScanCancelled, tracked_write
+from data_collect_dag.storage import StorageScanCancelled, scan_files, tracked_write
 
 
 @pytest.fixture
@@ -193,8 +193,14 @@ def test_storage_monitor_scan_is_cancelled_during_session_stop(runtime, monkeypa
     monkeypatch.setattr("data_collect_dag.session.STORAGE_RECONCILE_INTERVAL_SEC", 0.01)
     monkeypatch.setattr("data_collect_dag.session.STORAGE_LOG_INTERVAL_SEC", 0.01)
     entered = threading.Event()
+    original_scan = scan_files
+    calls = 0
 
     def cancellable_scan(root, cancel_event=None):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return original_scan(root, cancel_event)
         entered.set()
         deadline = time.monotonic() + 2
         while cancel_event is not None and not cancel_event.is_set():
@@ -219,8 +225,14 @@ def test_stalled_storage_scan_does_not_block_session_shutdown(runtime, monkeypat
     monkeypatch.setattr("data_collect_dag.session.STORAGE_LOG_INTERVAL_SEC", 0.01)
     entered = threading.Event()
     release = threading.Event()
+    original_scan = scan_files
+    calls = 0
 
     def stalled_scan(root, cancel_event=None):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return original_scan(root, cancel_event)
         entered.set()
         assert release.wait(2)
         raise StorageScanCancelled()
