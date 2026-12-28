@@ -35,6 +35,8 @@ from data_collect_dag.summary import SummaryWriter
 
 STORAGE_RECONCILE_INTERVAL_SEC = 30.0
 STORAGE_LOG_INTERVAL_SEC = 1.0
+STORAGE_STATUS_INTERVAL_SEC = 1.0
+STORAGE_MONITOR_STOP_GRACE_SEC = 0.25
 
 
 class SessionRuntime:
@@ -96,11 +98,16 @@ class SessionRuntime:
         self._log_handler = None
         self._storage_stop = threading.Event()
         self._storage_thread = None
+        self._storage_status_lock = threading.Lock()
+        self._storage_status_published_at = 0.0
         self._inflight_samples = 0
         self._storage_failure: Optional[StorageError] = None
         self._storage_completion_sent = False
         self.storage_tracker = (
-            StorageTracker(app_config.output_root_dir, app_config.disk_storage_limit_gb, self._check_storage)
+            StorageTracker(
+                app_config.output_root_dir, app_config.disk_storage_limit_gb, self._check_storage,
+                on_timing=self.metrics.duration,
+            )
             if app_config.disk_storage_limit_gb else None
         )
         self.logger = logging.getLogger("data_collect_dag.session")
@@ -551,11 +558,16 @@ class SessionRuntime:
         self._check_saved_sample_limit()
         self.status_manager.update_metrics(self.metrics.metrics)
 
-    def _publish_storage(self) -> None:
-        self.status_manager.update_storage(
-            self.storage_tracker.size_bytes if self.storage_tracker is not None else None,
-            self.app_config.disk_storage_limit_gb, self.app_config.disk_storage_need_gb,
-        )
+    def _publish_storage(self, *, force: bool = True) -> None:
+        now = time.monotonic()
+        with self._storage_status_lock:
+            if not force and now - self._storage_status_published_at < STORAGE_STATUS_INTERVAL_SEC:
+                return
+            self._storage_status_published_at = now
+            size_bytes = self.storage_tracker.size_bytes if self.storage_tracker is not None else None
+            self.status_manager.update_storage(
+                size_bytes, self.app_config.disk_storage_limit_gb, self.app_config.disk_storage_need_gb,
+            )
 
     def _refresh_storage_metadata(self) -> None:
         if self.storage_tracker is not None:
@@ -568,10 +580,10 @@ class SessionRuntime:
     def _check_storage(self) -> None:
         if self.storage_tracker is None or self._storage_stop.is_set():
             return
-        self._publish_storage()
         try:
             self.storage_tracker.check()
         except StorageError as exc:
+            self._publish_storage(force=True)
             with self._state_condition:
                 if not self._active or self.cancel_event.is_set() or self._storage_failure is not None:
                     return
@@ -582,6 +594,10 @@ class SessionRuntime:
                 self._accepting_frames = False
                 self._state_condition.notify_all()
                 self._finish_storage_stop_locked()
+            return
+        # Capacity is checked on every completed write, while the relatively
+        # expensive status publication is rate-limited independently.
+        self._publish_storage(force=False)
 
     def _finish_storage_stop_locked(self) -> None:
         if self._storage_failure is None or self._inflight_samples or self._storage_completion_sent or self.cancel_event.is_set():
@@ -598,19 +614,28 @@ class SessionRuntime:
             self.storage_tracker.refresh(self.session_root / "debug.log")
             self.storage_tracker.refresh(self.app_config.output_root_dir / BACKGROUND_LOG_FILENAME)
             if time.monotonic() >= next_scan:
-                self.storage_tracker.reconcile()
+                if not self.storage_tracker.reconcile(cancel_event=self._storage_stop):
+                    break
                 next_scan = time.monotonic() + STORAGE_RECONCILE_INTERVAL_SEC
             if self._storage_stop.wait(STORAGE_LOG_INTERVAL_SEC):
                 break
 
     def _stop_storage_monitor(self, deadline: float) -> None:
         self._storage_stop.set()
-        if self._storage_thread is not None:
-            if self._storage_thread.is_alive():
-                self._storage_thread.join(max(0, deadline - time.monotonic()))
-                if self._storage_thread.is_alive():
-                    raise TimeoutError("storage monitor did not stop")
-            self._storage_thread = None
+        thread = self._storage_thread
+        if thread is None:
+            return
+        if thread.is_alive():
+            # Reconciliation checks this event between directory entries. Do not
+            # let a slow filesystem metadata call hold session shutdown hostage.
+            grace = min(STORAGE_MONITOR_STOP_GRACE_SEC, max(0.0, deadline - time.monotonic()))
+            thread.join(grace)
+            if thread.is_alive():
+                self.logger.warning(
+                    "storage monitor did not exit within %.3fs after cancellation; detaching monitor thread",
+                    grace,
+                )
+        self._storage_thread = None
 
     def pause(self) -> None:
         with self._state_condition:
