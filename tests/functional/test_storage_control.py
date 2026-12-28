@@ -277,7 +277,7 @@ def test_storage_status_publication_is_throttled_but_capacity_checks_continue(ru
 
     monkeypatch.setattr(session.storage_tracker, "check", checked)
     monkeypatch.setattr(session.status_manager, "update_storage", published)
-    session._storage_status_published_at = time.monotonic()
+    session._storage_status_published_at = time.monotonic() + 10.0
     try:
         for index in range(8):
             path = session.session_root / f"tracked-{index}.bin"
@@ -285,7 +285,7 @@ def test_storage_status_publication_is_throttled_but_capacity_checks_continue(ru
                 path.write_bytes(b"x")
         assert len(checks) >= 8
         assert publications == []
-        time.sleep(1.01)
+        session._storage_status_published_at = time.monotonic() - 2.0
         final_path = session.session_root / "tracked-final.bin"
         with tracked_write(final_path, session.storage_tracker):
             final_path.write_bytes(b"x")
