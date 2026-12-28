@@ -192,9 +192,7 @@ def test_background_monitor_stops_without_incoming_frames(runtime, monkeypatch, 
 def test_storage_monitor_scan_is_cancelled_during_session_stop(runtime, monkeypatch):
     monkeypatch.setattr("data_collect_dag.session.STORAGE_RECONCILE_INTERVAL_SEC", 0.01)
     monkeypatch.setattr("data_collect_dag.session.STORAGE_LOG_INTERVAL_SEC", 0.01)
-    session = _start(runtime)
     entered = threading.Event()
-    monitor = session._storage_thread
 
     def cancellable_scan(root, cancel_event=None):
         entered.set()
@@ -205,6 +203,8 @@ def test_storage_monitor_scan_is_cancelled_during_session_stop(runtime, monkeypa
         raise StorageScanCancelled()
 
     monkeypatch.setattr("data_collect_dag.storage.scan_files", cancellable_scan)
+    session = _start(runtime)
+    monitor = session._storage_thread
     assert entered.wait(2)
     started = time.monotonic()
     runtime.session_manager.stop()
