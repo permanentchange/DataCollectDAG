@@ -323,11 +323,17 @@ class RecordingRuntime:
                 write_json(record.directory / "recording_meta.json",
                            {"token": record.directory.name, "closed": False}, self.tracker)
             started = time.monotonic()
-            self._media.commit(record.directory, job.token, job.index, self.main_source,
-                               job.timestamp_ns, rows, job.references)
+            try:
+                commit_timings = self._media.commit(
+                    record.directory, job.token, job.index, self.main_source,
+                    job.timestamp_ns, rows, job.references,
+                )
+            finally:
+                self.session.metrics.duration("index_commit", time.monotonic() - started)
+            for name, elapsed in commit_timings.items():
+                self.session.metrics.duration(name, elapsed)
             if self._abort.is_set():
                 raise RuntimeError("save drain expired during index commit")
-            self.session.metrics.duration("index_commit", time.monotonic() - started)
             self.session.metrics.duration("save_latency", time.monotonic() - job.admitted_at)
             record.first_ns = job.timestamp_ns if record.first_ns is None else record.first_ns
             record.last_ns = job.timestamp_ns
