@@ -214,6 +214,35 @@ def test_storage_monitor_scan_is_cancelled_during_session_stop(runtime, monkeypa
     assert runtime.status_manager.snapshot().recent_session_status.value == "STOPPED"
 
 
+def test_stalled_storage_scan_does_not_block_session_shutdown(runtime, monkeypatch):
+    monkeypatch.setattr("data_collect_dag.session.STORAGE_RECONCILE_INTERVAL_SEC", 0.01)
+    monkeypatch.setattr("data_collect_dag.session.STORAGE_LOG_INTERVAL_SEC", 0.01)
+    entered = threading.Event()
+    release = threading.Event()
+
+    def stalled_scan(root, cancel_event=None):
+        entered.set()
+        assert release.wait(2)
+        raise StorageScanCancelled()
+
+    monkeypatch.setattr("data_collect_dag.storage.scan_files", stalled_scan)
+    session = _start(runtime)
+    monitor = session._storage_thread
+    try:
+        assert entered.wait(2)
+        started = time.monotonic()
+        runtime.session_manager.stop()
+        assert time.monotonic() - started < 1
+        assert monitor is not None and monitor.is_alive()
+        assert runtime.session_manager.active_session is None
+        assert runtime.status_manager.snapshot().recent_session_status.value == "STOPPED"
+    finally:
+        release.set()
+        if monitor is not None:
+            monitor.join(2)
+    assert monitor is not None and not monitor.is_alive()
+
+
 def test_storage_status_publication_is_throttled_but_capacity_checks_continue(runtime, monkeypatch):
     monkeypatch.setattr("data_collect_dag.session.STORAGE_STATUS_INTERVAL_SEC", 1.0)
     monkeypatch.setattr("data_collect_dag.session.STORAGE_LOG_INTERVAL_SEC", 10.0)
