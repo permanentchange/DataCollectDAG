@@ -202,8 +202,9 @@ class RecordingRuntime:
         poses = tuple(frame for frame in batch.poses
                       if record is None or frame.meta.source_timestamp_ns > record.pose_ns)
         if record and poses and record.pose_ns > 0 and poses[0].meta.source_timestamp_ns - record.pose_ns > self.pose_gap_ns:
-            if self.gate_enabled:
-                return self.backpressure("pose_gap")
+            # This batch has valid internal pose coverage, but it cannot extend
+            # the previous trajectory. Close that segment and let this complete
+            # batch start a new Recording without resetting the input gate.
             self.boundary("pose_gap")
             record, poses = None, batch.poses
         if self._groups >= self.config.save_queue_size:
