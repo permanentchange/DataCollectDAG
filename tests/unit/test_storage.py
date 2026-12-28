@@ -2,13 +2,14 @@ from datetime import date
 from pathlib import Path
 from types import SimpleNamespace
 import threading
+import time
 
 import pytest
 
 from data_collect_dag.app import build_parser
 from data_collect_dag.config import ConfigError, load_app_config, load_output_config, parse_output_config
 from data_collect_dag.io_utils import write_json
-from data_collect_dag.storage import StorageError, StorageTracker, check_disk_free, clean_sessions, scan_files
+from data_collect_dag.storage import StorageError, StorageScanCancelled, StorageTracker, check_disk_free, clean_sessions, scan_files
 
 
 @pytest.mark.parametrize("key", ["disk_storage_limit_GB", "disk_storage_need_GB"])
@@ -117,6 +118,121 @@ def test_tracker_incremental_overwrites_and_failed_writes(tmp_path, monkeypatch)
     write_json(tmp_path / "metadata.json", {"value": 1}, storage_tracker=tracker)
     tracker.check()
     assert tracker.size_bytes == 7 + (tmp_path / "metadata.json").stat().st_size
+
+
+def test_refresh_does_not_hold_tracker_lock_during_lstat(tmp_path, monkeypatch):
+    path = tmp_path / "file"
+    path.write_bytes(b"old")
+    tracker = StorageTracker(tmp_path, 1, lambda: None)
+    tracker.reconcile()
+    entered = threading.Event()
+    release = threading.Event()
+    original = Path.lstat
+
+    def slow_lstat(candidate):
+        if candidate == path:
+            entered.set()
+            assert release.wait(2)
+        return original(candidate)
+
+    monkeypatch.setattr(Path, "lstat", slow_lstat)
+    worker = threading.Thread(target=tracker.refresh, args=(path,))
+    worker.start()
+    try:
+        assert entered.wait(2)
+        started = time.monotonic()
+        assert tracker.size_bytes == 3
+        assert time.monotonic() - started < 0.1
+    finally:
+        release.set()
+        worker.join(2)
+    assert not worker.is_alive()
+
+
+def test_newer_refresh_wins_when_lstat_completes_out_of_order(tmp_path, monkeypatch):
+    path = tmp_path / "file"
+    path.write_bytes(b"old")
+    tracker = StorageTracker(tmp_path, 1, lambda: None)
+    tracker.reconcile()
+    first_entered = threading.Event()
+    release_first = threading.Event()
+    original = Path.lstat
+    calls = 0
+    calls_lock = threading.Lock()
+
+    def delayed_lstat(candidate):
+        nonlocal calls
+        if candidate == path:
+            with calls_lock:
+                calls += 1
+                call = calls
+            if call == 1:
+                old_stat = original(candidate)
+                first_entered.set()
+                assert release_first.wait(2)
+                return old_stat
+        return original(candidate)
+
+    monkeypatch.setattr(Path, "lstat", delayed_lstat)
+    first = threading.Thread(target=tracker.refresh, args=(path,))
+    first.start()
+    try:
+        assert first_entered.wait(2)
+        path.write_bytes(b"new-value")
+        tracker.refresh(path)
+    finally:
+        release_first.set()
+        first.join(2)
+    assert not first.is_alive()
+    assert tracker.size_bytes == len(b"new-value")
+
+
+def test_rename_tree_does_not_hold_tracker_lock_during_rename(tmp_path, monkeypatch):
+    source = tmp_path / "pending"
+    target = tmp_path / "frames"
+    source.mkdir()
+    file = source / "cloud.npz"
+    file.write_bytes(b"cloud")
+    tracker = StorageTracker(tmp_path, 1, lambda: None)
+    tracker.refresh(file)
+    entered = threading.Event()
+    release = threading.Event()
+    original = Path.rename
+
+    def slow_rename(candidate, destination):
+        if candidate == source:
+            entered.set()
+            assert release.wait(2)
+        return original(candidate, destination)
+
+    monkeypatch.setattr(Path, "rename", slow_rename)
+    worker = threading.Thread(target=tracker.rename_tree, args=(source, target))
+    worker.start()
+    try:
+        assert entered.wait(2)
+        started = time.monotonic()
+        assert tracker.size_bytes == 5
+        assert time.monotonic() - started < 0.1
+    finally:
+        release.set()
+        worker.join(2)
+    assert not worker.is_alive()
+    assert tracker.size_bytes == 5
+    assert (target / "cloud.npz").read_bytes() == b"cloud"
+
+
+def test_reconcile_cancellation_is_not_a_storage_error(tmp_path):
+    path = tmp_path / "file"
+    path.write_bytes(b"data")
+    tracker = StorageTracker(tmp_path, 1, lambda: None)
+    tracker.reconcile()
+    before = tracker.size_bytes
+    cancelled = threading.Event()
+    cancelled.set()
+
+    assert tracker.reconcile(cancel_event=cancelled) is False
+    assert tracker.size_bytes == before
+    tracker.check()
 
 
 def test_tracker_external_changes_and_deletions(tmp_path):
