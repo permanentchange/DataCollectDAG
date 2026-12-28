@@ -280,7 +280,7 @@ JPEG 质量为 95。ASCII PCD 字段为 `x y z intensity has_intensity`：有效
 
 `record_group.inputs` 通过上下文键取各路处理结果，`config.sources` 指定对应媒体 topic key，要求非空且唯一、与输入名称集合一致；点云保留原始 PointCloud2。节点 setup 按实际 topic 检查全部录制相机的标定、畸变参数及双向外参，并检查各录制雷达的 `sensor2base`（有限 4×4 齐次矩阵）；缺失或无效时 session setup 失败，不生成 RAW 标定快照或接纳媒体。此时会话目录及日志可能已经创建，尝试写入 `setup_failed` 会话摘要，不写样本索引。可在保存前插入筛选或图像处理节点，用处理后点云的 Pipeline 可连接 Xtreme1 保存节点。指定 `pose_source` 后，每组需要从最早媒体时间减 `pose_padding_ms` 到最晚媒体时间加该值的定位覆盖，轨迹内相邻源时间差不得超过 `pose_max_gap_ms`。每段独立写入覆盖所需的定位样本并去重，实际定位频率取决于输入；相邻片段的插值保护区可能引用同一源观测。每段拥有自己的局部坐标原点和 CSV。
 
-当前门控版本在按序处理出现普通同步/速度/定位失败、观测复用、媒体或主帧断层、定位断层或队列反压时，关闭周期并重置输入代次，排空已经接纳的完整组，重新预热后才允许下一段；未接纳的旧代次任务或触发切段的候选不会进入下一段。会话级错误和取消按停止流程处理。手动暂停、源时间重置或输入恢复也可结束片段并重置缓存，门控开启前等待旧任务排空。门控不补造缺失观测，不放宽同步或连续性阈值。
+按序处理出现普通同步/速度失败、观测复用、媒体或主帧断层或队列反压时，仍按原有保护机制关闭周期、重置输入代次、排空已接纳的完整组并重新预热。定位 `pose_gap` 单独作为 Recording 边界处理：完整媒体组自身的定位覆盖超限时，只跳过该组并关闭当前 Recording，不关闭 gate、不清空输入缓存、不改变输入代次；后续定位覆盖合格的完整组直接开始新的 Recording。若单组定位覆盖合格、但其首个新定位点与上一 Recording 的末个定位点间隔超限，则关闭上一段并直接用当前完整组开始下一段。`pose_timeout` 等其他失败仍走原有保护机制。只有真正重置输入代次时，旧代次的在途结果才会被丢弃。会话级错误和取消按停止流程处理。手动暂停、源时间重置或输入恢复也可结束片段并重置缓存，门控开启前等待旧任务排空。门控不补造缺失观测，不放宽同步或定位连续性阈值。
 
 #### 纯雷达连续采集
 
@@ -301,7 +301,7 @@ JPEG 质量为 95。ASCII PCD 字段为 `x y z intensity has_intensity`：有效
 | `recording_gate.config.warmup_ms` | 500 | 开启门控所需的连续源时间历史，毫秒 |
 | `time_sync.config.min_offset_ms / max_offset_ms` | [-20, 20] / [-50, 50] / [-20, 20] | 其他相机/主雷达/角雷达分别相对其参考源的闭区间，毫秒 |
 | `speed_gate / time_sync / record_group.config.wait_timeout_ms` | 1000 | 从主帧接收起算的共用等待预算，毫秒 |
-| `record_group.config.pose_padding_ms / pose_max_gap_ms` | 80 / 100 | 定位覆盖的两端保护区及最大源时间间隔，毫秒 |
+| `record_group.config.pose_padding_ms / pose_max_gap_ms` | 80 / 150 | 定位覆盖的两端保护区及最大源时间间隔，毫秒 |
 | `continuity.save_queue_size` | 128 | 已接纳、尚未写完索引的完整组 |
 | `continuity.save_buffer_mib` | 4096 | 上述组引用的媒体缓冲字节，单位 MiB |
 | `continuity.pose_queue_size` | 4096 | 已接纳、尚未写完的定位样本 |
