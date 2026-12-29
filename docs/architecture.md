@@ -43,7 +43,7 @@
 
 `pause` 停止接收新帧及启动新样本；`resume` 恢复，活动时长不累计手动暂停时间。普通 Pipeline 的在途任务可继续；连续采集的手动暂停结束当前 Recording、重置输入代次，未接纳的旧代次结果不再保存，已接纳的任务继续写入。`stop` 结束 session，程序继续接受控制。`shutdown`、SIGINT 和 SIGTERM 通过控制队列收尾并退出整个程序。普通 Pipeline 停止时请求取消，连续采集停止时先停止接收并尝试排空主帧任务及已接纳的异步保存，再写入索引和摘要；两者均受停止超时约束。
 
-退出请求入队时同时设置 topic 预检查取消标记；预检查每至多 100 ms 检查一次，因此缺少 topic 时也无需等待 `time_delay_ms` 到期。外部 ROS 关闭走同一路径。启动等待被取消后，控制线程先释放已创建的 session 资源，在会话目录写入 `STOPPED` 摘要，`end_reason` 使用退出原因（如 `signal_2`），不写 `saved_samples.json`，随后处理退出命令。取消本身不设置 `last_error`；清理或摘要写入失败仍报告 `FAILED`。该取消机制不强行中断已提交的磁盘写入或节点初始化。
+退出请求入队时同时取消正在创建的 session：SessionManager 在 `session.start()` 完成前公开 `starting_session`，SIGINT、SIGTERM、shutdown 和外部 ROS 关闭可直接设置其启动取消事件，并唤醒 topic 预检查。启动容量扫描使用同一取消事件，文件遍历在目录项之间检查取消；取消不会跳过正常启动时的全量容量扫描或磁盘上限检查。启动日志按阶段输出 `session startup stage=<name> state=started/completed/failed/cancelled` 和耗时，阶段包括 `storage_reconcile`、`storage_limit_check`、`disk_free_check`、`session_directory_create`、`topic_precheck`、`nodes_setup`、`session_bind`、`sample_workers_start` 和 `monitor_threads_start`。如果在创建会话目录前取消，状态记为 `STOPPED`，不创建空会话目录；目录创建后取消则释放已创建资源并写入 `STOPPED` 摘要。取消本身不设置 `last_error`；清理或摘要写入失败仍报告 `FAILED`。取消是协作式的，可在目录项之间中断扫描，但不能强制打断单次阻塞的文件系统系统调用、节点初始化或已提交的磁盘写入。
 
 ROS2 节点使用独立 Context 和 Executor。应用处理信号，Context 关闭或 Executor 失败进入应用控制队列（`end_reason: ros_shutdown`）。会话收尾后退出 Executor，再销毁节点和 Context。同名 ROS2 节点可在图中并存，采集进程互斥由本机锁保证。
 
