@@ -28,6 +28,10 @@ def test_export_arguments_are_registered_under_tools():
     assert defaults.lidar_calibration is None
     assert defaults.lidar_name is None
     assert defaults.mode == "raw"
+    assert (defaults.min_scene_sec, defaults.max_scene_sec, defaults.max_frame_gap_ms) == (1, 10, 2000)
+    with pytest.raises(SystemExit) as caught:
+        build_parser().parse_args(["tools", "export", "/data/session", "-o", "/data/out", "--max-frame-gap-sec", "2"])
+    assert caught.value.code == 2
 
 
 def test_export_dispatches_to_shared_exporter(monkeypatch, capsys):
@@ -53,7 +57,7 @@ def test_export_dispatches_to_shared_exporter(monkeypatch, capsys):
     assert args[6] == ["top_lidar=/rslidar_points"]
     assert args[7].as_posix() == "/data/cali.json"
     assert callable(kwargs.pop("progress"))
-    assert kwargs == {"mode": "raw", "min_scene_sec": 10, "max_frame_gap_sec": 2,
+    assert kwargs == {"mode": "raw", "min_scene_sec": 1, "max_scene_sec": 10, "max_frame_gap_ms": 2000,
                       "max_pose_gap_ms": 150, "pose_padding_ms": 80}
     captured = capsys.readouterr()
     assert captured.out.strip() == '{"candidates": 3, "saved": 2, "skipped": 1}'
@@ -79,6 +83,8 @@ def test_export_help_does_not_import_optional_ros_or_visualization_dependencies(
     assert "--lidar-calibration-map" in output
     assert "--lidar-calibration PATH" in output
     assert "--mode {raw,nus}" in output
+    assert "--max-scene-sec" in output and "--max-frame-gap-ms" in output
+    assert "--max-frame-gap-sec" not in output
 
 
 def test_export_error_is_reported_under_tools_export(monkeypatch, capsys):

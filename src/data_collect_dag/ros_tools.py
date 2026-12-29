@@ -47,7 +47,8 @@ def export_nuscenes(args: argparse.Namespace) -> int:
         report = run_export(args.source, args.output, args.dry_run,
                             args.camera_map, args.lidar_name, args.meets_target_only,
                             args.lidar_calibration_map, args.lidar_calibration, mode=args.mode,
-                            min_scene_sec=args.min_scene_sec, max_frame_gap_sec=args.max_frame_gap_sec,
+                            min_scene_sec=args.min_scene_sec, max_scene_sec=args.max_scene_sec,
+                            max_frame_gap_ms=args.max_frame_gap_ms,
                             max_pose_gap_ms=args.max_pose_gap_ms, pose_padding_ms=args.pose_padding_ms,
                             progress=progress.update)
     print(format_export_summary(report))
@@ -330,7 +331,12 @@ def run_child(command: list[str]) -> int:
                 child.wait(timeout=2)
 
 def add_continuity_arguments(parser):
-    for name, default in (("min-scene-sec", 10), ("max-frame-gap-sec", 2),
-                          ("max-pose-gap-ms", 150), ("pose-padding-ms", 80)):
+    for name, default, description in (
+        ("min-scene-sec", 1, "minimum RAW scene source-time span in seconds; 0 permits short scenes"),
+        ("max-scene-sec", 10, "maximum RAW scene source-time span in seconds"),
+        ("max-frame-gap-ms", 2000, "split RAW scenes when valid main-frame gaps exceed this many milliseconds"),
+        ("max-pose-gap-ms", 150, "maximum RAW pose source-time gap in milliseconds"),
+        ("pose-padding-ms", 80, "RAW pose coverage padding in milliseconds"),
+    ):
         parser.add_argument("--" + name, type=float, default=default,
-                            help="RAW export continuity threshold (default: %(default)s)")
+                            help=description + " (default: %(default)s)")

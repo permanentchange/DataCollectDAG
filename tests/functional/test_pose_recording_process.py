@@ -198,3 +198,31 @@ def test_pose_process_session_finalizes_nonempty_recording(tmp_path, monkeypatch
         assert report["saved"] == 2 and not report["skipped"]
         assert len(report["scenes"]) == 1
     assert not (tmp_path / "delivery").exists()
+
+    from data_collect_dag import nuscenes_export
+    compensate = nuscenes_export._compensate
+    calls = []
+
+    def tracked(*args):
+        calls.append(1)
+        return compensate(*args)
+
+    monkeypatch.setattr(nuscenes_export, "_compensate", tracked)
+    result = export_dataset(session.session_root, tmp_path / "delivery", min_scene_sec=0)
+    assert len(calls) == 10  # Two groups, five lidars; publishing uses the cache.
+    assert result["saved"] == 2 and result["scenes"] == report["scenes"]
+    matrices = [np.asarray(session.calibration["pointclouds"][topic.topic])
+                for topic in session.recording.sources.values() if topic.role == "pointcloud"]
+    expected = np.asarray([matrix[:3, :3] @ [5., 0, 0] + matrix[:3, 3] for matrix in matrices], dtype="<f4")
+    for path in (tmp_path / "delivery").rglob("*.pcd"):
+        payload = path.read_bytes().split(b"DATA binary\n", 1)[1]
+        np.testing.assert_array_equal(np.frombuffer(payload, dtype="<f4").reshape(-1, 3), expected)
+    image_sources = {}
+    for item in index:
+        path = directory / item["filename"]
+        for row in json.loads(path.read_text())["observations"].values():
+            if row["filename"].endswith(".jpg"):
+                image_sources[row["token"]] = path.parent / row["filename"]
+    for path in (tmp_path / "delivery").rglob("*.jpg"):
+        assert path.stat().st_ino == image_sources[path.stem].stat().st_ino
+    assert not (tmp_path / "delivery/.prepared").exists()

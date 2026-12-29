@@ -92,8 +92,9 @@ data_collect_dag tools export \
 | `--lidar-name NAME` | 融合雷达目录及 channel 名；省略时 `raw` 使用 `LIDAR_FUSED`，`nus` 保留现有名称 |
 | `--lidar-calibration PATH` | 仅 `raw`：使用指定 JSON 的全部录制雷达外参，默认读取采集快照 |
 | `--lidar-calibration-map KEY=CALIBRATION_TOPIC` | 仅 `raw`，可重复：按逻辑雷达名映射到本次选用的标定 topic |
-| `--min-scene-sec SEC` | `raw` 最小交付 scene 源时间跨度，默认 10；可设为 0 |
-| `--max-frame-gap-sec SEC` | 相邻有效主帧源时间差超过此值时切段，默认 2，须大于 0 |
+| `--min-scene-sec SEC` | `raw` 最小交付 scene 源时间跨度，默认 1；可设为 0 |
+| `--max-scene-sec SEC` | `raw` 最大 scene 源时间跨度，默认 10，须大于 0 且不小于最小时长 |
+| `--max-frame-gap-ms MS` | 相邻有效主帧源时间差超过此值时切段，默认 2000 毫秒，须大于 0 |
 | `--max-pose-gap-ms MS` | 定位源时间连续性上限，默认 150，须大于 0 |
 | `--pose-padding-ms MS` | 媒体源时间范围两侧需要的定位覆盖，默认 80，可设为 0 |
 
@@ -103,11 +104,13 @@ data_collect_dag tools export \
 export event=progress stage=preflight elapsed_sec=42.0 stage_elapsed_sec=40.0 recording=RECORDING_ID recording_number=1/1 groups=53/1061 valid=50 excluded=3 frame_index=53 sensor=top_lidar operation=motion_compensation operation_elapsed_sec=1.2
 ```
 
-`stage` 依次包括 prepare（来源及标定检查）、index（读取媒体索引）、preflight（完整预检）、select（连续 scene 筛选）、write（正式输出）和 publish（发布目录及报告）。多 Recording 分别显示进度，正式输出前会再次出现 index；dry-run 到 select 结束。`groups` 是当前 Recording 当前阶段已遍历组数／总数，索引尚未读完时总数显示 `?`；`valid`、`excluded` 为该阶段保留和排除的数量。preflight 的 valid 尚未应用最短 scene 时长筛选，最终交付数量以摘要 saved 为准。`frame_index` 为 RAW 原始帧索引；`sensor`、`operation` 和 operation_elapsed_sec 表示当前传感器、操作及其持续时间，单组处理较慢时仍输出心跳。
+`stage` 依次包括 prepare（来源及标定检查）、index（读取媒体索引）、preflight（完整预检及点云缓存）、select（连续 scene 筛选）、write（读取缓存并发布媒体及表）和 publish（清理缓存、发布目录及报告）。多 Recording 分别显示进度，正式输出不再读取 RAW 点云或重新补偿；dry-run 到 select 结束。`groups` 是当前 Recording 当前阶段已遍历组数／总数，索引尚未读完时总数显示 `?`；`valid`、`excluded` 为该阶段保留和排除的数量。preflight 的 valid 尚未应用最短 scene 时长筛选，最终交付数量以摘要 saved 为准。`frame_index` 为 RAW 原始帧索引；`sensor`、`operation` 和 operation_elapsed_sec 表示当前传感器、操作及其持续时间，单组处理较慢时仍输出心跳。
 
 event=recording_completed 给出每个 Recording 在该阶段的最终计数，event=completed／failed／interrupted 分别表示正常完成、失败和主动中断。日志不估计剩余时间。`--mode nus` 显示重命名阶段及耗时，不提供逐组进度。Python 的 export_dataset／run_export 默认静默，可选 progress 回调接收状态增量字典（阶段、Recording、组数、传感器及操作），不包含点云或图像数组。
 
-RAW 预检会读取点云并执行运动补偿，预检结束前不创建交付目录；正式输出会再次计算合格组。dry-run 同样可能耗时较长。需要分别保存摘要和进度时：
+RAW 普通导出先验证来源、标定和目标位置，再在 `<OUTPUT>.partial/.prepared/` 创建本次独占缓存。预检对每组执行一次完整点云处理，写入二进制 PCD 和轻量帧元数据；不把整段点云保留在内存。`write_cached_pcd` 表示写入预检缓存，`publish_cached_pcd` 表示移动已筛选的缓存文件，`link_image` 表示硬链接原图。正式输出不重复计算点云，成功时删除未交付缓存并将 `.partial` 发布为最终目录。缓存不跨调用复用，缓存缺失或读写失败按导出错误处理，不作为坏帧跳过；失败或中断可能保留工作目录，最终目录和报告不会冒充成功结果。
+
+dry-run 执行完整计算和筛选，不创建工作缓存、交付目录或报告，因此仍可能耗时较长。需要分别保存摘要和进度时：
 
 ```bash
 data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR > export_summary.json 2> export_progress.log
@@ -154,7 +157,7 @@ data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR \
 
 静态纯雷达交付保留这七张表，但 `calibrated_sensor.json` 和 `ego_pose.json` 为空数组；只有融合雷达的传感器与媒体记录，`ego_pose_token` 显式为 `null`，不生成相机目录或虚构位姿。
 
-Session 模式检查全部 Recording，单段模式仅检查指定目录；输入须已正常关闭且无媒体写入错误。默认最小交付 scene 为 10 秒，不再交付部分有效样本。无合格区间时报错并输出排除详情；预检不创建输出，写出失败可能留下 `.partial`。输出及同名 `.partial`、`.report.json` 必须不存在。图片仅硬链接，要求与 RAW 同一文件系统，不静默复制。
+Session 模式检查全部 Recording，单段模式仅检查指定目录；输入须已正常关闭且无媒体写入错误。默认交付 1～10 秒的完整有效 scene，不交付部分有效样本。无合格区间时报错并输出排除详情，普通导出可能留下 `.partial` 缓存；dry-run 不落盘。输出及同名 `.partial`、`.report.json` 必须不存在。图片仅硬链接，要求与 RAW 同一文件系统，不静默复制。
 
 | 导出报告字段 | 含义 |
 | --- | --- |
@@ -176,7 +179,7 @@ Session 模式检查全部 Recording，单段模式仅检查指定目录；输�
 | `invalid_observations` | 兼容字段；当前无效观测导致整组排除，原因写入 skipped |
 | `scenes` | 实际 scene 的索引范围、sample 数、全部观测有效的 sample 数、首末参考时间差（秒）及最大相邻参考时间间隔（毫秒）；终端显示数量 |
 
-dry-run 执行相同的片段筛选和点云处理检查，不创建交付目录及旁路报告；没有满足 min_scene_sec 的 scene 时同样报错。采集片段达标不表示离线导出后仍满足同样的连续时长，转换不跨 Recording 拼接。整组排除后按相邻有效主帧的 max_frame_gap_sec 和定位连续性判断是否切段，再按 min_scene_sec 筛选完整连续区间。交付前检查 skipped、scene 连续性及实际媒体。
+dry-run 执行相同的片段筛选和点云处理检查，不创建工作缓存、交付目录及旁路报告；没有满足 min_scene_sec 的 scene 时同样报错。采集片段达标不表示离线导出后仍满足同样的连续时长，转换不跨 Recording 拼接。整组排除后按相邻有效主帧的 max_frame_gap_ms 和定位连续性判断连续区间，再按 max_scene_sec 切分并按 min_scene_sec 筛选。交付前检查 skipped、scene 连续性及实际媒体。
 
 ### 已有交付目录重新命名
 
@@ -406,19 +409,20 @@ PYTHONPATH=src python3 -m pytest tests/unit/test_nuscenes_viewer.py tests/unit/t
 
 ```bash
 data_collect_dag tools export SESSION_DIR -o OUTPUT_DIR \
-  --min-scene-sec 10 --max-frame-gap-sec 2 \
+  --min-scene-sec 1 --max-scene-sec 10 --max-frame-gap-ms 2000 \
   --max-pose-gap-ms 150 --pose-padding-ms 80
 ```
 
 | 参数 | 默认值 | 含义 |
 | --- | ---: | --- |
-| `--min-scene-sec` | 10 | 首末有效主帧源时间跨度下限；0 允许检查短段 |
-| `--max-frame-gap-sec` | 2 | 相邻有效主帧的最大源时间间隔，严格超过才切段 |
+| `--min-scene-sec` | 1 | 首末有效主帧源时间跨度下限；0 允许检查短段 |
+| `--max-scene-sec` | 10 | 首末有效主帧源时间跨度上限，下一帧会严格超过时另起一段 |
+| `--max-frame-gap-ms` | 2000 | 相邻有效主帧的最大源时间间隔，单位毫秒，严格超过才切段 |
 | `--max-pose-gap-ms` | 150 | 定位插值允许跨越的最大相邻定位间隔 |
 | `--pose-padding-ms` | 80 | 媒体源时间范围两侧的定位保护区 |
 
-所有值须有限；间隔阈值须为正数，最小时长和保护区可为零。这些参数只作用于 RAW 导出，不改变采集或 `--mode nus` 重命名行为。默认值不受旧采集预热配置影响。
+所有值须有限；最大时长和间隔阈值须为正数，最小时长和保护区可为零，最小时长不得大于最大时长。这些参数只作用于 RAW 导出，不改变采集或 `--mode nus` 重命名行为。
 
 五相机及五雷达必须全部有效，动态观测和点云补偿都必须有定位覆盖；无效帧仅在报告中保留。剔除坏帧后，前后有效主帧仍可属于同一 scene，条件是间隔未超阈值且定位属于同一连续段。定位缺口、坏定位和时钟回退不可跨越，即使主帧间隔小于 2 秒。原始帧索引可缺号，报告的 samples 是实际保留数量。
 
-合格区间完整保留，不固定切成 10 秒：23 秒保留整段；定位缺口两侧分别为 12 秒和 15 秒则生成两段；6 秒和 7 秒均排除，不拼接。`--meets-target-only` 仍只是原始 Recording 的额外选择条件，不能代替最终 scene 验收。
+每个连续区间按源时间顺序贪心切分：下一有效帧会让首末跨度超过 max_scene_sec 时，以该帧开始新 scene；等于上限仍属于当前 scene，边界帧不复用，不跨 Recording 或定位断点拼接。切分后不足 min_scene_sec 的段（包括尾段）排除，在 excluded_scenes 中记录 below_min_scene_sec；不向前均衡或合并尾段。时长按首末有效主帧计算，不按帧数或固定时钟网格推算。`--meets-target-only` 仍只是原始 Recording 的额外选择条件，不能代替最终 scene 验收。

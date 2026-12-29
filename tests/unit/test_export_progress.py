@@ -52,7 +52,7 @@ def test_unwritable_stderr_does_not_fail_export():
     assert not progress._thread.is_alive()
 
 
-def test_progress_tracks_two_passes_and_keeps_library_output_silent(raw_session, tmp_path, capsys):
+def test_progress_tracks_prepare_and_cache_publish_and_keeps_library_silent(raw_session, tmp_path, capsys):
     expected = _export(raw_session, tmp_path / "dry", dry_run=True)
     captured = capsys.readouterr()
     assert captured.out == captured.err == ""
@@ -66,13 +66,15 @@ def test_progress_tracks_two_passes_and_keeps_library_output_silent(raw_session,
         snapshots.append(dict(state))
     stages = [event["stage"] for event in events if "stage" in event]
     assert stages == ["prepare", "index", "preflight", "index", "preflight", "select",
-                      "index", "write", "index", "write", "publish"]
+                      "write", "write", "publish"]
     completed = [row for row, event in zip(snapshots, events) if event.get("event") == "recording_completed"]
     assert len(completed) == 4
     assert all(row["processed"] == row["total"] == row["valid"] == 1 for row in completed)
     assert all(row["excluded"] == 0 for row in completed)
     assert any(row.get("sensor") == "top_lidar" and row.get("operation") == "static_fusion" for row in events)
-    assert any(row.get("operation") == "write_pcd" for row in events)
+    assert any(row.get("operation") == "write_cached_pcd" for row in events)
+    assert any(row.get("operation") == "publish_cached_pcd" for row in events)
+    assert not (tmp_path / "delivery/.prepared").exists()
     assert json.loads((tmp_path / "delivery.report.json").read_text()) == expected
     events = []
     recording = next(path.parent for path in raw_session.glob("*/recording_meta.json"))
@@ -84,13 +86,15 @@ def test_progress_tracks_two_passes_and_keeps_library_output_silent(raw_session,
 
 def test_short_scenes_fail_at_selection_with_exclusion_counts(raw_session, tmp_path):
     stream = io.StringIO()
-    with pytest.raises(ValueError, match="no qualifying continuous scenes"):
+    with pytest.raises(ValueError, match="no qualifying continuous scenes") as caught:
         with ExportProgressLogger(raw_session, tmp_path / "short", stream=stream) as progress:
             export_dataset(raw_session, tmp_path / "short", min_scene_sec=1,
                            lidar_calibration_map={"top_lidar": "/rslidar_points"}, progress=progress.update)
     assert "event=failed stage=select" in stream.getvalue()
     assert "groups=2/2 valid=0 excluded=2" in stream.getvalue()
-    assert not (tmp_path / "short.partial").exists() and not (tmp_path / "short.report.json").exists()
+    assert json.loads(str(caught.value).partition(": ")[2])["saved"] == 0
+    assert (tmp_path / "short.partial/.prepared").is_dir()
+    assert not (tmp_path / "short").exists() and not (tmp_path / "short.report.json").exists()
 
 
 def test_excluded_groups_are_counted_and_dry_run_stays_read_only(raw_session, tmp_path):
@@ -111,7 +115,8 @@ def test_callback_failure_is_not_treated_as_invalid_media(raw_session, tmp_path)
 
     with pytest.raises(RuntimeError, match="export progress callback failed: synthetic observer failure"):
         _export(raw_session, tmp_path / "callback_failure", progress=fail)
-    assert not (tmp_path / "callback_failure.partial").exists()
+    assert (tmp_path / "callback_failure.partial").exists()
+    assert not (tmp_path / "callback_failure").exists()
 
 
 def test_index_failure_and_write_failure_report_stage(raw_session, tmp_path, monkeypatch):
@@ -127,9 +132,10 @@ def test_index_failure_and_write_failure_report_stage(raw_session, tmp_path, mon
     with pytest.raises(OSError, match="synthetic write failure"):
         with progress:
             _export(raw_session, tmp_path / "delivery", progress=progress.update)
-    assert "event=failed stage=write" in stream.getvalue()
-    assert "operation=write_pcd" in stream.getvalue()
+    assert "event=failed stage=preflight" in stream.getvalue()
+    assert "operation=write_cached_pcd" in stream.getvalue()
     assert not progress._thread.is_alive() and not (tmp_path / "delivery").exists()
+    monkeypatch.undo()
     index = next(raw_session.glob("*/index.jsonl"))
     index.write_text("invalid json\n")
     stream = io.StringIO()
@@ -137,7 +143,8 @@ def test_index_failure_and_write_failure_report_stage(raw_session, tmp_path, mon
         with ExportProgressLogger(raw_session, tmp_path / "bad", stream=stream) as progress:
             _export(raw_session, tmp_path / "bad", progress=progress.update)
     assert "event=failed stage=index" in stream.getvalue()
-    assert not progress._thread.is_alive() and not (tmp_path / "bad.partial").exists()
+    assert not progress._thread.is_alive() and not (tmp_path / "bad").exists()
+    assert (tmp_path / "bad.partial").exists()
 
 
 def test_compatibility_entry_logs_progress_to_stderr_only(raw_session, tmp_path, monkeypatch, capsys):

@@ -51,6 +51,7 @@ def raw_session(tmp_path):
 
 
 def export(root, output, **kwargs):
+    kwargs.setdefault('min_scene_sec', 0)  # These fixtures intentionally contain one frame per Recording.
     return export_dataset(root, output, lidar_calibration_map={'top_lidar': '/rslidar_points'}, **kwargs)
 
 
@@ -124,7 +125,12 @@ def test_bad_group_or_missing_declared_pose_is_reported(raw_session, tmp_path, p
         manifest = json.loads(path.read_text())
         manifest['recording']['pose_source'] = 'localization'
         path.write_text(json.dumps(manifest))
-    report = export(raw_session, tmp_path/'out', dry_run=True)
+    if problem == 'pose':
+        with pytest.raises(ValueError, match='no qualifying continuous scenes') as caught:
+            export(raw_session, tmp_path/'out', dry_run=True)
+        report = json.loads(str(caught.value).partition(': ')[2])
+    else:
+        report = export(raw_session, tmp_path/'out', dry_run=True)
     assert report['saved'] == (0 if problem == 'pose' else 1)
     assert len(report['skipped']) == (2 if problem == 'pose' else 1)
     assert len(report['scenes']) == report['saved']
@@ -142,7 +148,7 @@ def test_shared_entry_mapping_and_no_image_filesystem_check(raw_session, tmp_pat
     monkeypatch.setattr(nuscenes_export, 'nearest_existing_path', unexpected_filesystem_check)
     output = tmp_path/'out'
     options = {} if lidar_name is None else {'lidar_name': lidar_name}
-    report = run_export(raw_session, output,
+    report = run_export(raw_session, output, min_scene_sec=0,
                         lidar_calibration_map_items=['top_lidar=/rslidar_points'], **options)
     assert report['saved'] == 2
     expected_name = 'LIDAR_FUSED' if lidar_name is None else lidar_name
@@ -180,9 +186,9 @@ def test_override_recomputes_static_cloud_and_keeps_raw_bytes(raw_session, tmp_p
               for path in raw_session.rglob('*') if path.is_file()}
     override = write_override(raw_session, tmp_path/'cali.json', nested=nested)
     output = tmp_path/'corrected'
-    dry = run_export(raw_session, output, dry_run=True, lidar_calibration=override)
+    dry = run_export(raw_session, output, dry_run=True, lidar_calibration=override, min_scene_sec=0)
     assert not output.exists() and not output.with_suffix('.partial').exists()
-    report = run_export(raw_session, output, lidar_calibration=override)
+    report = run_export(raw_session, output, lidar_calibration=override, min_scene_sec=0)
     assert report == dry
     assert report['saved'] == 2 and not report['skipped']
     assert report['lidar_calibration_source'] == 'override'
@@ -201,7 +207,7 @@ def test_override_recomputes_static_cloud_and_keeps_raw_bytes(raw_session, tmp_p
 
 def test_override_combines_with_explicit_topic_mapping_for_single_recording(raw_session, tmp_path):
     override = write_override(raw_session, tmp_path/'cali.json', topic='/new_top')
-    report = run_export(raw_session/('{:032x}'.format(1)), tmp_path/'one', dry_run=True,
+    report = run_export(raw_session/('{:032x}'.format(1)), tmp_path/'one', dry_run=True, min_scene_sec=0,
                         lidar_calibration=override,
                         lidar_calibration_map_items=['top_lidar=/new_top'])
     assert report['saved'] == 1 and report['source_mode'] == 'recording'
@@ -271,7 +277,7 @@ def test_scope_logical_key_is_distinct_from_storage_name(raw_session, tmp_path):
     with pytest.raises(ValueError, match="unknown captured lidar"):
         export_dataset(raw_session, tmp_path / "wrong", dry_run=True,
                        lidar_calibration_map={"top_lidar": "/rslidar_points"})
-    report = export_dataset(raw_session, tmp_path / "right", dry_run=True,
+    report = export_dataset(raw_session, tmp_path / "right", dry_run=True, min_scene_sec=0,
                             lidar_calibration_map={"top_lidar_scope": "/rslidar_points"})
     assert report["saved"] == 2 and not report["skipped"]
     assert report["lidar_calibration_map"]["top_lidar_scope"] == "/rslidar_points"
