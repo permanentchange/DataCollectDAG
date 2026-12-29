@@ -62,6 +62,8 @@ class SessionRuntime:
         self.metrics = MetricsRecorder(self.session_root / ".save_outputs.jsonl")
         self.summary_writer = SummaryWriter()
         self.cancel_event = threading.Event()
+        self._startup_cancel_event = threading.Event()
+        self._startup_cancel_reason: Optional[str] = None
         self.main_frame_queue: "queue.Queue[MainFrameEvent]" = queue.Queue(maxsize=self.runtime.main_frame_queue_size)
         self._workers = []
         self._nodes = {}
@@ -112,16 +114,124 @@ class SessionRuntime:
         )
         self.logger = logging.getLogger("data_collect_dag.session")
 
+    def cancel_startup(self, reason: str) -> None:
+        """Request cooperative cancellation while this session is being initialized."""
+        if self._startup_cancel_reason is None:
+            self._startup_cancel_reason = reason
+        self._startup_cancel_event.set()
+        self.ros_adapter.cancel_topic_waits(reason)
+
+    def _raise_if_startup_cancelled(self) -> None:
+        if self._startup_cancel_event.is_set():
+            raise TopicPrecheckCancelled(self._startup_cancel_reason or "external_shutdown")
+
+    def _run_startup_stage(self, name: str, operation: Callable[[], Any]) -> Any:
+        started = time.monotonic()
+        self.logger.info(
+            "session startup stage=%s state=started session_id=%s pipeline=%s",
+            name, self.session_id, self.pipeline.name,
+        )
+        try:
+            result = operation()
+        except TopicPrecheckCancelled as exc:
+            elapsed = time.monotonic() - started
+            self.metrics.duration("startup/" + name, elapsed)
+            self.logger.info(
+                "session startup stage=%s state=cancelled elapsed_sec=%.3f session_id=%s reason=%s",
+                name, elapsed, self.session_id, exc.reason,
+            )
+            raise
+        except Exception:
+            elapsed = time.monotonic() - started
+            self.metrics.duration("startup/" + name, elapsed)
+            self.logger.exception(
+                "session startup stage=%s state=failed elapsed_sec=%.3f session_id=%s",
+                name, elapsed, self.session_id,
+            )
+            raise
+        elapsed = time.monotonic() - started
+        self.metrics.duration("startup/" + name, elapsed)
+        self.logger.info(
+            "session startup stage=%s state=completed elapsed_sec=%.3f session_id=%s",
+            name, elapsed, self.session_id,
+        )
+        return result
+
+    def _reconcile_storage_for_startup(self) -> None:
+        completed = self.storage_tracker.reconcile(cancel_event=self._startup_cancel_event)
+        if not completed:
+            self._raise_if_startup_cancelled()
+            # A failed scan records its I/O error in StorageTracker; check() raises
+            # that error rather than allowing startup with an incomplete capacity view.
+            self.storage_tracker.check()
+            raise RuntimeError("storage reconciliation did not complete")
+        self._raise_if_startup_cancelled()
+
+    def _start_sample_workers(self) -> None:
+        effective_workers = self.runtime.sample_workers
+        self._workers = []
+        for worker_idx in range(effective_workers):
+            self._raise_if_startup_cancelled()
+            worker = threading.Thread(
+                target=self._sample_loop,
+                name=f"sample-worker-{self.session_id}-{worker_idx}",
+                daemon=True,
+            )
+            worker.start()
+            self._workers.append(worker)
+
+    def _start_monitor_threads(self) -> None:
+        self._raise_if_startup_cancelled()
+        if self.recording is not None and self.pipeline.continuity.recover_after_sec:
+            self._recovery_thread = threading.Thread(
+                target=self._monitor_inputs, name="input-monitor", daemon=True,
+            )
+            self._recovery_thread.start()
+        if self.pipeline.stop_conditions and self.pipeline.stop_conditions.max_duration_sec is not None:
+            self._duration_thread = threading.Thread(
+                target=self._duration_monitor_loop,
+                name=f"duration-monitor-{self.session_id}",
+                daemon=True,
+            )
+            self._duration_thread.start()
+        if self.storage_tracker is not None:
+            self._storage_thread = threading.Thread(
+                target=self._storage_monitor_loop, name=f"storage-monitor-{self.session_id}", daemon=True,
+            )
+            self._storage_thread.start()
+
     def start(self) -> None:
         configure_logging("DEBUG" if self.runtime.debug else None)
+        self.logger.info(
+            "session startup state=started session_id=%s pipeline=%s",
+            self.session_id, self.pipeline.name,
+        )
         try:
+            self._raise_if_startup_cancelled()
             self._publish_storage()
             if self.storage_tracker is not None:
-                self.storage_tracker.reconcile()
-                self.storage_tracker.check()
-            check_disk_free(self.app_config.output_root_dir, self.app_config.disk_storage_need_gb)
+                self._run_startup_stage("storage_reconcile", self._reconcile_storage_for_startup)
+                self._run_startup_stage("storage_limit_check", self.storage_tracker.check)
+            self._run_startup_stage(
+                "disk_free_check",
+                lambda: check_disk_free(self.app_config.output_root_dir, self.app_config.disk_storage_need_gb),
+            )
+            self._raise_if_startup_cancelled()
             self._publish_storage()
-            self.session_root.mkdir(parents=True, exist_ok=False)
+            self._run_startup_stage(
+                "session_directory_create",
+                lambda: self.session_root.mkdir(parents=True, exist_ok=False),
+            )
+        except TopicPrecheckCancelled as exc:
+            self.logger.info(
+                "session startup cancelled before session directory session_id=%s reason=%s",
+                self.session_id, exc.reason,
+            )
+            self.status_manager.set_last_error(None)
+            self.status_manager.set_idle(
+                RecentSessionStatus.STOPPED, session_id=self.session_id, pipeline_name=self.pipeline.name,
+            )
+            raise
         except Exception as exc:
             self._last_error = str(exc)
             self.logger.exception("session admission or directory creation failed session_id=%s", self.session_id)
@@ -130,17 +240,21 @@ class SessionRuntime:
                                          pipeline_name=self.pipeline.name)
             raise
         try:
-            self._log_handler = attach_session_log_file(self.session_root / "debug.log")
-            self._precheck_topics()
-            self._build_nodes()
+            self._raise_if_startup_cancelled()
+            self._log_handler = self._run_startup_stage(
+                "session_log_attach", lambda: attach_session_log_file(self.session_root / "debug.log"),
+            )
+            self._run_startup_stage("topic_precheck", self._precheck_topics)
+            self._raise_if_startup_cancelled()
+            self._run_startup_stage("nodes_setup", self._build_nodes)
+            self._raise_if_startup_cancelled()
             self._active = True
             self._accepting_frames = True
             self._run_started_monotonic = time.monotonic()
             self.status_manager.set_running(self.session_id, self.pipeline.name, self._start_time,
                                             session_root=self.session_root)
-            self.ros_adapter.bind_session(self)
-            self._workers = []
-            effective_workers = self.runtime.sample_workers
+            self._run_startup_stage("session_bind", lambda: self.ros_adapter.bind_session(self))
+            self._raise_if_startup_cancelled()
             self._bound_at = time.monotonic()
             self._log_risky_runtime_configuration()
             self.logger.info(
@@ -148,34 +262,18 @@ class SessionRuntime:
                 self.session_id,
                 self.pipeline.name,
                 self.runtime.debug,
-                effective_workers,
+                self.runtime.sample_workers,
                 self.runtime.node_workers,
                 self.runtime.main_frame_queue_size,
                 self.runtime.main_frame_delay_ms,
             )
-            for worker_idx in range(effective_workers):
-                worker = threading.Thread(
-                    target=self._sample_loop,
-                    name=f"sample-worker-{self.session_id}-{worker_idx}",
-                    daemon=True,
-                )
-                worker.start()
-                self._workers.append(worker)
-            if self.recording is not None and self.pipeline.continuity.recover_after_sec:
-                self._recovery_thread = threading.Thread(target=self._monitor_inputs, name="input-monitor", daemon=True)
-                self._recovery_thread.start()
-            if self.pipeline.stop_conditions and self.pipeline.stop_conditions.max_duration_sec is not None:
-                self._duration_thread = threading.Thread(
-                    target=self._duration_monitor_loop,
-                    name=f"duration-monitor-{self.session_id}",
-                    daemon=True,
-                )
-                self._duration_thread.start()
-            if self.storage_tracker is not None:
-                self._storage_thread = threading.Thread(
-                    target=self._storage_monitor_loop, name=f"storage-monitor-{self.session_id}", daemon=True,
-                )
-                self._storage_thread.start()
+            self._run_startup_stage("sample_workers_start", self._start_sample_workers)
+            self._run_startup_stage("monitor_threads_start", self._start_monitor_threads)
+            self._raise_if_startup_cancelled()
+            self.logger.info(
+                "session startup state=completed session_id=%s pipeline=%s",
+                self.session_id, self.pipeline.name,
+            )
         except Exception as exc:
             cancelled = isinstance(exc, TopicPrecheckCancelled)
             if cancelled:
@@ -908,41 +1006,88 @@ class SessionManager:
         self.status_manager = status_manager
         self.command_callback = command_callback
         self.active_session: SessionRuntime = None
+        self.starting_session: Optional[SessionRuntime] = None
+        self._lock = threading.RLock()
+        self._starting = False
+        self._startup_cancel_reason: Optional[str] = None
         self.logger = logging.getLogger("data_collect_dag.session_manager")
 
     def start(self, pipeline_name: str) -> SessionRuntime:
         if pipeline_name not in self.app_config.pipelines:
             raise KeyError(f"unknown pipeline: {pipeline_name}")
-        if self.active_session is not None:
-            self.stop(reason="replaced_by_new_start", status=RecentSessionStatus.STOPPED)
-        self.logger.info("starting session for pipeline=%s", pipeline_name)
-        session = SessionRuntime(
-            app_config=self.app_config,
-            pipeline=self.app_config.pipelines[pipeline_name],
-            calibration=self.calibration,
-            ros_adapter=self.ros_adapter,
-            status_manager=self.status_manager,
-            command_callback=self.command_callback,
-        )
-        session.start()
-        self.active_session = session
-        return session
+        with self._lock:
+            if self._startup_cancel_reason is not None:
+                raise TopicPrecheckCancelled(self._startup_cancel_reason)
+            if self._starting:
+                raise RuntimeError("a session startup is already in progress")
+            self._starting = True
+        session = None
+        try:
+            if self.active_session is not None:
+                self.stop(reason="replaced_by_new_start", status=RecentSessionStatus.STOPPED)
+            with self._lock:
+                if self._startup_cancel_reason is not None:
+                    raise TopicPrecheckCancelled(self._startup_cancel_reason)
+            self.logger.info("starting session for pipeline=%s", pipeline_name)
+            session = SessionRuntime(
+                app_config=self.app_config,
+                pipeline=self.app_config.pipelines[pipeline_name],
+                calibration=self.calibration,
+                ros_adapter=self.ros_adapter,
+                status_manager=self.status_manager,
+                command_callback=self.command_callback,
+            )
+            with self._lock:
+                self.starting_session = session
+                cancel_reason = self._startup_cancel_reason
+            if cancel_reason is not None:
+                session.cancel_startup(cancel_reason)
+            session.start()
+            with self._lock:
+                self.active_session = session
+                if self.starting_session is session:
+                    self.starting_session = None
+            return session
+        finally:
+            with self._lock:
+                if self.starting_session is session:
+                    self.starting_session = None
+                self._starting = False
+
+    def cancel_startup(self, reason: str) -> bool:
+        with self._lock:
+            if self._startup_cancel_reason is None:
+                self._startup_cancel_reason = reason
+            session = self.starting_session
+        if session is not None:
+            session.cancel_startup(reason)
+            return True
+        return self._starting
 
     def stop(self, *, reason: str = "external_stop", status: RecentSessionStatus = RecentSessionStatus.STOPPED) -> None:
-        if self.active_session is None:
+        with self._lock:
+            session = self.active_session
+            starting = self.starting_session
+        if session is None:
+            if starting is not None:
+                starting.cancel_startup(reason)
             return
         self.logger.info("stopping active session reason=%s status=%s", reason, status.value)
         try:
-            self.active_session.stop(reason=reason, status=status)
+            session.stop(reason=reason, status=status)
         finally:
-            self.active_session = None
+            with self._lock:
+                if self.active_session is session:
+                    self.active_session = None
 
     def pause(self) -> None:
-        if self.active_session is None:
-            return
-        self.active_session.pause()
+        with self._lock:
+            session = self.active_session
+        if session is not None:
+            session.pause()
 
     def resume(self) -> None:
-        if self.active_session is None:
-            return
-        self.active_session.resume()
+        with self._lock:
+            session = self.active_session
+        if session is not None:
+            session.resume()
