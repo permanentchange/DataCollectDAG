@@ -221,13 +221,10 @@ def test_raw_reference_parameters_match_demo():
         "time_sync.config.min_offset_ms / max_offset_ms": " / ".join(
             sync_window(ids) for ids in [camera_ids, ["sync_top_lidar"], corner_ids]
         ),
-        "speed_gate / time_sync / record_group.config.wait_timeout_ms": str(common(
+        "speed_gate / time_sync.config.wait_timeout_ms": str(common(
             node["config"]["wait_timeout_ms"] for node in raw["nodes"]
-            if node["type"] in {"speed_gate", "time_sync", "record_group"}
+            if node["type"] in {"speed_gate", "time_sync"}
         )),
-        "record_group.config.pose_padding_ms / pose_max_gap_ms": (
-            f"{sink['pose_padding_ms']} / {sink['pose_max_gap_ms']}"
-        ),
         "continuity.max_gap_ms / target_sec": f"{continuity['max_gap_ms']} / {continuity['target_sec']}",
         "continuity.recover_after_sec / recovery_interval_sec": (
             f"{continuity['recover_after_sec']} / {continuity['recovery_interval_sec']}"

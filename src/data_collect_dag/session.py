@@ -431,6 +431,9 @@ class SessionRuntime:
             if not self.wants_frame(topic_key):
                 return
             self.metrics.received_message(topic_key, now)
+            if self.recording is not None and topic_key == self.recording.pose_source:
+                self.recording.localization.append(frame)
+                return
             if self.recording is not None:
                 stamp = frame.meta.source_timestamp_ns
                 previous = self._clocks.heads.get(topic_key)
@@ -496,10 +499,9 @@ class SessionRuntime:
                 if (not self._accepting_frames or self.recording.draining or self._recovery_keys
                         or now < self._recovery_due or now - self._bound_at < config.recover_after_sec):
                     continue
-                stale = tuple(key for key in self._sources
+                stale = tuple(key for key in self._sources if key != self.recording.pose_source
                               if now - self._last_arrival.get(key, self._bound_at) >= config.recover_after_sec)
-                if stale and len(stale) == len(self._sources):
-                    self.recording.boundary("all_inputs_silent")
+                if stale and len(stale) == len(self._sources - {self.recording.pose_source}):
                     if self.recording.gate_enabled and self.recording.gate_open:
                         self.reset_inputs("all_inputs_silent")
                     continue
@@ -507,7 +509,6 @@ class SessionRuntime:
                     continue
                 self._recovery_keys = stale
                 self._recovery_due = now + config.recovery_interval_sec
-                self.recording.boundary("input_silent")
                 self.reset_inputs("input_silent")
                 self.metrics.count("recovery_requested")
             self._command_callback(ControlCommand(kind="recover_inputs", session_id=self.session_id,
@@ -619,21 +620,9 @@ class SessionRuntime:
                 for key, detail in sample.metadata.get("missing_inputs", {}).items():
                     self.metrics.count(f"sync_miss/{key}/{detail}")
                 reason = outcome.reason or "missing_media_batch"
-                if outcome.status == NodeResult.SKIP_SAMPLE and reason == "pose_gap":
-                    # A pose gap invalidates this media group and ends only the
-                    # current Recording. Keep the input cache, gate and generation
-                    # so later complete groups can resume directly.
-                    self.recording.boundary("pose_gap")
-                elif reason != "recording_gate_closed":
-                    if self.recording.gate_enabled and outcome.status not in {
-                        NodeResult.FAIL_SESSION, NodeResult.CANCEL_SESSION,
-                    }:
-                        # Other ordered failures close the cycle. Clearing the
-                        # generation discards later in-flight work, not admitted
-                        # saves. Reopen only after old tasks have drained.
-                        self.recording.backpressure(reason)
-                    else:
-                        self.recording.boundary(reason)
+                # Ordinary sample failures do not invalidate other queued media.
+                if outcome.status in {NodeResult.FAIL_SESSION, NodeResult.CANCEL_SESSION}:
+                    self.recording.boundary(reason)
             self._state_condition.notify_all()
 
     def media_saved(self) -> None:

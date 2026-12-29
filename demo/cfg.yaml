@@ -421,7 +421,6 @@ pipelines:
         pose_source: localization
         pose_max_gap_ms: 150
         pose_padding_ms: 80
-        wait_timeout_ms: 1000
     - node_id: end
       type: end
     edges:
@@ -630,7 +629,6 @@ pipelines:
         pose_source: localization
         pose_max_gap_ms: 150
         pose_padding_ms: 80
-        wait_timeout_ms: 1000
     - node_id: end
       type: end
     edges:

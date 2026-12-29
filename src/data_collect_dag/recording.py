@@ -14,7 +14,7 @@ import uuid
 from data_collect_dag.io_utils import write_json
 from data_collect_dag.calibration import recording_calibration
 from data_collect_dag.models import NodeResult
-from data_collect_dag.recording_files import MediaBatch, MediaFiles, PoseFile
+from data_collect_dag.recording_files import MediaBatch, MediaFiles, LocalizationWriter
 from data_collect_dag.storage import tracked_write
 from data_collect_dag.workers import WorkerPool
 
@@ -26,9 +26,6 @@ class Recording:
     saved: int = 0
     first_ns: Optional[int] = None
     last_ns: Optional[int] = None
-    pose_ns: int = -1
-    poses_written: int = 0
-    pose_file: Optional[PoseFile] = None
     error: Optional[str] = None
 
 
@@ -40,7 +37,6 @@ class SaveJob:
     timestamp_ns: int
     size: int
     media: Dict[str, Future]
-    poses: Future
     references: Dict[str, str]
     admitted_at: float
 
@@ -79,20 +75,25 @@ class RecordingRuntime:
             "format_version": 2, "pipeline": session.pipeline.name, "main_source": self.main_source,
             "recording": {"cameras": [key for key, topic in self.sources.items() if topic.role == "image"],
                           "lidars": [key for key, topic in self.sources.items() if topic.role == "pointcloud"],
-                          "pose_source": self.pose_source},
+                          "pose_source": self.pose_source,
+                          "pose_file": "odom.csv" if self.pose_source else None},
             "sensors": {key: {"topic": topic.topic, "sensor_name": topic.sensor_name} for key, topic in self.sources.items()},
         }, self.tracker)
         self.catalog = self.root / "recordings.jsonl"
         self.catalog.touch()
-        self._media_pool = WorkerPool(config.media_workers, "media")
+        self.localization = (LocalizationWriter(self.root, config.pose_queue_size, self.tracker,
+                                                 session.metrics, session.logger)
+                             if self.pose_source else None)
+        self._media_pool = None
         try:
-            self._pose_pool = WorkerPool(1, "trajectory")
+            self._media_pool = WorkerPool(config.media_workers, "media")
             self._writer = threading.Thread(target=self._write, name="recording-index", daemon=True)
             self._writer.start()
         except BaseException:
-            self._media_pool.shutdown(wait=False)
-            if hasattr(self, "_pose_pool"):
-                self._pose_pool.shutdown(wait=False)
+            if self._media_pool is not None:
+                self._media_pool.shutdown(wait=False)
+            if self.localization is not None:
+                self.localization.close(time.monotonic() + 1)
             raise
         session.metrics.save_output(str(self.catalog))
 
@@ -103,7 +104,7 @@ class RecordingRuntime:
         if self.gate_open:
             return True
         # Also wait for older recordings closed by manual pause/input recovery.
-        if self._segments or self._groups or self._poses:
+        if self._segments > int(self._current is not None) or self._groups:
             return False
         self.gate_open = True
         self.session.metrics.count("recording_gate_opened")
@@ -131,44 +132,17 @@ class RecordingRuntime:
             return "save_limit_pending"
         stamps = {key: int(frame.meta.source_timestamp_ns) for key, frame in batch.frames.items()}
         if any(value <= self._last_media.get(key, -1) for key, value in stamps.items()):
-            if self.gate_enabled:
-                return self.backpressure("reused_observation")
-            self.boundary("reused_observation")
             return "reused_observation"
-        max_gap_ns = self.config.max_gap_ms * 1e6
-        if self._last_main_ns is not None:
-            if stamp - self._last_main_ns > max_gap_ns:
-                if self.gate_enabled:
-                    return self.backpressure("main_timestamp_gap")
-                self.boundary("main_timestamp_gap")
-            else:
-                gaps = [key for key, value in stamps.items() if value - self._last_media[key] > max_gap_ns]
-                if gaps:
-                    for key in gaps:
-                        self.session.metrics.count(f"media_gap/{key}")
-                    if self.gate_enabled:
-                        return self.backpressure("media_timestamp_gap")
-                    self.boundary("media_timestamp_gap")
         size = batch.bytes
         budget = self.config.save_buffer_mib * 1024**2
-        if size > budget or len(batch.poses) > self.config.pose_queue_size:
-            self._fail(RuntimeError("single group exceeds save_buffer_mib or pose_queue_size"))
+        if size > budget:
+            self._fail(RuntimeError("single group exceeds save_buffer_mib"))
             return "group_exceeds_buffer"
         record = self._current
-        poses = tuple(frame for frame in batch.poses
-                      if record is None or frame.meta.source_timestamp_ns > record.pose_ns)
-        if record and poses and record.pose_ns > 0 and poses[0].meta.source_timestamp_ns - record.pose_ns > self.pose_gap_ns:
-            # This batch has valid internal pose coverage, but it cannot extend
-            # the previous trajectory. Close that segment and let this complete
-            # batch start a new Recording without resetting the input gate.
-            self.boundary("pose_gap")
-            record, poses = None, batch.poses
         if self._groups >= self.config.save_queue_size:
             return self.backpressure("save_queue_full")
         if self._bytes + size > budget:
             return self.backpressure("save_buffer_full")
-        if self._poses + len(poses) > self.config.pose_queue_size:
-            return self.backpressure("pose_queue_full")
 
         if record is None:
             record = self._current = Recording(self.root / uuid.uuid4().hex)
@@ -178,16 +152,12 @@ class RecordingRuntime:
         self._admitted += 1
         self._groups += 1
         self._bytes += size
-        self._poses += len(poses)
         self._queues()
         media = {key: self._media_pool.submit(self._media.write, staging, key, frame)
                  for key, frame in batch.frames.items()}
-        pose_job = self._pose_pool.submit(self._write_poses, record, poses)
         self._jobs.put(SaveJob(record, token, record.next_index, stamp, size, media,
-                               pose_job, dict(batch.references), time.monotonic()))
+                               dict(batch.references), time.monotonic()))
         record.next_index += 1
-        if poses:
-            record.pose_ns = poses[-1].meta.source_timestamp_ns
         self._last_main_ns = stamp
         self._last_media = stamps
         self.session.metrics.count("save_admitted")
@@ -196,7 +166,7 @@ class RecordingRuntime:
     def boundary(self, reason: str, *, reset_clock: bool = False) -> None:
         if self._current is not None:
             record, self._current = self._current, None
-            self._jobs.put((record, reason, self._pose_pool.submit(self._close_pose_file, record)))
+            self._jobs.put((record, reason))
         self._last_main_ns = None
         if reset_clock:
             self._last_media.clear()
@@ -205,7 +175,6 @@ class RecordingRuntime:
         if self.draining:
             return reason
         self.draining = True
-        self.boundary(reason)
         self.session.logger.warning("recording admission paused reason=%s groups=%d bytes=%d poses=%d",
                                     reason, self._groups, self._bytes, self._poses)
         self.session.reset_inputs(reason)
@@ -213,40 +182,13 @@ class RecordingRuntime:
         return reason
 
     def _resume_if_empty(self) -> None:
-        if self.draining and not self.error and not self._segments and not self._groups and not self._poses:
+        if self.draining and not self.error and not self._groups:
             self.draining = False
             self.session.logger.info("recording backlog drained")
 
     def _queues(self) -> None:
-        for name, count in (("save_groups", self._groups), ("save_bytes", self._bytes), ("poses", self._poses)):
+        for name, count in (("save_groups", self._groups), ("save_bytes", self._bytes)):
             self.session.metrics.queue_size(name, count)
-
-    def _write_poses(self, record: Recording, frames) -> None:
-        count = 0
-        try:
-            if not frames:
-                return
-            if record.pose_file is None:
-                record.directory.mkdir(parents=True, exist_ok=True)
-                record.pose_file = PoseFile(record.directory / "odom.csv")
-            for frame in frames:
-                if self._abort.is_set():
-                    raise RuntimeError("trajectory drain aborted")
-                record.pose_file.write(frame)
-                count += 1
-            record.pose_file.handle.flush()
-            record.poses_written += count
-            self.session.metrics.count("poses_written", count)
-            if self.tracker:
-                self.tracker.refresh(record.directory / "odom.csv")
-        finally:
-            with self.condition:
-                self._poses -= len(frames)
-                self._queues()
-
-    def _close_pose_file(self, record: Recording) -> None:
-        if record.pose_file is not None:
-            record.pose_file.handle.close()
 
     def _write(self) -> None:
         while (job := self._jobs.get()) is not None:
@@ -270,7 +212,6 @@ class RecordingRuntime:
                         self.session.metrics.duration("jpeg_write", write)
                 except Exception as exc:
                     failure = failure or exc
-            job.poses.result()
             if failure is not None:
                 raise failure
             if self._abort.is_set() or record.error or self.error:
@@ -305,20 +246,21 @@ class RecordingRuntime:
                 self._groups -= 1
                 self._bytes -= job.size
                 self._queues()
+                self._resume_if_empty()
 
-    def _finish(self, record: Recording, reason: str, poses_closed: Future) -> None:
+    def _finish(self, record: Recording, reason: str) -> None:
         try:
-            poses_closed.result()
             duration = (record.last_ns - record.first_ns) / 1e9 if record.saved else 0.0
-            pose = record.pose_file
             meta = {
                 "token": record.directory.name, "closed": not record.error and not self._abort.is_set(),
                 "end_reason": "save_failed" if record.error else reason,
                 "end_timestamp_ns": str(record.last_ns) if record.saved else None,
                 "start_timestamp_ns": str(record.first_ns) if record.saved else None,
-                "duration_sec": duration, "saved": record.saved, "poses": record.poses_written,
+                "duration_sec": duration, "saved": record.saved, "pose_file": "../odom.csv" if self.pose_source else None,
                 "meets_target": not record.error and not self._abort.is_set() and duration >= self.config.target_sec,
-                "error": record.error, "map_from_odom": pose.origin.tolist() if pose and pose.origin is not None else None,
+                "error": record.error, "map_from_odom": (
+                    self.localization.file.origin.tolist() if self.localization is not None
+                    and self.localization.file.origin is not None else None),
             }
             record.directory.mkdir(exist_ok=True)
             write_json(record.directory / "recording_meta.json", meta, self.tracker)
@@ -345,6 +287,12 @@ class RecordingRuntime:
                 self.session.runtime_failed(exc, "save_failed")
 
     def close(self, reason: str, deadline: float) -> None:
+        pose_error = None
+        if self.localization is not None:
+            try:
+                self.localization.close(deadline)
+            except Exception as exc:
+                pose_error = exc
         with self.condition:
             self.boundary(reason)
             self._jobs.put(None)
@@ -356,8 +304,9 @@ class RecordingRuntime:
                 self.session.metrics.count("unfinished_save_groups", self._groups)
                 self.session.metrics.count("unfinished_pose_rows", self._poses)
         self._media_pool.shutdown(wait=False, cancel_futures=timed_out)
-        self._pose_pool.shutdown(wait=False, cancel_futures=timed_out)
         if timed_out:
             raise TimeoutError("recording did not drain within stop_timeout_sec; unfinished groups are not counted")
         if self.error is not None:
             raise RuntimeError(self.error)
+        if pose_error is not None:
+            raise pose_error

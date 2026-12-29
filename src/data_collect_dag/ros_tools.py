@@ -44,7 +44,9 @@ def export_nuscenes(args: argparse.Namespace) -> int:
 
     report = run_export(args.source, args.output, args.dry_run,
                         args.camera_map, args.lidar_name, args.meets_target_only,
-                        args.lidar_calibration_map, args.lidar_calibration, mode=args.mode)
+                        args.lidar_calibration_map, args.lidar_calibration, mode=args.mode,
+                        min_scene_sec=args.min_scene_sec, max_frame_gap_sec=args.max_frame_gap_sec,
+                        max_pose_gap_ms=args.max_pose_gap_ms, pose_padding_ms=args.pose_padding_ms)
     print(format_export_summary(report))
     return 0
 
@@ -82,6 +84,7 @@ def add_ros_tools(parser: argparse.ArgumentParser) -> None:
                                help="fused lidar directory and channel (raw default: LIDAR_FUSED; nus: preserve current)")
     export_parser.add_argument("--meets-target-only", action="store_true",
                                help="export only recordings with meets_target=true; default includes all closed, error-free recordings")
+    add_continuity_arguments(export_parser)
     export_parser.set_defaults(handler=export_nuscenes)
 
     stats_parser = groups.add_parser("stats", help="summarize all recordings in a RAW session")
@@ -322,3 +325,9 @@ def run_child(command: list[str]) -> int:
             if child.poll() is None:
                 child.kill()
                 child.wait(timeout=2)
+
+def add_continuity_arguments(parser):
+    for name, default in (("min-scene-sec", 10), ("max-frame-gap-sec", 2),
+                          ("max-pose-gap-ms", 150), ("pose-padding-ms", 80)):
+        parser.add_argument("--" + name, type=float, default=default,
+                            help="RAW export continuity threshold (default: %(default)s)")

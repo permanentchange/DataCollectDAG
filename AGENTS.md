@@ -29,7 +29,7 @@
 | 输出 | `storage.py` 容量及清理，`summary.py` 摘要 |
 | 模板打包 | `config_templates.py`、`setup.py`、`MANIFEST.in` |
 | 通用工具 | `tools/toolkit.py` 分发，`tools/lib/` 实现，`tools/lib/viewer.html` 模板 |
-| Custom nuScenes | `data_collect_dag tools export` 调用 `nuscenes_export.py`；默认 `--mode raw` 支持 Session 全部 Recording 或单个 Recording，`--mode nus` 由 `nuscenes_delivery.py` 对已有交付重命名并硬链接输出；RAW 默认导出关闭且无错误片段，`--meets-target-only` 才筛选目标时长；`tools/nuscenes/export.py` 保留兼容入口；`viewer.py`、`preview.py` 生成离线查看器 |
+| Custom nuScenes | `data_collect_dag tools export` 调用 `nuscenes_export.py`；默认 `--mode raw` 支持 Session 全部 Recording 或单个 Recording，`--mode nus` 由 `nuscenes_delivery.py` 对已有交付重命名并硬链接输出；RAW 从关闭且无错误的原始片段生成完整有效 scene，默认至少 10 秒；`tools/nuscenes/export.py` 保留兼容入口；`viewer.py`、`preview.py` 生成离线查看器 |
 | 测试 | `tests/unit/`、`tests/functional/`；`tests/helpers.py` 共享配置及有界进程辅助，`tests/unit/config_cases.py` 存配置错误用例 |
 
 上述 Python 文件未标目录时均位于 `src/data_collect_dag/`。demo/cfg.yaml 提供 DAG 示例，车辆标定在 demo/calibration/<car-id>/cali.json；同一 cfg.yaml 的 `x2` 和 `x2_v2` 保存连续完整组和高频定位，`x2_v2_lidar_only` 仅保存五雷达完整组。批量标定脚本的默认转换车辆列表不等于已打包标定列表。
@@ -82,7 +82,7 @@ PYTHONPATH=src python3 -m data_collect_dag inspect --config demo/cfg.yaml --pipe
 ### Demo 与输出
 
 - demo 默认 SA4，仅保留 `init`、`x2`、`x2_v2`、`x2_v2_lidar_only`，均无推理依赖。`top_lidar` 固定 `/rslidar_points`，`top_lidar_scope` 固定 `/tanway/scope`，存储名都为 `top_lidar`；`init --car-id` 只适配检查 pipeline 的主雷达 key，不改采集 DAG。
-- 两种五相机五雷达连续采集都要求有效车速（阈值为 0）和定位；纯雷达只需要五路点云。`init` 无输入预检查且停车仍同步；自定义 Xtreme1、FPS 和 YOLO 节点仍保持支持。
+- 两种五相机五雷达连续采集都要求有效车速（阈值为 0），定位独立保存并仅在导出验收；纯雷达只需要五路点云。`init` 无输入预检查且停车仍同步；自定义 Xtreme1、FPS 和 YOLO 节点仍保持支持。
 - saved 计数按样本，不按保存节点。自定义多保存节点 DAG 的共享 save_result 保留最后成功节点的元数据；summary.save_outputs 汇总成功保存节点的相机 JSON、PCD 路径。
 
 ### 连续采集

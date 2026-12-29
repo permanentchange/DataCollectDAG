@@ -87,7 +87,7 @@ data_collect_dag tools export \
 | `source` | `raw`：Session、`raw_recordings/` 或单个 Recording；`nus`：包含七张 JSON 表及媒体的交付目录 |
 | `-o`、`--output DIR` | 必填，新的交付目录；`raw` 须位于 `raw_recordings/` 之外，含相机时须与原图同一文件系统；`nus` 须位于源交付目录之外，且与全部媒体同一文件系统 |
 | `--dry-run` | 完成当前模式的预检，不创建输出；`raw` 还执行匹配及点云处理 |
-| `--meets-target-only` | 仅 `raw`：只导出 `meets_target: true` 的 Recording；默认包含所有已关闭且无错误的 Recording，包括短片段 |
+| `--meets-target-only` | 仅 `raw`：只导出 `meets_target: true` 的 Recording；默认候选为已关闭且无错误的 Recording，最终 scene 仍按连续性筛选 |
 | `--camera-map OLD=NEW` | 可重复；`raw` 使用录制时的相机存储名称，`nus` 使用当前交付的相机 channel |
 | `--lidar-name NAME` | 融合雷达目录及 channel 名；省略时 `raw` 使用 `LIDAR_FUSED`，`nus` 保留现有名称 |
 | `--lidar-calibration PATH` | 仅 `raw`：使用指定 JSON 的全部录制雷达外参，默认读取采集快照 |
@@ -95,7 +95,7 @@ data_collect_dag tools export \
 
 以下采集快照、融合和筛选说明均适用于 `raw` 模式。
 
-采集在 `ros.topics.<key>` 下用 `topic` 指定 ROS 来源、`sensor_name` 指定存储名称；未填名称时使用 key。名称不推断安装方向，须与车辆接线及标定核对。当前格式的完整组位于 `<recording>/frames/<frame_token>/`，包含 `frame.json`、全部 `images/<sensor_name>.jpg` 和 `lidars/<sensor_name>.npz`，组索引为 `index.jsonl`，连续定位为 `odom.csv`。详细结构见 [运行参考](../docs/architecture.md#连续原始采集)。
+采集在 `ros.topics.<key>` 下用 `topic` 指定 ROS 来源、`sensor_name` 指定存储名称；未填名称时使用 key。名称不推断安装方向，须与车辆接线及标定核对。当前格式的完整组位于 `<recording>/frames/<frame_token>/`，包含 `frame.json`、全部 `images/<sensor_name>.jpg` 和 `lidars/<sensor_name>.npz`，组索引为 `index.jsonl`，连续定位共享文件为 `raw_recordings/odom.csv`（旧数据仍读取各 Recording 的 `odom.csv`）。详细结构见 [运行参考](../docs/architecture.md#连续原始采集)。
 
 支持零相机、五相机或七相机，均为五雷达。相机默认保留录制名称，融合点云使用 `samples/LIDAR_FUSED/`，`sensor.json` 中对应的 `channel` 为 `LIDAR_FUSED`。重命名同时作用于目录和 `sensor.json` 的 `channel`：
 
@@ -134,7 +134,7 @@ data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR \
 
 静态纯雷达交付保留这七张表，但 `calibrated_sensor.json` 和 `ego_pose.json` 为空数组；只有融合雷达的传感器与媒体记录，`ego_pose_token` 显式为 `null`，不生成相机目录或虚构位姿。
 
-Session 模式会检查发现的所有 Recording；单段模式只检查指定 Recording。所选 Recording 必须标记 `closed: true`，未正常关闭时拒绝导出。默认导出全部已关闭且无错误的片段，短片段也会尝试导出；指定 `--meets-target-only` 时才筛选 `meets_target: true`。有错误的片段不会导出，并在报告的 `excluded_recordings` 中说明原因。输出目录、同名 `.partial` 目录及 `.report.json` 旁路报告均须不存在。图像只硬链接，要求同一文件系统，无复制回退；无相机时只生成派生点云和 JSON，无此文件系统限制。转换先写 `.partial`，完成后重命名为交付目录，再写旁路报告；失败可能留下临时目录，报告写入失败也可能留下已完成交付。相同录制重复导出的 token 稳定，重命名不改变 token。
+Session 模式检查全部 Recording，单段模式仅检查指定目录；输入须已正常关闭且无媒体写入错误。默认最小交付 scene 为 10 秒，不再交付部分有效样本。无合格区间时报错并输出排除详情；预检不创建输出，写出失败可能留下 `.partial`。输出及同名 `.partial`、`.report.json` 必须不存在。图片仅硬链接，要求与 RAW 同一文件系统，不静默复制。
 
 | 导出报告字段 | 含义 |
 | --- | --- |
@@ -380,3 +380,25 @@ PYTHONPATH=src python3 -m pytest tests/unit/test_nuscenes_viewer.py tests/unit/t
 ## 双 ROS 环境
 
 已安装的 timing、sync、record 命令依据配置的 ROS 消息类型选择后端。ROS1 使用 .bag 文件或包含 .bag 分片的目录，ROS2 使用含 metadata.yaml 的 bag 目录；bag 诊断需要相应 ROS Python 库。录包的 --output 均为新目录；ROS1 在其中写入 recording*.bag，ROS2 写入 rosbag2。--split-duration 为分片时长，--dry-run 只打印命令、不创建目录。实际运行创建目录后，失败或强制退出可能留下部分录包，工具不会删除残留。RAW Session 的 stats、export 和查看器不依赖采集端 ROS。
+
+
+### RAW 导出的连续性参数
+
+```bash
+data_collect_dag tools export SESSION_DIR -o OUTPUT_DIR \
+  --min-scene-sec 10 --max-frame-gap-sec 2 \
+  --max-pose-gap-ms 150 --pose-padding-ms 80
+```
+
+| 参数 | 默认值 | 含义 |
+| --- | ---: | --- |
+| `--min-scene-sec` | 10 | 首末有效主帧源时间跨度下限；0 允许检查短段 |
+| `--max-frame-gap-sec` | 2 | 相邻有效主帧的最大源时间间隔，严格超过才切段 |
+| `--max-pose-gap-ms` | 150 | 定位插值允许跨越的最大相邻定位间隔 |
+| `--pose-padding-ms` | 80 | 媒体源时间范围两侧的定位保护区 |
+
+所有值须有限；间隔阈值须为正数，最小时长和保护区可为零。这些参数只作用于 RAW 导出，不改变采集或 `--mode nus` 重命名行为。默认值不受旧采集预热配置影响。
+
+五相机及五雷达必须全部有效，动态观测和点云补偿都必须有定位覆盖；无效帧仅在报告中保留。剔除坏帧后，前后有效主帧仍可属于同一 scene，条件是间隔未超阈值且定位属于同一连续段。定位缺口、坏定位和时钟回退不可跨越，即使主帧间隔小于 2 秒。原始帧索引可缺号，报告的 samples 是实际保留数量。
+
+合格区间完整保留，不固定切成 10 秒：23 秒保留整段；定位缺口两侧分别为 12 秒和 15 秒则生成两段；6 秒和 7 秒均排除，不拼接。`--meets-target-only` 仍只是原始 Recording 的额外选择条件，不能代替最终 scene 验收。

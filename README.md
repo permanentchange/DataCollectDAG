@@ -1,6 +1,6 @@
 # DataCollectDAG
 
-当前版本：`0.9.8`。
+当前版本：`0.9.9`。
 
 支持 ROS1 Noetic/Python 3.8 和 ROS2 Humble/Python 3.10 的传感器采集程序：用 YAML 定义 DAG，完成消息同步、筛选、处理和文件保存。每个实例同时运行一个 pipeline，支持前后台启动和 ROS 控制。
 
@@ -49,7 +49,7 @@ python3 -m pip install --no-build-isolation \
 ```bash
 python3 -m pip install --no-build-isolation \
   --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
-  /path/to/data_collect_dag-0.9.8-py3-none-any.whl
+  /path/to/data_collect_dag-0.9.9-py3-none-any.whl
 ```
 
 whl 包含采集程序、ROS 工具命令、demo YAML 和车辆标定模板。ROS、模型权重、采集数据和源码工具由各自环境提供。安装 whl 本身不编译项目源码，但其依赖仍需满足；这不是包含全部依赖的离线安装包。
@@ -80,7 +80,7 @@ PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple bash setup.bash base
 | `yolo-arm` | Jetson YOLO，使用指定的本地 PyTorch wheels，固定 `psutil==6.1.1` |
 | `yolo-dev` | YOLO 和 pytest |
 
-本地使用 `python3 -m pip install --no-build-isolation -e '.[yolo]'`；GitHub 使用 `'data-collect-dag[yolo] @ git+https://github.com/permanentchange/DataCollectDAG.git@feat/ros1-ros2-py38-py310'`；whl 使用 `'/path/to/data_collect_dag-0.9.8-py3-none-any.whl[yolo]'`。其他 extra 同理。YOLO extra 使用 pip OpenCV；模型权重与模型导出所需依赖另行准备。
+本地使用 `python3 -m pip install --no-build-isolation -e '.[yolo]'`；GitHub 使用 `'data-collect-dag[yolo] @ git+https://github.com/permanentchange/DataCollectDAG.git@feat/ros1-ros2-py38-py310'`；whl 使用 `'/path/to/data_collect_dag-0.9.9-py3-none-any.whl[yolo]'`。其他 extra 同理。YOLO extra 使用 pip OpenCV；模型权重与模型导出所需依赖另行准备。
 
 Jetson 可在已激活的 `dcd` 环境中从 checkout 执行。
 
@@ -248,7 +248,7 @@ data_collect_dag run launch --config data_collect_config_sa15/cfg.yaml --pipelin
 
 ### 连续采集与 Custom nuScenes
 
-在 [统一模板](demo/cfg.yaml) 中根据主雷达选择 `x2` 或 `x2_v2`。两者使用相同的普通 DAG：`recording_gate` 控制连续采集周期，`speed_gate` 检查有效车速，多路 `time_sync` 依次匹配相机、主雷达和角雷达，`record_group` 生成完整媒体组及定位覆盖，按序交给异步保存。车速阈值为 0，停车时仍采集，但必须有有效车速和定位。实车配置和验收步骤见 [SA9 部署和验证](docs/architecture.md#sa9-部署和验证)。
+在 [统一模板](demo/cfg.yaml) 中根据主雷达选择 `x2` 或 `x2_v2`。五相机、五雷达在线同步为完整媒体组；`speed_gate` 保留有效车速要求。定位在活动 Session 内独立持续写入，不阻塞媒体。定位缺失、晚到或回退不清空媒体缓存。
 
 ```bash
 data_collect_dag inspect --config data_collect_config/cfg.yaml --pipeline x2
@@ -273,7 +273,7 @@ data_collect_dag tools stats ~/DATA_COLLECT/SESSION_ID --frame-gap-ms 150 --pose
 
 默认逐段输出；`--summary-only` 只显示汇总。统计只读 RAW 索引和定位 CSV，不修改采集数据。
 
-RAW 会话停止后，可直接使用已安装 CLI 导出 Custom nuScenes 交付。输入可以是整个 Session，也可以是其中一个 Recording 目录。默认导出所有已关闭且无错误的 Recording，包括短片段；可用 `--meets-target-only` 仅导出达到 `continuity.target_sec` 的片段。离线导出逐通道标记无效观测，整帧不可用时排除并重新切分 scene；交付前检查旁路报告中的部分有效样本、无效观测和实际 scene 连续性。交付目录必须位于 `raw_recordings/` 之外。含相机时硬链接 JPEG，要求与原图位于同一文件系统，并生成运动补偿融合点云。`x2_v2_lidar_only` 没有定位源时按外参静态融合到 `base_link`，无需图像、轨迹或逐点时间，不执行运动补偿，也没有同文件系统限制。
+RAW 会话停止后，使用 `data_collect_dag tools export SESSION -o OUTPUT` 导出。默认只交付完整有效且源时间跨度至少 10 秒的 scene；`--min-scene-sec` 可调整最小时长。主帧间隔和定位连续性参数见 [工具指南](tools/README.md#custom-nuscenes-导出)。图片仅硬链接，RAW 不修改。
 
 ```bash
 # 导出整个 Session 的全部可用 Recording

@@ -57,19 +57,5 @@ class RecordGroupNode(BaseNode):
         if any(isinstance(frame, PointCloudFrame) and (frame.raw_msg_ref is None or frame.points_xyz is not None)
                for frame in frames.values()):
             return NodeOutcome(NodeResult.FAIL_SAMPLE, "record_group_requires_raw_cloud")
-        poses = ()
-        source = self.config.get("pose_source")
-        if source:
-            stamps = [frame.meta.source_timestamp_ns for frame in frames.values()]
-            padding = int(self.config.get("pose_padding_ms", 80) * 1e6)
-            poses, reason = self.session.cache.wait_span(
-                source, min(stamps) - padding, max(stamps) + padding,
-                int(self.config.get("pose_max_gap_ms", 30) * 1e6),
-                sample.metadata["received_monotonic"] + self.config.get("wait_timeout_ms", 400) / 1000,
-                sample.metadata["input_generation"],
-            )
-            if reason:
-                sample.metadata.setdefault("missing_inputs", {})[source] = reason
-                return NodeOutcome(NodeResult.SKIP_SAMPLE, reason)
-        sample.metadata["media_batch"] = MediaBatch(frames, sample.metadata.get("sync_references", {}), poses)
+        sample.metadata["media_batch"] = MediaBatch(frames, sample.metadata.get("sync_references", {}), ())
         return self.ok()

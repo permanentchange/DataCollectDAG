@@ -9,7 +9,7 @@ import math
 from pathlib import Path
 import shutil
 import time
-from typing import Dict, Tuple
+from typing import Any, Dict, Tuple
 import uuid
 
 import numpy as np
@@ -165,9 +165,11 @@ class PoseFile:
     def __init__(self, path: Path) -> None:
         self.handle = path.open("w", encoding="utf-8", newline="")
         self.origin = None
+        self.last_stamp = None
+        self.segment = 0
         self.writer = csv.writer(self.handle)
         try:
-            self.writer.writerow(["timestamp_ns", "x", "y", "z", "qw", "qx", "qy", "qz", "pose_segment"])
+            self.writer.writerow(["timestamp_ns", "x", "y", "z", "qw", "qx", "qy", "qz", "pose_segment", "receive_timestamp_ns"])
         except Exception:
             self.handle.close()
             raise
@@ -190,4 +192,78 @@ class PoseFile:
         ax, ay, az, aw = self.inverse_quaternion
         q = [aw*bw-ax*bx-ay*by-az*bz, aw*bx+ax*bw+ay*bz-az*by,
              aw*by-ax*bz+ay*bw+az*bx, aw*bz+ax*by-ay*bx+az*bw]
-        self.writer.writerow([frame.meta.source_timestamp_ns, x, y, z, *q, 0])
+        stamp = frame.meta.source_timestamp_ns
+        if self.last_stamp is not None and stamp <= self.last_stamp:
+            self.segment += 1
+        self.last_stamp = stamp
+        self.writer.writerow([stamp, x, y, z, *q, self.segment, frame.meta.receive_timestamp_ns])
+
+
+class LocalizationWriter:
+    """Session-owned bounded stream, independent of media admission."""
+
+    def __init__(self, root: Path, capacity: int, tracker: Any, metrics: Any, logger: Any) -> None:
+        import queue
+        import threading
+        self.root, self.tracker, self.metrics, self.logger = root, tracker, metrics, logger
+        self.queue = queue.Queue(maxsize=capacity)
+        self.stopping = threading.Event()
+        self.rows = 0
+        self.error = None
+        self.file = PoseFile(root / "odom.csv")
+        self.thread = threading.Thread(target=self._run, name="localization-writer", daemon=True)
+        self.thread.start()
+
+    def append(self, frame: LocalizationFrame) -> None:
+        from queue import Full
+        if self.stopping.is_set():
+            return
+        try:
+            self.queue.put_nowait(frame)
+            self.metrics.queue_size("poses", self.queue.qsize())
+        except Full:
+            self.metrics.count("pose_queue_full")
+
+    def _run(self) -> None:
+        from queue import Empty
+        try:
+            while not self.stopping.is_set() or not self.queue.empty():
+                try:
+                    frame = self.queue.get(timeout=.1)
+                    self.metrics.queue_size("poses", self.queue.qsize())
+                except Empty:
+                    continue
+                try:
+                    self.file.write(frame)
+                    self.rows += 1
+                    self.metrics.count("poses_written")
+                    if self.rows % 20 == 0 or self.queue.empty():
+                        self.file.handle.flush()
+                        if self.tracker:
+                            self.tracker.refresh(self.root / "odom.csv")
+                except Exception as exc:
+                    self.metrics.count("pose_write_errors")
+                    if self.error is None:
+                        self.error = str(exc)
+                        self.logger.warning("localization write error: %s", exc)
+        finally:
+            try:
+                self.file.handle.close()
+                write_json(self.root / "pose_meta.json", {
+                    "poses": self.rows, "error": self.error,
+                    "map_from_odom": self.file.origin.tolist() if self.file.origin is not None else None,
+                }, self.tracker)
+                if self.tracker:
+                    self.tracker.refresh(self.root / "odom.csv")
+            except Exception as exc:
+                self.error = str(exc)
+                self.metrics.count("pose_write_errors")
+                self.logger.warning("localization finalization error: %s", exc)
+
+    def close(self, deadline: float) -> None:
+        import time
+        self.stopping.set()
+        self.thread.join(max(0, deadline - time.monotonic()))
+        if self.thread.is_alive():
+            self.metrics.count("unfinished_pose_rows", self.queue.qsize())
+            raise TimeoutError("localization writer did not drain within stop_timeout_sec")

@@ -20,6 +20,7 @@ from data_collect_dag.camera_calibration import read_camera_matrix, read_resolut
 from data_collect_dag.config import validate_storage_name
 from data_collect_dag.raw_data import interpolate_pose, load_raw_cloud, rotation_quaternion
 from data_collect_dag.ros_messages import _parse_pointcloud_message
+from data_collect_dag.ros_tools import add_continuity_arguments
 from data_collect_dag.storage import nearest_existing_path
 from data_collect_dag.transforms import quaternion_to_rotation_matrix, quaternion_to_rotation_matrix_many
 
@@ -35,17 +36,56 @@ def _token(recording: str, value: str) -> str:
     return uuid.uuid5(uuid.UUID(hex=recording), value).hex
 
 
-def _poses(path: Path):
+def _poses(path: Path, max_gap_ms=150):
     with path.open(newline="", encoding="utf-8") as handle:
         rows = list(csv.DictReader(handle))
-    times = np.array([int(row["timestamp_ns"]) for row in rows], dtype=np.int64)
-    positions = np.array([[float(row[k]) for k in ("x", "y", "z")] for row in rows])
-    quaternions = np.array([[float(row[k]) for k in ("qx", "qy", "qz", "qw")] for row in rows])
-    segments = np.array([int(row["pose_segment"]) for row in rows])
-    if (len(times) < 2 or np.any(np.diff(times) <= 0) or not np.isfinite(positions).all()
-            or not np.isfinite(quaternions).all() or np.any(np.linalg.norm(quaternions, axis=1) == 0)):
-        raise ValueError("recording needs at least two finite, strictly ordered poses")
-    return times, positions, quaternions, segments
+    epochs, current, previous, segment = [], [], None, 0
+    def finish():
+        if current:
+            epochs.append(current[:])
+    for row in rows:
+        try:
+            stamp = int(row["timestamp_ns"])
+            position = [float(row[k]) for k in ("x", "y", "z")]
+            quaternion = [float(row[k]) for k in ("qx", "qy", "qz", "qw")]
+            declared = int(row.get("pose_segment", 0))
+            receive = int(row.get("receive_timestamp_ns") or 0)
+            if stamp <= 0 or not np.isfinite(position + quaternion).all() or not np.linalg.norm(quaternion):
+                raise ValueError("invalid pose")
+        except (ValueError, KeyError, TypeError):
+            segment += 1
+            continue
+        if previous is not None:
+            if stamp <= previous[0] or declared != previous[1]:
+                finish()
+                current.clear()
+                segment += 1
+            elif stamp - previous[0] > max_gap_ms * 1e6:
+                segment += 1
+        current.append((stamp, position, quaternion, segment, receive))
+        previous = stamp, declared
+    finish()
+    result = []
+    for epoch in epochs:
+        if len(epoch) >= 2:
+            result.append((np.array([r[0] for r in epoch], dtype=np.int64),
+                           np.array([r[1] for r in epoch]), np.array([r[2] for r in epoch]),
+                           np.array([r[3] for r in epoch]), np.array([r[4] for r in epoch], dtype=np.int64)))
+    if not result:
+        raise ValueError("pose coverage missing: fewer than two valid poses")
+    return result
+
+
+def _trajectory_for(epochs, stamp, receive):
+    candidates = []
+    for epoch in epochs:
+        times = epoch[0]
+        if times[0] <= stamp <= times[-1]:
+            i = min(len(times)-1, int(np.searchsorted(times, stamp)))
+            candidates.append((abs(int(epoch[4][i])-receive) if epoch[4][i] else 0, epoch))
+    if not candidates:
+        raise ValueError("pose coverage missing")
+    return min(candidates, key=lambda item: item[0])[1][:4]
 
 
 def _pose_at(trajectory, query):
@@ -189,7 +229,9 @@ def export_dataset(source: Path, output: Path, dry_run: bool = False,
                    camera_map: Optional[Dict[str, str]] = None, lidar_name: Optional[str] = None,
                    meets_target_only: bool = False,
                    lidar_calibration_map: Optional[Dict[str, str]] = None,
-                   lidar_calibration: Optional[Path] = None, mode: str = "raw") -> Dict[str, Any]:
+                   lidar_calibration: Optional[Path] = None, mode: str = "raw",
+                   min_scene_sec: float = 10, max_frame_gap_sec: float = 2,
+                   max_pose_gap_ms: float = 150, pose_padding_ms: float = 80) -> Dict[str, Any]:
     """Export RAW inputs, or rename an existing delivery with explicit mode=nus."""
     if mode not in ("raw", "nus"):
         raise ValueError("export mode must be raw or nus")
@@ -198,6 +240,10 @@ def export_dataset(source: Path, output: Path, dry_run: bool = False,
             raise ValueError("--meets-target-only, --lidar-calibration and --lidar-calibration-map require --mode raw")
         from data_collect_dag.nuscenes_delivery import rename_delivery
         return rename_delivery(source, output, dry_run, camera_map, lidar_name)
+    limits = (min_scene_sec, max_frame_gap_sec, max_pose_gap_ms, pose_padding_ms)
+    if (not all(np.isfinite(x) for x in limits) or min_scene_sec < 0 or pose_padding_ms < 0
+            or max_frame_gap_sec <= 0 or max_pose_gap_ms <= 0):
+        raise ValueError("invalid export continuity thresholds")
     lidar_name = "LIDAR_FUSED" if lidar_name is None else lidar_name
     source = source.expanduser().resolve()
     if not source.is_dir():
@@ -301,9 +347,7 @@ def export_dataset(source: Path, output: Path, dry_run: bool = False,
         raise ValueError("output, partial directory or report already exists")
     if cameras and root.stat().st_dev != nearest_existing_path(output.parent).stat().st_dev:
         raise ValueError("delivery must be on the same filesystem as raw images (hard links only)")
-    if not dry_run:
-        partial.mkdir(parents=True)
-    tables = _Tables(None if dry_run else partial)
+    tables = _Tables(None)
     report = {
         "camera_profile": ("seven" if len(cameras) == 7 else "five_camera_transition") if cameras else "lidar_only",
         "pointcloud_processing": "static_fusion" if static_fusion else "motion_compensated",
@@ -316,20 +360,38 @@ def export_dataset(source: Path, output: Path, dry_run: bool = False,
         "meets_target_only": meets_target_only,
         "selected_recordings": [str(_json(path / "recording_meta.json").get("token") or path.name)
                                 for path in eligible],
-        "candidates": 0, "saved": 0, "partial_samples": 0, "skipped": [],
+        "thresholds": {"min_scene_sec": min_scene_sec, "max_frame_gap_sec": max_frame_gap_sec,
+                       "max_pose_gap_ms": max_pose_gap_ms, "pose_padding_ms": pose_padding_ms},
+        "excluded_scenes": [], "candidates": 0, "saved": 0, "partial_samples": 0, "skipped": [],
         "invalid_observations": [], "scenes": [], "excluded_recordings": excluded,
     }
+    # Preflight first: no output media or tables for rejected intervals.
+    for directory in eligible:
+        _export_recording(directory, manifest, output_names, topics, calibration, tables,
+                          None, report, extrinsics, static_fusion)
+    tables.close()
+    qualified = [row for row in report["scenes"] if row["duration_sec"] >= min_scene_sec]
+    report["excluded_scenes"] = [dict(row, reason="below_min_scene_sec") for row in report["scenes"]
+                                 if row["duration_sec"] < min_scene_sec]
+    report["scenes"] = qualified
+    if not qualified:
+        raise ValueError("no qualifying continuous scenes: " + json.dumps(report, ensure_ascii=False))
+    if dry_run:
+        report["saved"] = sum(row["samples"] for row in qualified)
+        return report
+    partial.mkdir(parents=True)
+    tables = _Tables(partial)
+    emitted = dict(report, saved=0, scenes=[], skipped=[], invalid_observations=[], excluded_recordings=[])
     try:
         for directory in eligible:
             _export_recording(directory, manifest, output_names, topics, calibration, tables,
-                              None if dry_run else partial, report, extrinsics, static_fusion)
+                              partial, emitted, extrinsics, static_fusion, qualified)
     finally:
         tables.close()
-    if not dry_run:
-        # Publish only a completely generated package; failures retain .partial.
-        partial.rename(output)
-        with report_path.open("x", encoding="utf-8") as handle:
-            json.dump(report, handle, ensure_ascii=False, indent=2)
+    report["saved"] = emitted["saved"]
+    partial.rename(output)
+    with report_path.open("x", encoding="utf-8") as handle:
+        json.dump(report, handle, ensure_ascii=False, indent=2)
     return report
 
 
@@ -394,14 +456,14 @@ def _scene_record(recording, start, end, first_stamp, last_stamp, complete, max_
     row = {"token": token, "recording_token": recording,
            "start_frame_index": start, "end_frame_index": end}
     stats = {"scene_token": token, "recording_token": recording,
-             "start_frame_index": start, "end_frame_index": end, "samples": end-start,
+             "start_frame_index": start, "end_frame_index": end, "samples": complete,
              "complete_samples": complete, "duration_sec": (last_stamp-first_stamp)/1e9,
              "max_gap_ms": max_gap/1e6}
     return row, stats
 
 
 def _export_recording(directory, manifest, names, topics, calibration, tables, output, report,
-                      extrinsics, static_fusion):
+                      extrinsics, static_fusion, qualified=None):
     recording = _json(directory / "recording_meta.json")["token"]
     capture = manifest["recording"]
     cameras, lidars = capture["cameras"], capture["lidars"]
@@ -426,7 +488,8 @@ def _export_recording(directory, manifest, names, topics, calibration, tables, o
         report["excluded_recordings"].append({"recording_token": recording, "reason": "no_valid_samples"})
         return
     try:
-        trajectory = None if static_fusion else _poses(directory / "odom.csv")
+        pose_path = directory.parent / capture["pose_file"] if capture.get("pose_file") else directory / "odom.csv"
+        epochs = None if static_fusion else _poses(pose_path, report["thresholds"]["max_pose_gap_ms"])
     except _OBSERVATION_ERRORS as exc:
         # Every dynamic observation requires a pose; none can be valid.
         report["candidates"] += len(main)
@@ -443,6 +506,7 @@ def _export_recording(directory, manifest, names, topics, calibration, tables, o
     emitted_poses = set()
     previous_timestamp = -1
     scene = None
+    previous_segment = None
     recording_written = False
 
     def close_scene():
@@ -464,6 +528,21 @@ def _export_recording(directory, manifest, names, topics, calibration, tables, o
         previous_timestamp = timestamp
         sample = reference["token"]
         matched = reference["matched"]
+        if qualified is not None and not any(row["recording_token"] == recording
+                and row["start_frame_index"] <= index < row["end_frame_index"] for row in qualified):
+            continue
+        trajectory = None
+        if not static_fusion:
+            try:
+                receive = int(next(iter(matched.values())).get("receive_timestamp_ns", 0))
+                trajectory = _trajectory_for(epochs, timestamp, receive)
+                stamps = [_observation_stamp(row["timestamp_ns"]) for row in matched.values()]
+                padding = int(report["thresholds"]["pose_padding_ms"] * 1e6)
+                _pose_at(trajectory, [min(stamps)-padding, max(stamps)+padding])
+            except _OBSERVATION_ERRORS as exc:
+                report["skipped"].append({"recording_token": recording, "frame_index": index, "reason": str(exc)})
+                continue
+
 
         # Never publish an incomplete (fewer than five lidars) fusion.
         fusion_pose = None
@@ -503,7 +582,7 @@ def _export_recording(directory, manifest, names, topics, calibration, tables, o
         failures = {key: item[4] for key, item in resolved.items() if item[4]}
         if fusion_errors:
             failures[None] = fusion_errors
-        if len(failures) == len(delivered):
+        if failures:
             reason = "; ".join(names[key] + ": " + "; ".join(errors) for key, errors in failures.items())
             report["skipped"].append({"recording_token": recording, "frame_index": index, "reason": reason})
             continue
@@ -563,7 +642,9 @@ def _export_recording(directory, manifest, names, topics, calibration, tables, o
             report["partial_samples"] += 1
         complete = int(not failures)
         # Preserve RAW indices; a missing whole sample is a scene boundary.
-        if scene is None or index != scene[1]:
+        segment = fusion_pose["pose_segment"] if fusion_pose is not None else None
+        if (scene is None or timestamp-scene[3] > report["thresholds"]["max_frame_gap_sec"] * 1e9
+                or segment != previous_segment):
             close_scene()
             scene = [index, index+1, timestamp, timestamp, complete, 0]
         else:
@@ -571,6 +652,7 @@ def _export_recording(directory, manifest, names, topics, calibration, tables, o
             scene[4] += complete
             scene[5] = max(scene[5], timestamp-scene[3])
             scene[3] = timestamp
+        previous_segment = segment
 
     close_scene()
     if not recording_written:
@@ -594,7 +676,9 @@ def parse_camera_map(items, option="--camera-map") -> Dict[str, str]:
 def run_export(source: Path, output: Path, dry_run: bool = False,
                camera_map_items=(), lidar_name: Optional[str] = None,
                meets_target_only: bool = False, lidar_calibration_map_items=(),
-               lidar_calibration: Optional[Path] = None, mode: str = "raw") -> Dict[str, Any]:
+               lidar_calibration: Optional[Path] = None, mode: str = "raw",
+                   min_scene_sec: float = 10, max_frame_gap_sec: float = 2,
+                   max_pose_gap_ms: float = 150, pose_padding_ms: float = 80) -> Dict[str, Any]:
     """Shared export entry used by the installed CLI and compatibility script."""
     return export_dataset(
         source, output, dry_run,
@@ -603,7 +687,8 @@ def run_export(source: Path, output: Path, dry_run: bool = False,
         meets_target_only=meets_target_only,
         lidar_calibration_map=parse_camera_map(lidar_calibration_map_items, "--lidar-calibration-map"),
         lidar_calibration=lidar_calibration,
-        mode=mode,
+        mode=mode, min_scene_sec=min_scene_sec, max_frame_gap_sec=max_frame_gap_sec,
+        max_pose_gap_ms=max_pose_gap_ms, pose_padding_ms=pose_padding_ms,
     )
 
 
@@ -629,6 +714,7 @@ def main() -> int:
     parser.add_argument("--lidar-name", help="fused lidar directory and channel (raw default: LIDAR_FUSED; nus: preserve current)")
     parser.add_argument("--meets-target-only", action="store_true",
                         help="export only recordings with meets_target=true (default: include all closed, error-free recordings)")
+    add_continuity_arguments(parser)
     args = parser.parse_args()
     try:
         camera_map = parse_camera_map(args.camera_map)
@@ -639,12 +725,17 @@ def main() -> int:
         report = export_dataset(args.source, args.output, args.dry_run,
                                 camera_map=camera_map, lidar_name=args.lidar_name,
                                 meets_target_only=args.meets_target_only, lidar_calibration_map=lidar_map,
-                                lidar_calibration=args.lidar_calibration, mode=args.mode)
+                                lidar_calibration=args.lidar_calibration, mode=args.mode,
+                                min_scene_sec=args.min_scene_sec, max_frame_gap_sec=args.max_frame_gap_sec,
+                                max_pose_gap_ms=args.max_pose_gap_ms, pose_padding_ms=args.pose_padding_ms)
     except (ValueError, OSError, ImportError, RuntimeError) as exc:
         print("error: " + str(exc), file=sys.stderr)
         return 1
     print(format_export_summary(report))
     return 0
+
+
+
 
 
 if __name__ == "__main__":

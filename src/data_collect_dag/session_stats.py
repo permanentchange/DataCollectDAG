@@ -349,6 +349,12 @@ def analyze_session(source: Path, frame_gap_ms: Optional[float] = None,
         row.pop("_frame_intervals_ms", None)
         row.pop("_pose_intervals_ms", None)
 
+    if recording_config.get("pose_file"):
+        shared = root / recording_config["pose_file"]
+        pose_timestamps, total_pose_segment_changes = _read_poses(shared, warnings, "session")
+        total_poses = total_odom = len(pose_timestamps)
+        pose_intervals, _ = _interval_report(pose_timestamps, pose_gap_ms)
+        pose_rate_hz = 1000.0 / pose_intervals["mean_ms"] if pose_intervals["mean_ms"] else None
     session_dir = root.parent if root.name == "raw_recordings" else root
     return {
         "session": str(session_dir),
