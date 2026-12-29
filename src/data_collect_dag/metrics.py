@@ -22,6 +22,28 @@ class MetricsRecorder:
         self._times = {}
         self._counts = Counter()
         self._receive_windows = {}
+        self._external_rates = {}
+
+    def merge_external_report(self, report: dict, previous: dict) -> None:
+        """Merge one worker's cumulative snapshot, including a final snapshot."""
+        performance = report.get("performance", {})
+        old = previous.get("performance", {})
+        with self._lock:
+            for key, value in report.get("received_messages", {}).items():
+                self.metrics.received_messages[key] += value - previous.get("received_messages", {}).get(key, 0)
+            self.metrics.errors += report.get("errors", 0) - previous.get("errors", 0)
+            for key, value in performance.get("counts", {}).items():
+                self._counts[key] += value - old.get("counts", {}).get(key, 0)
+            for key, value in performance.get("timings", {}).items():
+                row = self._times.setdefault(key, {"count": 0, "total_sec": 0.0, "max_sec": 0.0})
+                before = old.get("timings", {}).get(key, {})
+                for field in ("count", "total_sec"):
+                    row[field] += value[field] - before.get(field, 0)
+                row["max_sec"] = max(row["max_sec"], value["max_sec"])
+            for key, value in performance.get("queues", {}).items():
+                row = self._queues.setdefault(key, {"current": 0, "peak": 0})
+                row.update(current=value["current"], peak=max(row["peak"], value["peak"]))
+            self._external_rates.update(performance.get("rates_hz", {}))
 
     def count(self, key: str, amount: int = 1) -> None:
         with self._lock:
@@ -64,8 +86,10 @@ class MetricsRecorder:
                 "performance": {
                     "elapsed_sec": elapsed,
                     "rates_hz": {
-                        key: round((self.metrics.received_messages[key] - 1) / (last - first), 3)
-                        if last > first else 0.0 for key, (first, last) in self._receive_windows.items()
+                        **{
+                            key: round((self.metrics.received_messages[key] - 1) / (last - first), 3)
+                            if last > first else 0.0 for key, (first, last) in self._receive_windows.items()
+                        }, **self._external_rates,
                     },
                     "saved_per_sec": self.metrics.samples_saved / elapsed,
                     "dag_per_sec": self._times.get("dag", {}).get("count", 0) / elapsed,

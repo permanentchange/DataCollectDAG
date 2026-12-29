@@ -252,6 +252,9 @@ class SessionRuntime:
             self.status_manager.set_running(self.session_id, self.pipeline.name, self._start_time,
                                             session_root=self.session_root)
             self._run_startup_stage("session_bind", lambda: self.ros_adapter.bind_session(self))
+            if (self.recording is not None and getattr(self.recording.localization, "external", False)
+                    and self.recording.localization.error):
+                self.status_manager.set_last_error(self.recording.localization.error)
             self._raise_if_startup_cancelled()
             self._bound_at = time.monotonic()
             self._log_risky_runtime_configuration()
@@ -430,10 +433,18 @@ class SessionRuntime:
         with self._state_condition:
             if not self.wants_frame(topic_key):
                 return
-            self.metrics.received_message(topic_key, now)
             if self.recording is not None and topic_key == self.recording.pose_source:
-                self.recording.localization.append(frame)
+                writer = self.recording.localization
+                if getattr(writer, "external", False):
+                    if writer.needs_cache:
+                        self.metrics.count(f"pose_dag_received/{topic_key}")
+                        for reason in self.cache.append(topic_key, frame, int(now * 1e9)):
+                            self.metrics.cache_dropped(topic_key, reason)
+                else:
+                    self.metrics.received_message(topic_key, now)
+                    writer.append(frame)
                 return
+            self.metrics.received_message(topic_key, now)
             if self.recording is not None:
                 stamp = frame.meta.source_timestamp_ns
                 previous = self._clocks.heads.get(topic_key)
@@ -689,6 +700,10 @@ class SessionRuntime:
     def _storage_monitor_loop(self) -> None:
         next_scan = time.monotonic() + STORAGE_RECONCILE_INTERVAL_SEC
         while not self._storage_stop.is_set():
+            if (self.recording is not None and getattr(self.recording.localization, "external", False)):
+                self.storage_tracker.refresh(self.recording.root / "odom.csv")
+                if self._storage_stop.is_set():
+                    break
             self.storage_tracker.refresh(self.session_root / "debug.log")
             if self._storage_stop.is_set():
                 break

@@ -5,6 +5,8 @@ import logging
 import queue
 import threading
 import time
+from dataclasses import replace
+from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence
 
 from data_collect_dag.instance_guard import resolve_node_name
@@ -59,6 +61,7 @@ class RosAdapter:
         self._pose_executor = None
         self._pose_executor_thread: Optional[threading.Thread] = None
         self._pose_executor_actions: "queue.SimpleQueue[Callable[[], None]]" = queue.SimpleQueue()
+        self._suspended_pose_sources = set()
         self._status_publisher = None
         self._last_runtime_summary_log_monotonic: Optional[float] = None
         self._logger = logging.getLogger("data_collect_dag.ros")
@@ -90,6 +93,69 @@ class RosAdapter:
         with self._subscription_lock:
             if self._session is session:
                 self._session = None
+        for key in tuple(self._suspended_pose_sources):
+            self._set_pose_subscription(key, enabled=True)
+
+    def _set_pose_subscription(self, key: str, *, enabled: bool) -> None:
+        if self._subscription_stop.is_set():
+            return
+        done = threading.Event()
+        cancelled = threading.Event()
+        errors = []
+
+        def change() -> None:
+            try:
+                if cancelled.is_set():
+                    return
+                if enabled:
+                    self._media_subscribers[key] = self._subscribe_media(key)
+                    self._suspended_pose_sources.discard(key)
+                else:
+                    with self._subscription_lock:
+                        self._callback_generations[key] = self._callback_generations.get(key, 0) + 1
+                    old = self._media_subscribers.pop(key, None)
+                    self._suspended_pose_sources.add(key)
+                    if old is not None:
+                        self._input_node(key).destroy_subscription(old)
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                done.set()
+
+        self._enqueue_executor_action(change, pose=True)
+        if not done.wait(5.0):
+            cancelled.set()
+            raise TimeoutError("pose subscription change timed out")
+        if errors:
+            raise errors[0]
+
+    def create_localization_writer(self, session: Any, root: Path, capacity: int, key: str) -> Any:
+        # Offline frame injection and ROS1 retain the in-process writer.
+        if self._context is None:
+            return None
+        from data_collect_dag.pose_process import PoseProcessWriter
+
+        consumers = [node for node in session.pipeline.nodes_by_id.values() if node.node_type != "record_group"]
+        needs_cache = any(
+            key in {node.config.get(field) for field in ("source", "pose_source", "localization_source")}
+            or key in (node.config.get("sources") or [])
+            or (node.node_type == "pointcloud_motion_compensation"
+                and "localization_source" not in node.config and key == "localization")
+            for node in consumers
+        )
+        if not needs_cache:
+            self._set_pose_subscription(key, enabled=False)
+        node_name = resolve_node_name(self._ros_node_name)
+        spec = self._topics[key]
+        topic_name = spec.topic
+        if topic_name.startswith("~/"):
+            topic_name = node_name + topic_name[1:]
+        elif not topic_name.startswith("/"):
+            topic_name = node_name.rpartition("/")[0] + "/" + topic_name
+        writer = PoseProcessWriter(session, root, capacity, replace(spec, topic=topic_name),
+                                   node_name + "_pose_recording", resolve_domain_id())
+        writer.needs_cache = needs_cache
+        return writer
 
     def start(self) -> None:
         try:
@@ -359,6 +425,8 @@ class RosAdapter:
             complete(errors)
 
     def _restart_input(self, key: str) -> None:
+        if key in self._suspended_pose_sources:
+            return
         with self._subscription_lock:
             generation = self._callback_generations.get(key, 0)
             self._callback_generations[key] = generation + 1
@@ -383,6 +451,10 @@ class RosAdapter:
             session = self._session
             if session is None or not session.wants_frame(topic_key):
                 return
+            recording = getattr(session, "recording", None)
+            delegated = (recording is not None and topic_key == recording.pose_source
+                         and getattr(recording.localization, "external", False))
+            metric_key = f"dag_pose/{topic_key}" if delegated else topic_key
             started = time.monotonic()
             dispatch_wait = None
             try:
@@ -404,12 +476,12 @@ class RosAdapter:
                 self._logger.exception("failed to ingest ROS message topic_key=%s ros_topic=%s", topic_key, topic_config.topic)
                 if self._session is session and generation == self._callback_generations.get(topic_key, 0):
                     session.metrics.error()
-                    session.metrics.count(f"invalid_input/{topic_key}")
+                    session.metrics.count(f"invalid_input/{metric_key}")
                     session.status_manager.update_metrics(session.metrics.metrics)
             finally:
-                session.metrics.duration(f"ros_callback/{topic_key}", time.monotonic() - started)
+                session.metrics.duration(f"ros_callback/{metric_key}", time.monotonic() - started)
                 if dispatch_wait is not None:
-                    session.metrics.duration(f"ros_dispatch_lock_wait/{topic_key}", dispatch_wait)
+                    session.metrics.duration(f"ros_dispatch_lock_wait/{metric_key}", dispatch_wait)
 
         return callback
 

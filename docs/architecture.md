@@ -45,7 +45,7 @@
 
 退出请求入队时同时取消正在创建的 session：SessionManager 在 `session.start()` 完成前公开 `starting_session`，SIGINT、SIGTERM、shutdown 和外部 ROS 关闭可直接设置其启动取消事件。启动容量扫描使用同一取消事件，文件遍历在目录项之间检查取消；取消不会跳过正常启动时的全量容量扫描或磁盘上限检查。启动日志按阶段输出 `session startup stage=<name> state=started/completed/failed/cancelled` 和耗时，阶段包括 `storage_reconcile`、`storage_limit_check`、`disk_free_check`、`session_directory_create`、`nodes_setup`、`session_bind`、`sample_workers_start` 和 `monitor_threads_start`。如果在创建会话目录前取消，状态记为 `STOPPED`，不创建空会话目录；目录创建后取消则释放已创建资源并写入 `STOPPED` 摘要。取消本身不设置 `last_error`；清理或摘要写入失败仍报告 `FAILED`。取消是协作式的，可在目录项之间中断扫描，但不能强制打断单次阻塞的文件系统系统调用、节点初始化或已提交的磁盘写入。
 
-ROS2 adapter 使用进程独立的 Context。主节点承载媒体、其他输入和控制接口；配置中存在 `localization` 或 `odometry` 角色时，在同一 namespace、DDS 域和 Context 内创建 `<主节点名>_pose` 辅助节点，仅承载这两种角色的订阅。主节点和定位节点分别由单线程 Executor 和独立线程调度，定位接收无需等待媒体回调轮转，不需要额外配置。辅助节点不提供控制接口，进程互斥仍按主节点完整名加锁。订阅恢复在所属 Executor 上执行，一批恢复只报告一次完成结果。
+ROS2 adapter 使用进程独立的 Context。主节点承载媒体、其他输入和控制接口；配置中存在 `localization` 或 `odometry` 角色时，在同一 namespace、DDS 域和 Context 内创建 `<主节点名>_pose` 辅助节点，仅承载这两种角色的普通 DAG 订阅，由独立线程和单线程 Executor 调度。连续采集的 `record_group.pose_source` 则使用 [连续原始采集](#连续原始采集) 所述的 Session 专属进程；仅用于记录的定位源在主进程中取消订阅，Session 解绑时恢复。辅助节点不提供控制接口，进程互斥仍按主节点完整名加锁。主进程订阅恢复在所属 Executor 上执行，一批恢复只报告一次完成结果。
 
 应用处理信号，Context 关闭或任一 Executor 失败进入应用控制队列（`end_reason: ros_shutdown`）。会话收尾后通知两个 Executor 退出，线程共用最多 5 秒的 join 预算，各 Executor shutdown 最多等待 1 秒，再销毁已退出的节点和 Context。单个退出步骤失败仍尝试清理另一路，超时通过错误报告。应用启动阶段创建 ROS 资源失败也执行相同清理，此时尚未创建采集 Session 或媒体文件。同名 ROS2 节点可在图中并存，采集进程互斥由本机锁保证。
 
@@ -282,7 +282,11 @@ JPEG 质量为 95。ASCII PCD 字段为 `x y z intensity has_intensity`：有效
 
 `record_group.inputs` 与 `config.sources` 一一对应，保存完整媒体组；setup 继续校验所有相机、雷达标定。`pose_source` 指定 Session 独立定位流，不参与组匹配。`pose_padding_ms`、`pose_max_gap_ms` 和该节点的 `wait_timeout_ms` 为兼容配置，不在采集时等待定位；导出连续性以 export 参数为准。定位通过独立有界队列写入 `raw_recordings/odom.csv`，接收时刻和源时钟段一并保留。`pose_meta.json` 保存共享坐标原点、写入数和错误。manifest 的 `recording.pose_file` 引用该共享文件。
 
-普通同步失败和观测复用只跳过当前组，不清空其他排队媒体，也不按源时间缺口切段。保存容量反压仍会暂停媒体准入并排空，但不关闭当前 Recording；定位队列独立继续写入。定位不参与媒体时钟代次和断流重建。人工暂停、媒体时钟重置和停止可形成存储边界；最终交付 scene 在导出时划分。定位队列满和坏数据计数，定位写入错误记录告警；公共存储故障仍触发会话保护。停止分别有界排空两条写入路径。
+ROS2 实时连续采集在 Session setup 内使用 `spawn` 创建定位进程，采用独立 Context、节点 `<主节点名>_pose_recording` 和单线程 Executor，沿用配置 QoS、DDS 域和 namespace。定位订阅、转换和写入都在该进程内完成，高频消息不经过主进程 IPC 或媒体锁。setup 最多等待 5 秒确认订阅及定位文件建立，不等待首条消息或连续历史；此时会话目录已创建，失败可能保留 RAW 元数据、定位 CSV 表头及失败摘要。自定义 DAG 若同时消费该定位源，主进程保留独立副本供缓存查询，不重复写入定位文件。ROS1、非连续 DAG 及离线帧注入保留进程内写入路径。
+
+定位进程每秒回传累计统计，统计队列最多一份待取快照，父进程缓慢时不阻塞定位接收；父进程合并增量并刷新定位文件容量。ROS2 连续定位在手动暂停和媒体反压期间仍持续保存。停止先停止媒体准入并排空已接纳媒体，再通知定位进程停止接收、排空定位队列并返回最终统计。定位进程忽略终端 SIGINT，由主进程协调关闭；父进程控制通道关闭后自行收尾。正常等待共用 `stop_timeout_sec` 预算，超时后 terminate、kill 和监控线程回收各最多追加 0.5 秒。运行期定位进程或写入失败更新日志和 `last_error`，媒体继续采集，最终 Session 报告 FAILED，不自动重启或覆盖定位文件；无消息或时间缺口由导出验收，不触发停采。
+
+普通同步失败和观测复用只跳过当前组，不清空其他排队媒体，也不按源时间缺口切段。保存容量反压仍会暂停媒体准入并排空，但不关闭当前 Recording；定位队列独立继续写入。定位不参与媒体时钟代次和断流重建。人工暂停、媒体时钟重置和停止可形成存储边界；最终交付 scene 在导出时划分。定位队列满和坏数据计数；公共存储故障仍触发会话保护。
 
 #### 纯雷达连续采集
 
@@ -309,7 +313,7 @@ JPEG 质量为 95。ASCII PCD 字段为 `x y z intensity has_intensity`：有效
 | `continuity.max_gap_ms / target_sec` | 150 / 10 | 主帧及各路已选媒体的切段间隔与验收目标 |
 | `continuity.recover_after_sec / recovery_interval_sec` | 2 / 5 | 单路不再推进的确认时间与重试间隔，前者 0 关闭自动重建 |
 
-ROS 回调读取所需字段、更新输入时钟和缓存、检查门控及入队，不执行媒体编码或磁盘写入。标准 Image 和 PointCloud2 订阅直接使用 CDR 字节缓冲，媒体数据作为视图传给处理及写入节点；其他类型使用 ROS 类型支持。DAG 并行处理，结果按主帧入队顺序交给保存队列。定位与媒体分线程；索引只按序发布已完成 JPEG、NPZ 及组元数据的组；定位单独提交。主帧队列、在途完整组数、媒体缓冲字节数和定位保存队列分别限制资源使用；反压原因分别为 `main_frame_queue_full`、`save_queue_full`、`save_buffer_full`、`pose_queue_full`。单组超过媒体硬预算时报告失败，定位队列溢出单独计数。反压排空已接纳任务及片段元数据后恢复。已接纳组不会因后续溢出被替换。
+ROS 回调读取所需字段、更新输入时钟和缓存、检查门控及入队，不执行媒体编码或磁盘写入。标准 Image 和 PointCloud2 订阅直接使用 CDR 字节缓冲，媒体数据作为视图传给处理及写入节点；其他类型使用 ROS 类型支持。DAG 并行处理，结果按主帧入队顺序交给保存队列。ROS2 连续定位采用独立进程，其他定位写入使用独立线程；索引只按序发布已完成 JPEG、NPZ 及组元数据的组；定位单独提交。主帧队列、在途完整组数、媒体缓冲字节数和定位保存队列分别限制资源使用；反压原因分别为 `main_frame_queue_full`、`save_queue_full`、`save_buffer_full`、`pose_queue_full`。单组超过媒体硬预算时报告失败，定位队列溢出单独计数。反压排空已接纳任务及片段元数据后恢复。已接纳组不会因后续溢出被替换。
 
 源时间明显回退时切段并清缓存，其他流回退前仍属于旧周期。小幅乱序和重复源时间计数后丢弃。时钟新鲜但落在窗口外、缓存淘汰、DAG 等待超时和写盘反压各自计数。自动恢复只在有其他输入持续推进、至少一路持续静默或源时间不再推进时请求重建订阅，资源排空时不会重建；全部媒体静默时等待源恢复，定位不参与此判断。
 
@@ -368,7 +372,9 @@ RAW manifest 保持 `format_version: 2`。`recordings.jsonl` 仍记录原始媒�
 
 常规缓存淘汰是缓存窗口的回收计数，不等于源端丢帧。admission_paused 表示排空或输入恢复时丢弃接收帧，计入 drop_reasons；它不等于 samples_skipped。支持该事件的 RMW 另提供 `dds_message_lost/<topic_key>`；DDS 前发生的缺帧和发布端停发需结合发布端计数或录包判断。
 
-ROS2 的 `performance.timings` 还按 topic 汇总 `ros_callback/<topic_key>` 和 `ros_dispatch_lock_wait/<topic_key>`，均为秒，包含 count、total_sec 和 max_sec。前者从活动会话的输入回调开始转换到分发完成，包含后者及 Session 接纳等待；后者仅计会话和订阅代次检查所用分发锁的等待。ROS 类型支持在回调之前的反序列化、DDS 排队及未进入回调的消息不包含在内。定位独立写入的接收数、`poses_written`、`pose_queue_full`、`pose_write_errors` 与 CSV 源时间共同用于核对缺失发生位置；定位队列深度和媒体保存队列深度分别统计。
+ROS2 的 `performance.timings` 还按 topic 汇总 `ros_callback/<topic_key>` 和 `ros_dispatch_lock_wait/<topic_key>`，均为秒，包含 count、total_sec 和 max_sec。前者从输入回调开始转换到分发完成；主进程回调包含后者及 Session 接纳等待，独立定位进程回调只包含转换和写入队列入队，不等待媒体分发锁。后者仅计主进程会话和订阅代次检查所用分发锁的等待。ROS 类型支持在回调之前的反序列化、DDS 排队及未进入回调的消息不包含在内。自定义 DAG 额外接收的定位副本使用 `ros_callback/dag_pose/<topic_key>`、`ros_dispatch_lock_wait/dag_pose/<topic_key>` 及计数 `pose_dag_received/<topic_key>`，不重复累计文件写入流的 received_messages。
+
+定位进程的 `pose_messages_received/<topic_key>` 计数包含无效消息，received_messages 只计转换成功的消息；`poses_written`、`pose_queue_full`、`pose_write_errors` 和队列 poses 分别反映成功写入、溢出、写入错误及队列峰值。`pose_source_interval/<topic_key>` 汇总正向源时间间隔，`pose_source_gap_gt_150ms/<topic_key>` 仅作诊断计数，不是采集门控；最终连续性仍使用 export 阈值。`pose_process_errors` 计数进程或写入失败。运行期统计约每秒更新一次，正常停止合并最终快照；强制终止可能只有最近一次统计，pose_meta.json 标记错误。接收数等于写入数不能证明上游每条消息均被接收。
 
 #### SA9 部署和验证
 

@@ -6,6 +6,7 @@ import sys
 import threading
 import time
 from types import SimpleNamespace
+from dataclasses import replace
 from unittest.mock import Mock
 
 import pytest
@@ -227,6 +228,66 @@ def _pose_adapter():
         "localization": TopicConfig("localization", "/localization", "igv_msgs/msg/Location",
                                     "localization", "localization"),
     }, "/vehicle/collector", ControlConfig())
+
+
+@pytest.mark.parametrize("extra_consumer", [False, True])
+def test_continuous_pose_process_replaces_only_recording_subscription(threaded_ros, monkeypatch, tmp_path,
+                                                                      extra_consumer):
+    adapter = _pose_adapter()
+    nodes = {"save": SimpleNamespace(node_type="record_group", config={"pose_source": "pose"})}
+    if extra_consumer:
+        nodes["sync"] = SimpleNamespace(node_type="time_sync", config={"source": "pose"})
+    session = SimpleNamespace(pipeline=SimpleNamespace(nodes_by_id=nodes))
+    factory = Mock(return_value=SimpleNamespace(external=True))
+    monkeypatch.setattr("data_collect_dag.pose_process.PoseProcessWriter", factory)
+    try:
+        adapter.start()
+        previous = adapter._media_subscribers["pose"]
+        writer = adapter.create_localization_writer(session, tmp_path, 32, "pose")
+        assert writer.needs_cache is extra_consumer
+        assert ("pose" in adapter._media_subscribers) is extra_consumer
+        factory.assert_called_once_with(session, tmp_path, 32, adapter._topics["pose"],
+                                        "/vehicle/collector_pose_recording", 0)
+        adapter.bind_session(session)
+        adapter.unbind_session(session)
+        assert "pose" in adapter._media_subscribers
+        if not extra_consumer:
+            assert threaded_ros.nodes[1].removed_on == ["ros-pose-executor"]
+            assert adapter._media_subscribers["pose"] is not previous
+    finally:
+        adapter.stop()
+
+
+def test_pose_process_start_failure_restores_parent_subscription(threaded_ros, monkeypatch, tmp_path):
+    adapter = _pose_adapter()
+    session = SimpleNamespace(pipeline=SimpleNamespace(nodes_by_id={}))
+    monkeypatch.setattr("data_collect_dag.pose_process.PoseProcessWriter", Mock(side_effect=RuntimeError("spawn failed")))
+    try:
+        adapter.start()
+        with pytest.raises(RuntimeError, match="spawn failed"):
+            adapter.create_localization_writer(session, tmp_path, 32, "pose")
+        adapter.unbind_session(session)  # Also called when setup failed before session binding.
+        assert "pose" in adapter._media_subscribers
+        assert not adapter._suspended_pose_sources
+    finally:
+        adapter.stop()
+
+
+@pytest.mark.parametrize("topic, expected", [("pose", "/vehicle/pose"),
+                                              ("~/pose", "/vehicle/collector/pose")])
+def test_pose_process_resolves_topic_against_collector_name(threaded_ros, monkeypatch, tmp_path, topic, expected):
+    adapter = _pose_adapter()
+    adapter._topics["pose"] = replace(adapter._topics["pose"], topic=topic)
+    session = SimpleNamespace(pipeline=SimpleNamespace(nodes_by_id={}))
+    factory = Mock(return_value=SimpleNamespace())
+    monkeypatch.setattr("data_collect_dag.pose_process.PoseProcessWriter", factory)
+    try:
+        adapter.start()
+        adapter.create_localization_writer(session, tmp_path, 32, "pose")
+        assert factory.call_args.args[3].topic == expected
+        adapter.unbind_session(session)
+    finally:
+        adapter.stop()
 
 
 def test_media_only_adapter_uses_one_executor(threaded_ros):

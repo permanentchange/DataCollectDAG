@@ -81,9 +81,14 @@ class RecordingRuntime:
         }, self.tracker)
         self.catalog = self.root / "recordings.jsonl"
         self.catalog.touch()
-        self.localization = (LocalizationWriter(self.root, config.pose_queue_size, self.tracker,
-                                                 session.metrics, session.logger)
-                             if self.pose_source else None)
+        self.localization = None
+        if self.pose_source:
+            factory = getattr(session.ros_adapter, "create_localization_writer", None)
+            if factory is not None:
+                self.localization = factory(session, self.root, config.pose_queue_size, self.pose_source)
+            if self.localization is None:
+                self.localization = LocalizationWriter(self.root, config.pose_queue_size, self.tracker,
+                                                       session.metrics, session.logger)
         self._media_pool = None
         try:
             self._media_pool = WorkerPool(config.media_workers, "media")
@@ -287,12 +292,6 @@ class RecordingRuntime:
                 self.session.runtime_failed(exc, "save_failed")
 
     def close(self, reason: str, deadline: float) -> None:
-        pose_error = None
-        if self.localization is not None:
-            try:
-                self.localization.close(deadline)
-            except Exception as exc:
-                pose_error = exc
         with self.condition:
             self.boundary(reason)
             self._jobs.put(None)
@@ -304,6 +303,13 @@ class RecordingRuntime:
                 self.session.metrics.count("unfinished_save_groups", self._groups)
                 self.session.metrics.count("unfinished_pose_rows", self._poses)
         self._media_pool.shutdown(wait=False, cancel_futures=timed_out)
+        # Keep independent pose reception alive throughout media draining.
+        pose_error = None
+        if self.localization is not None:
+            try:
+                self.localization.close(deadline)
+            except Exception as exc:
+                pose_error = exc
         if timed_out:
             raise TimeoutError("recording did not drain within stop_timeout_sec; unfinished groups are not counted")
         if self.error is not None:

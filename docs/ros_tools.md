@@ -110,7 +110,7 @@ data_collect_dag tools ros timing \
   --json localization_during_capture.json
 ```
 
-按 JSON 中 first_source_ns、last_source_ns 截取该 Session 的 `raw_recordings/odom.csv`，比较同一源时间范围的条数和超过 150 ms 的间隔。再对照 `session_summary.json` 的定位 received_messages、poses_written、定位队列峰值和错误计数。回调耗时和分发锁等待的含义见 [队列、写入和观测](architecture.md#队列写入和观测)。接收数等于写入数只能证明已接收定位写入完成，不能证明上游每条消息都被接收。
+按 JSON 中 first_source_ns、last_source_ns 截取该 Session 的 `raw_recordings/odom.csv`，比较同一源时间范围的条数和超过 150 ms 的间隔。ROS2 连续定位由 Session 独立进程订阅并写入；手动暂停和媒体反压期间仍保存定位，停止时先排空媒体再关闭定位进程。对照 `session_summary.json` 的定位 received_messages、poses_written、定位队列峰值、pose_process_errors、pose_queue_full 和 pose_write_errors；运行期统计约每秒更新，正常关闭后为最终值。回调耗时、源时间间隔和分发锁等待的含义见 [队列、写入和观测](architecture.md#队列写入和观测)。接收数等于写入数只能证明已接收定位写入完成，不能证明上游每条消息都被接收。
 
 | 诊断指标 | 配置判断 |
 | --- | --- |
