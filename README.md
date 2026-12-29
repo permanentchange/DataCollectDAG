@@ -1,6 +1,6 @@
 # DataCollectDAG
 
-当前版本：`0.9.6`。
+当前版本：`0.9.7`。
 
 支持 ROS1 Noetic/Python 3.8 和 ROS2 Humble/Python 3.10 的传感器采集程序：用 YAML 定义 DAG，完成消息同步、筛选、处理和文件保存。每个实例同时运行一个 pipeline，支持前后台启动和 ROS 控制。
 
