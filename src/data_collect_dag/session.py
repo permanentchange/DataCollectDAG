@@ -777,10 +777,13 @@ class SessionRuntime:
     def _build_nodes(self) -> None:
         self._node_pool = WorkerPool(self.runtime.node_workers, "dag-node")
         for node_config in self.pipeline.nodes_by_id.values():
+            self._raise_if_startup_cancelled()
             node_cls = load_node_type(node_config.node_type)
             node = node_cls(node_config, self)
             self._nodes[node_config.node_id] = node
             node.setup()
+            self._raise_if_startup_cancelled()
+        self._raise_if_startup_cancelled()
         self._dag = DagExecutor(self.pipeline, self._nodes, self._node_pool)
         if self.pipeline.continuity is not None:
             from data_collect_dag.recording import RecordingRuntime
