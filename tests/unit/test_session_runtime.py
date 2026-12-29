@@ -78,6 +78,91 @@ def _make_session(
     return session, collector
 
 
+def test_startup_storage_reconcile_is_cancelable_and_stage_logged(tmp_path, caplog):
+    session, _collector = _make_session(tmp_path)
+    entered = threading.Event()
+
+    class _BlockingStorageTracker:
+        size_bytes = None
+
+        def reconcile(self, cancel_event=None):
+            assert cancel_event is session._startup_cancel_event
+            entered.set()
+            assert cancel_event.wait(2)
+            return False
+
+        def check(self):
+            raise AssertionError("cancelled startup must not continue to the storage limit check")
+
+    session.storage_tracker = _BlockingStorageTracker()
+    errors = []
+
+    def start():
+        try:
+            session.start()
+        except BaseException as exc:
+            errors.append(exc)
+
+    with caplog.at_level("INFO", logger="data_collect_dag.session"):
+        worker = threading.Thread(target=start)
+        worker.start()
+        assert entered.wait(2)
+        session.cancel_startup("signal_2")
+        worker.join(1)
+
+    assert not worker.is_alive()
+    assert len(errors) == 1 and isinstance(errors[0], TopicPrecheckCancelled)
+    assert errors[0].reason == "signal_2"
+    assert not session.session_root.exists()
+    snapshot = session.status_manager.snapshot()
+    assert snapshot.tool_state.value == "IDLE"
+    assert snapshot.recent_session_status.value == "STOPPED"
+    assert snapshot.recent_session_id == session.session_id
+    assert "session startup stage=storage_reconcile state=started" in caplog.text
+    assert "session startup stage=storage_reconcile state=cancelled" in caplog.text
+
+
+def test_session_manager_exposes_and_cancels_starting_session(tmp_path, monkeypatch):
+    session, _collector = _make_session(tmp_path)
+    session.app_config.pipelines[session.pipeline.name] = session.pipeline
+    manager = SessionManager(
+        session.app_config,
+        calibration={},
+        ros_adapter=session.ros_adapter,
+        status_manager=session.status_manager,
+        command_callback=lambda command: None,
+    )
+    entered = threading.Event()
+    errors = []
+
+    def blocked_start(starting_session):
+        entered.set()
+        assert starting_session._startup_cancel_event.wait(2)
+        raise TopicPrecheckCancelled(starting_session._startup_cancel_reason)
+
+    monkeypatch.setattr(SessionRuntime, "start", blocked_start)
+
+    def start():
+        try:
+            manager.start(session.pipeline.name)
+        except BaseException as exc:
+            errors.append(exc)
+
+    worker = threading.Thread(target=start)
+    worker.start()
+    assert entered.wait(2)
+    assert manager.starting_session is not None
+    assert manager.active_session is None
+    assert manager.cancel_startup("signal_2")
+    worker.join(1)
+
+    assert not worker.is_alive()
+    assert len(errors) == 1 and isinstance(errors[0], TopicPrecheckCancelled)
+    assert manager.starting_session is None
+    assert manager.active_session is None
+    assert not manager._starting
+
+
 def test_topic_precheck_failure_stops_session_setup_before_building_nodes(tmp_path):
     session, _collector = _make_session(
         tmp_path,
