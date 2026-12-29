@@ -83,16 +83,16 @@ def test_backend_locks_preserve_existing_identity(monkeypatch):
     assert lock_path(node).name == 'data_collect_dag-' + hashlib.sha256(('7:' + node).encode()).hexdigest() + '.lock'
 
 
-def test_ros1_latched_initial_sample_does_not_satisfy_precheck(tmp_path, monkeypatch):
+def test_ros1_latched_sample_is_delivered_without_precheck(tmp_path, monkeypatch):
     from data_collect_dag.ros_adapter import RosAdapter
     config = load_app_config(export_config_templates(tmp_path, ros_version=1) / 'cfg.yaml')
     adapter = RosAdapter(config.topics, config.ros_node_name, config.control)
-    callback = adapter._make_topic_callback('front_camera', config.topics['front_camera'])
+    received = []
+    adapter.bind_session(SimpleNamespace(wants_frame=lambda key: True, accept_frame=lambda key, frame: received.append(frame)))
+    monkeypatch.setattr('data_collect_dag.ros1_adapter.frame_from_ros_message', lambda *args: args[4])
     message = SimpleNamespace(_connection_header={'callerid': '/camera', 'latching': '1'})
-    callback(message)
-    assert adapter._topic_message_counts['front_camera'] == 0
-    callback(message)
-    assert adapter._topic_message_counts['front_camera'] == 1
+    adapter._make_topic_callback('front_camera', config.topics['front_camera'])(message)
+    assert received == [message]
 
 
 def test_ros1_deserialization_does_not_use_cdr(monkeypatch):

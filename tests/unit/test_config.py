@@ -13,7 +13,7 @@ from tests.unit.config_cases import STRUCTURE_ERRORS, NODE_ERRORS, GRAPH_ERRORS,
 def test_load_demo_config():
     config = load_app_config(Path("demo/cfg.yaml"))
     assert set(config.pipelines) == {"init", "x2", "x2_v2", "x2_v2_lidar_only"}
-    assert all(pipeline.time_delay_ms == 600000 for pipeline in config.pipelines.values())
+    assert all(pipeline.time_delay_ms is None for pipeline in config.pipelines.values())
     assert len(config.topics) == 16
     assert "localization" in config.topics
     assert config.runtime.debug is True
@@ -73,15 +73,14 @@ def test_pipeline_topic_precheck_rejects_invalid_topics(tmp_path, topics, error)
         load_app_config(path)
 
 
-def test_pipeline_topic_precheck_requires_time_delay(tmp_path):
+def test_pipeline_inputs_do_not_require_time_delay(tmp_path):
     payload = yaml.safe_load(Path("demo/cfg.yaml").read_text(encoding="utf-8"))
     payload["pipelines"]["init"]["topics"] = ["top_lidar"]
     payload["pipelines"]["init"].pop("time_delay_ms", None)
     path = tmp_path / "missing_topic_precheck_delay.yaml"
     path.write_text(yaml.safe_dump(payload, sort_keys=False), encoding="utf-8")
 
-    with pytest.raises(ConfigError, match="time_delay_ms"):
-        load_app_config(path)
+    assert load_app_config(path).pipelines["init"].time_delay_ms is None
 
 
 @pytest.mark.parametrize("time_delay_ms", [0, -1, 1.5, "1000", True])

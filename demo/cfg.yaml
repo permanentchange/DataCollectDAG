@@ -155,7 +155,7 @@ runtime:
   stop_timeout_sec: 1.0
 pipelines:
   init:
-    description: Check topics.
+    description: Run synchronization for two seconds without saving.
     main_source: front_ext_camera
     topics:
       - front_ext_camera
@@ -173,7 +173,6 @@ pipelines:
       - odom
       - localization
       - iccp_status
-    time_delay_ms: 600000
     stop_conditions:
       max_duration_sec: 2
     nodes:
@@ -256,7 +255,6 @@ pipelines:
     - rear_right_lidar
     - localization
     - iccp_status
-    time_delay_ms: 600000
     runtime:
       debug: false
       sample_workers: 4
@@ -278,8 +276,6 @@ pipelines:
       type: start
     - node_id: recording_gate
       type: recording_gate
-      config:
-        warmup_ms: 500
     - node_id: speed_gate
       type: speed_gate
       inputs:
@@ -468,7 +464,6 @@ pipelines:
     - rear_right_lidar
     - localization
     - iccp_status
-    time_delay_ms: 600000
     runtime:
       debug: false
       sample_workers: 4
@@ -490,8 +485,6 @@ pipelines:
       type: start
     - node_id: recording_gate
       type: recording_gate
-      config:
-        warmup_ms: 500
     - node_id: speed_gate
       type: speed_gate
       inputs:
@@ -674,7 +667,6 @@ pipelines:
     - rear_right_lidar
     - front_left_lidar
     - rear_left_lidar
-    time_delay_ms: 600000
     runtime:
       debug: false
       sample_workers: 4
@@ -695,8 +687,6 @@ pipelines:
       type: start
     - node_id: recording_gate
       type: recording_gate
-      config:
-        warmup_ms: 500
     - node_id: sync_front_left_lidar
       type: time_sync
       inputs:

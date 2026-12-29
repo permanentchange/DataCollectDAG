@@ -10,17 +10,16 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 from data_collect_dag.instance_guard import resolve_node_name
 from data_collect_dag.media_cdr import STANDARD_MEDIA, read_standard_media
 from data_collect_dag.models import FrameLike, StatusSnapshot, TopicConfig
-from data_collect_dag.ros_env import control_qos, create_context, import_ros_module, missing_topic_reason, qos_profile, resolve_domain_id, status_qos
+from data_collect_dag.ros_env import control_qos, create_context, import_ros_module, qos_profile, resolve_domain_id, status_qos
 from data_collect_dag.ros_messages import deserialize_message, frame_from_ros_message, resolve_message_class
 
 
 RUNTIME_SUMMARY_INTERVAL_SEC = 1.0
-TOPIC_PRECHECK_CANCEL_INTERVAL_SEC = 0.1
 
 
-class TopicPrecheckCancelled(RuntimeError):
+class StartupCancelled(RuntimeError):
     def __init__(self, reason: str) -> None:
-        super().__init__(f"topic precheck cancelled: {reason}")
+        super().__init__(f"startup cancelled: {reason}")
         self.reason = reason
 
 
@@ -57,9 +56,6 @@ class RosAdapter:
         self._executor_actions: "queue.SimpleQueue[Callable[[], None]]" = queue.SimpleQueue()
         self._status_publisher = None
         self._last_runtime_summary_log_monotonic: Optional[float] = None
-        self._topic_message_condition = threading.Condition()
-        self._topic_message_counts: Dict[str, int] = {topic_key: 0 for topic_key in topics}
-        self._topic_wait_cancel_reason: Optional[str] = None
         self._logger = logging.getLogger("data_collect_dag.ros")
 
     def bind_app(
@@ -87,73 +83,6 @@ class RosAdapter:
     def unbind_session(self, session: Any) -> None:
         if self._session is session:
             self._session = None
-
-    def cancel_topic_waits(self, reason: str) -> None:
-        # Called from the signal path as well as ROS callbacks. Do not acquire
-        # transport/session locks here; the waiter checks this flag periodically.
-        if self._topic_wait_cancel_reason is None:
-            self._topic_wait_cancel_reason = reason
-
-    def wait_for_topic_messages(self, topic_keys: Sequence[str], timeout_ms: int) -> List[str]:
-        deadline = time.monotonic() + timeout_ms / 1000.0
-        retained = {key for key in topic_keys if self._topics[key].qos.durability == "transient_local"}
-        fresh = set()
-        probes = []
-        probe_errors = []
-
-        def mark_fresh(key: str, _message: Any) -> None:
-            if self._media_subscribers[key].get_publisher_count() == 0:
-                return
-            with self._topic_message_condition:
-                fresh.add(key)
-                self._topic_message_condition.notify_all()
-
-        def start_probes() -> None:
-            try:
-                for key in retained:
-                    topic = self._topics[key]
-                    probes.append(self._node.create_subscription(
-                        self._message_classes[key], topic.topic,
-                        lambda message, key=key: mark_fresh(key, message),
-                        qos_profile(topic.qos.depth, topic.qos.reliability, "volatile"),
-                    ))
-            except Exception as exc:
-                with self._topic_message_condition:
-                    probe_errors.append(exc)
-                    self._topic_message_condition.notify_all()
-
-        def stop_probes() -> None:
-            for probe in probes:
-                self._node.destroy_subscription(probe)
-
-        with self._topic_message_condition:
-            initial_counts = {key: self._topic_message_counts[key] for key in topic_keys}
-        if retained:
-            self._enqueue_executor_action(start_probes)
-        try:
-            with self._topic_message_condition:
-                while True:
-                    if self._topic_wait_cancel_reason is not None or self.is_shutdown():
-                        raise TopicPrecheckCancelled(self._topic_wait_cancel_reason or "ros_shutdown")
-                    if probe_errors:
-                        raise RuntimeError(f"could not create volatile precheck subscription: {probe_errors[0]}")
-                    missing = [
-                        key for key in topic_keys if
-                        (key not in fresh if key in retained else self._topic_message_counts[key] <= initial_counts[key])
-                    ]
-                    if not missing:
-                        return []
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        break
-                    self._topic_message_condition.wait(timeout=min(remaining, TOPIC_PRECHECK_CANCEL_INTERVAL_SEC))
-            return [f"{key} ({self._precheck_diagnosis(key)})" for key in missing]
-        finally:
-            if retained:
-                self._enqueue_executor_action(stop_probes)
-
-    def _precheck_diagnosis(self, key: str) -> str:
-        return missing_topic_reason(self._node, self._topics[key])
 
     def start(self) -> None:
         rclpy = import_ros_module("rclpy")
@@ -367,9 +296,6 @@ class RosAdapter:
         def callback(msg: Any) -> None:
             if self._subscription_stop.is_set() or generation != self._callback_generations.get(topic_key, 0):
                 return
-            with self._topic_message_condition:
-                self._topic_message_counts[topic_key] = self._topic_message_counts.get(topic_key, 0) + 1
-                self._topic_message_condition.notify_all()
             session = self._session
             if session is None or not session.wants_frame(topic_key):
                 return

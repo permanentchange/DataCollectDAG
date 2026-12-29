@@ -11,7 +11,7 @@ import pytest
 
 from data_collect_dag.control import ControlCommand
 from data_collect_dag.models import AppConfig, CachePolicy, ControlConfig, MainFrameEvent, NodeConfig, PipelineDefinition, RecentSessionStatus, RuntimeConfig, StopConditions, TopicConfig
-from data_collect_dag.ros_adapter import RosAdapter, TopicPrecheckCancelled
+from data_collect_dag.ros_adapter import RosAdapter, StartupCancelled
 from data_collect_dag.node_registry import load_node_type
 from data_collect_dag.session import SessionManager, SessionRuntime
 from data_collect_dag.status import StatusManager
@@ -111,7 +111,7 @@ def test_startup_storage_reconcile_is_cancelable_and_stage_logged(tmp_path, capl
         worker.join(1)
 
     assert not worker.is_alive()
-    assert len(errors) == 1 and isinstance(errors[0], TopicPrecheckCancelled)
+    assert len(errors) == 1 and isinstance(errors[0], StartupCancelled)
     assert errors[0].reason == "signal_2"
     assert not session.session_root.exists()
     snapshot = session.status_manager.snapshot()
@@ -138,7 +138,7 @@ def test_session_manager_exposes_and_cancels_starting_session(tmp_path, monkeypa
     def blocked_start(starting_session):
         entered.set()
         assert starting_session._startup_cancel_event.wait(2)
-        raise TopicPrecheckCancelled(starting_session._startup_cancel_reason)
+        raise StartupCancelled(starting_session._startup_cancel_reason)
 
     monkeypatch.setattr(SessionRuntime, "start", blocked_start)
 
@@ -157,107 +157,35 @@ def test_session_manager_exposes_and_cancels_starting_session(tmp_path, monkeypa
     worker.join(1)
 
     assert not worker.is_alive()
-    assert len(errors) == 1 and isinstance(errors[0], TopicPrecheckCancelled)
+    assert len(errors) == 1 and isinstance(errors[0], StartupCancelled)
     assert manager.starting_session is None
     assert manager.active_session is None
     assert not manager._starting
 
 
-def test_topic_precheck_failure_stops_session_setup_before_building_nodes(tmp_path):
-    session, _collector = _make_session(
-        tmp_path,
-        precheck_topics=["top_lidar", "front_wide_camera"],
-        time_delay_ms=25,
-    )
-
-    def wait_for_topic_messages(topic_keys, timeout_ms):
-        assert topic_keys == ["top_lidar", "front_wide_camera"]
-        assert timeout_ms == 25
-        return ["top_lidar", "front_wide_camera"]
-
-    session.ros_adapter.wait_for_topic_messages = wait_for_topic_messages
-    build_called = []
-    session._build_nodes = lambda: build_called.append(True)
-    expected_error = "topic precheck timed out after 25 ms; missing topics: front_wide_camera, top_lidar"
-
-    with pytest.raises(RuntimeError, match="topic precheck timed out") as exc_info:
-        session.start()
-
-    assert str(exc_info.value) == expected_error
-    assert build_called == []
-    snapshot = session.status_manager.snapshot()
-    assert snapshot.tool_state.value == "IDLE"
-    assert snapshot.recent_session_status.value == "FAILED"
-    assert snapshot.last_error == expected_error
-    assert snapshot.current_session_root is None
-    assert snapshot.recent_session_id == session.session_id
-    assert snapshot.recent_pipeline_name == session.pipeline.name
-    assert snapshot.recent_session_root == str(session.session_root)
-    summary = json.loads((session.session_root / "session_summary.json").read_text(encoding="utf-8"))
-    assert summary["end_status"] == "FAILED"
-    assert summary["end_reason"] == "setup_failed"
-    assert summary["last_error"] == expected_error
-
-
-def test_topic_precheck_success_continues_normal_session_start(tmp_path):
-    session, _collector = _make_session(
-        tmp_path,
-        precheck_topics=["front_wide_camera", "top_lidar"],
-        time_delay_ms=100,
-    )
-    wait_calls = []
-
-    def wait_for_topic_messages(topic_keys, timeout_ms):
-        wait_calls.append((list(topic_keys), timeout_ms))
-        return []
-
-    session.ros_adapter.wait_for_topic_messages = wait_for_topic_messages
-
+@pytest.mark.parametrize("time_delay_ms", [None, 600000])
+def test_start_without_inputs_ignores_legacy_precheck(tmp_path, time_delay_ms):
+    session, _ = _make_session(tmp_path, precheck_topics=["top_lidar", "front_wide_camera"], time_delay_ms=time_delay_ms)
+    session.ros_adapter.wait_for_topic_messages = lambda *args: pytest.fail("input precheck must not run")
     session.start()
     try:
-        assert wait_calls == [(["front_wide_camera", "top_lidar"], 100)]
         assert session.status_manager.snapshot().tool_state.value == "RUNNING"
-        assert session.status_manager.snapshot().current_session_root == str(session.session_root)
+        assert session.metrics.metrics.samples_started == 0
     finally:
         session.stop()
-    snapshot = session.status_manager.snapshot()
-    assert snapshot.current_session_root is None
-    assert snapshot.recent_session_root == str(session.session_root)
-    assert snapshot.recent_session_id == session.session_id
+    assert (session.session_root / "session_summary.json").exists()
+    assert json.loads((session.session_root / "saved_samples.json").read_text()) == {"items": []}
 
 
-@pytest.mark.parametrize("cleanup_fails", [False, True])
-def test_cancelled_topic_precheck_releases_resources_without_building_nodes(tmp_path, cleanup_fails):
-    session, _collector = _make_session(
-        tmp_path, precheck_topics=["top_lidar"], time_delay_ms=600000,
-    )
-    session.ros_adapter.cancel_topic_waits("signal_2")
-    build_called = []
-    session._build_nodes = lambda: build_called.append(True)
-    if cleanup_fails:
-        def fail_unbind(_session):
-            raise RuntimeError("unbind failed")
-
-        session.ros_adapter.unbind_session = fail_unbind
-
-    with pytest.raises(RuntimeError if cleanup_fails else TopicPrecheckCancelled):
+def test_startup_cancel_during_node_setup_releases_resources(tmp_path):
+    session, _ = _make_session(tmp_path)
+    session._build_nodes = lambda: session.cancel_startup("signal_2")
+    with pytest.raises(StartupCancelled):
         session.start()
-
-    assert not build_called
-    snapshot = session.status_manager.snapshot()
-    assert snapshot.tool_state.value == "IDLE"
-    expected_status = "FAILED" if cleanup_fails else "STOPPED"
-    assert snapshot.recent_session_status.value == expected_status
-    if cleanup_fails:
-        assert "unbind failed" in snapshot.last_error
-    else:
-        assert snapshot.last_error is None
     assert session.cancel_event.is_set()
     assert session._log_handler is None
     summary = json.loads((session.session_root / "session_summary.json").read_text())
-    assert summary["end_status"] == expected_status
     assert summary["end_reason"] == "signal_2"
-    assert summary["last_error"] == snapshot.last_error
     assert not (session.session_root / "saved_samples.json").exists()
 
 

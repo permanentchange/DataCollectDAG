@@ -1,6 +1,6 @@
 # DataCollectDAG
 
-当前版本：`0.9.7`。
+当前版本：`0.9.8`。
 
 支持 ROS1 Noetic/Python 3.8 和 ROS2 Humble/Python 3.10 的传感器采集程序：用 YAML 定义 DAG，完成消息同步、筛选、处理和文件保存。每个实例同时运行一个 pipeline，支持前后台启动和 ROS 控制。
 
@@ -49,7 +49,7 @@ python3 -m pip install --no-build-isolation \
 ```bash
 python3 -m pip install --no-build-isolation \
   --index-url https://pypi.tuna.tsinghua.edu.cn/simple \
-  /path/to/data_collect_dag-0.9.6-py3-none-any.whl
+  /path/to/data_collect_dag-0.9.8-py3-none-any.whl
 ```
 
 whl 包含采集程序、ROS 工具命令、demo YAML 和车辆标定模板。ROS、模型权重、采集数据和源码工具由各自环境提供。安装 whl 本身不编译项目源码，但其依赖仍需满足；这不是包含全部依赖的离线安装包。
@@ -80,7 +80,7 @@ PIP_INDEX_URL=https://pypi.tuna.tsinghua.edu.cn/simple bash setup.bash base
 | `yolo-arm` | Jetson YOLO，使用指定的本地 PyTorch wheels，固定 `psutil==6.1.1` |
 | `yolo-dev` | YOLO 和 pytest |
 
-本地使用 `python3 -m pip install --no-build-isolation -e '.[yolo]'`；GitHub 使用 `'data-collect-dag[yolo] @ git+https://github.com/permanentchange/DataCollectDAG.git@feat/ros1-ros2-py38-py310'`；whl 使用 `'/path/to/data_collect_dag-0.9.6-py3-none-any.whl[yolo]'`。其他 extra 同理。YOLO extra 使用 pip OpenCV；模型权重与模型导出所需依赖另行准备。
+本地使用 `python3 -m pip install --no-build-isolation -e '.[yolo]'`；GitHub 使用 `'data-collect-dag[yolo] @ git+https://github.com/permanentchange/DataCollectDAG.git@feat/ros1-ros2-py38-py310'`；whl 使用 `'/path/to/data_collect_dag-0.9.8-py3-none-any.whl[yolo]'`。其他 extra 同理。YOLO extra 使用 pip OpenCV；模型权重与模型导出所需依赖另行准备。
 
 Jetson 可在已激活的 `dcd` 环境中从 checkout 执行。
 
@@ -226,12 +226,12 @@ data_collect_dag clean --config CFG --keep-days N
 
 | `demo/cfg.yaml` 中的 pipeline | 行为 | 推理依赖 |
 | --- | --- | --- |
-| `init` | 预检查、同步，活动 2 秒，不保存 | 无 |
+| `init` | 同步运行 2 秒，不保存 | 无 |
 | `x2` | 五路原图、五路原始点云（`/rslidar_points`）及高频定位 | 无 |
 | `x2_v2` | 同 `x2`，主雷达使用 `/tanway/scope` | 无 |
 | `x2_v2_lidar_only` | `/tanway/scope` 触发，连续保存五路同步原始点云 | 无 |
 
-预检查窗口为 600000 ms；`x2` 和 `x2_v2` 检查五相机、五雷达、定位和车速共 12 路，`x2_v2_lidar_only` 只检查五路雷达，`init` 检查 15 路且不按速度筛选。采集 pipeline 不限 FPS、不执行去畸变、融合或运动补偿，均不需要推理依赖。demo 的车速与定位使用 `vcu_msgs/msg/ICCPStatus` 的 `current_speed` 和 `igv_msgs/msg/Location`；运行时仍支持标准 Odometry。用仓库中的 [模拟数据源](tools/README.md#模拟数据源) 可运行示例。
+所有 pipeline 均不进行输入预检查或连续历史预热。会话启动后按主帧执行 DAG；输入诊断按需运行 [ROS 时间与同步工具](docs/ros_tools.md)。采集 pipeline 不限 FPS、不执行去畸变、融合或运动补偿，均不需要推理依赖。demo 的车速与定位使用 `vcu_msgs/msg/ICCPStatus` 的 `current_speed` 和 `igv_msgs/msg/Location`；运行时仍支持标准 Odometry。用仓库中的 [模拟数据源](tools/README.md#模拟数据源) 可运行示例。
 
 默认标定为 `demo/calibration/sa4/cali.json`，采集 Scope 雷达前须选择实际车辆标定（例如 SA15）。配置不会热加载；修改后重启。仓库内相对路径以当前工作目录为准，通常从仓库根目录启动。通用 Xtreme1、去畸变、运动补偿及 YOLO 节点仍支持自定义 DAG。
 
@@ -260,7 +260,7 @@ data_collect_dag run stop
 data_collect_dag status
 ```
 
-一次采集任务为一个 Session，可包含多个 Recording。开始及恢复时，门控等待必要输入的连续缓存历史；同步失败、数据断层或队列反压等可结束当前片段，排空已接纳组并重新预热。门控关闭不改变外部 RUNNING 状态。片段时长按首末已提交主帧的源时间计算，`continuity.target_sec` 是验收目标（demo 为 10 秒），不是定时切段周期或无条件保证的最短时长。
+一次采集任务为一个 Session，可包含多个 Recording。开始及恢复时，门控仅等待已有保存任务排空；同步失败、数据断层或队列反压等可结束当前片段，排空已接纳组后继续处理。门控关闭不改变外部 RUNNING 状态。片段时长按首末已提交主帧的源时间计算，`continuity.target_sec` 是验收目标（demo 为 10 秒），不是定时切段周期或无条件保证的最短时长。
 
 正常停止后检查 `session_summary.json` 和 `raw_recordings/recordings.jsonl`：`samples_saved` 包含短片段内成功提交的组；正式交付还需检查每段 `closed`、`meets_target`、`error`、`duration_sec` 和实际索引。参数、门控行为及性能指标见 [运行参考](docs/architecture.md#连续原始采集)。
 

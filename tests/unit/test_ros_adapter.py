@@ -9,7 +9,7 @@ from unittest.mock import Mock
 import pytest
 
 from data_collect_dag.models import ControlConfig, StatusSnapshot, ToolState, TopicConfig
-from data_collect_dag.ros_adapter import RosAdapter, TopicPrecheckCancelled
+from data_collect_dag.ros_adapter import RosAdapter
 from tests.helpers import wait_until
 
 
@@ -22,97 +22,6 @@ def _message_tracking_adapter():
         "data_collect_dag",
         ControlConfig(),
     )
-
-
-def test_topic_precheck_ignores_messages_received_before_wait(monkeypatch):
-    adapter = _message_tracking_adapter()
-    monkeypatch.setattr(adapter, "_precheck_diagnosis", lambda key: "no new message")
-    monkeypatch.setattr("data_collect_dag.ros_adapter.frame_from_ros_message", lambda *_args: object())
-    adapter._make_topic_callback("front_camera", adapter._topics["front_camera"])(object())
-
-    missing = adapter.wait_for_topic_messages(["front_camera"], timeout_ms=10)
-
-    assert missing == ["front_camera (no new message)"]
-
-
-def test_topic_precheck_accepts_new_raw_messages_even_when_frame_conversion_fails(monkeypatch):
-    adapter = _message_tracking_adapter()
-    monkeypatch.setattr(
-        "data_collect_dag.ros_adapter.frame_from_ros_message",
-        lambda *_args: (_ for _ in ()).throw(ValueError("invalid frame")),
-    )
-    result = {}
-
-    waiter = threading.Thread(
-        target=lambda: result.setdefault(
-            "missing", adapter.wait_for_topic_messages(["front_camera", "top_lidar"], timeout_ms=500)
-        )
-    )
-    waiter.start()
-    time.sleep(0.02)
-    adapter._make_topic_callback("front_camera", adapter._topics["front_camera"])(object())
-    adapter._make_topic_callback("top_lidar", adapter._topics["top_lidar"])(object())
-    waiter.join(timeout=1.0)
-
-    assert waiter.is_alive() is False
-    assert result["missing"] == []
-
-
-def test_topic_precheck_timeout_returns_only_topics_without_new_messages(monkeypatch):
-    adapter = _message_tracking_adapter()
-    monkeypatch.setattr(adapter, "_precheck_diagnosis", lambda key: "no new message")
-    monkeypatch.setattr("data_collect_dag.ros_adapter.frame_from_ros_message", lambda *_args: object())
-    result = {}
-
-    waiter = threading.Thread(
-        target=lambda: result.setdefault(
-            "missing", adapter.wait_for_topic_messages(["front_camera", "top_lidar"], timeout_ms=80)
-        )
-    )
-    waiter.start()
-    time.sleep(0.02)
-    adapter._make_topic_callback("front_camera", adapter._topics["front_camera"])(object())
-    waiter.join(timeout=1.0)
-
-    assert waiter.is_alive() is False
-    assert result["missing"] == ["top_lidar (no new message)"]
-
-
-@pytest.mark.parametrize("trigger", ["cancel", "ros_shutdown"])
-def test_topic_precheck_can_cancel_a_ten_minute_wait(monkeypatch, trigger):
-    adapter = _message_tracking_adapter()
-    waiting = threading.Event()
-    results = []
-    wait = adapter._topic_message_condition.wait
-
-    def notify_waiting(timeout):
-        waiting.set()
-        return wait(timeout)
-
-    monkeypatch.setattr(adapter._topic_message_condition, "wait", notify_waiting)
-
-    def target():
-        try:
-            results.append(adapter.wait_for_topic_messages(["front_camera"], timeout_ms=600000))
-        except BaseException as exc:
-            results.append(exc)
-
-    thread = threading.Thread(target=target, daemon=True)
-    thread.start()
-    try:
-        assert waiting.wait(timeout=1)
-        if trigger == "cancel":
-            adapter.cancel_topic_waits("signal_2")
-        else:
-            adapter._ros_shutdown.set()
-        thread.join(timeout=1)
-        assert not thread.is_alive()
-        assert len(results) == 1
-        assert isinstance(results[0], TopicPrecheckCancelled)
-        assert results[0].reason == ("signal_2" if trigger == "cancel" else "ros_shutdown")
-    finally:
-        adapter.cancel_topic_waits("test_cleanup")
-        thread.join(timeout=1)
 
 
 def test_missing_message_classes_are_reported_together(monkeypatch):
@@ -223,7 +132,6 @@ def test_callback_drops_conversion_that_outlives_its_subscription_or_session(mon
     assert not thread.is_alive() and not errors
     session.accept_frame.assert_not_called()
     replacement.accept_frame.assert_not_called()
-
 
 
 def test_recovery_keeps_old_subscription_if_creation_fails(monkeypatch):

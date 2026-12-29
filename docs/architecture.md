@@ -12,7 +12,7 @@
     -> AppRuntime: 加载配置、标定并绑定控制队列
     -> RosAdapter: 初始化 ROS，订阅 topic，发布状态
     -> 控制队列 -> SessionManager: 管理一个活动 session
-    -> SessionRuntime: 容量检查、创建会话目录、topic 预检查、节点初始化
+    -> SessionRuntime: 容量检查、创建会话目录、节点初始化
     -> 输入缓存 -> 主帧接纳/队列 -> DagExecutor -> 处理节点
         -> 普通保存节点 -> 会话文件
         -> 连续采集 record_group -> 按序接纳 -> RecordingRuntime -> 片段文件
@@ -43,7 +43,7 @@
 
 `pause` 停止接收新帧及启动新样本；`resume` 恢复，活动时长不累计手动暂停时间。普通 Pipeline 的在途任务可继续；连续采集的手动暂停结束当前 Recording、重置输入代次，未接纳的旧代次结果不再保存，已接纳的任务继续写入。`stop` 结束 session，程序继续接受控制。`shutdown`、SIGINT 和 SIGTERM 通过控制队列收尾并退出整个程序。普通 Pipeline 停止时请求取消，连续采集停止时先停止接收并尝试排空主帧任务及已接纳的异步保存，再写入索引和摘要；两者均受停止超时约束。
 
-退出请求入队时同时取消正在创建的 session：SessionManager 在 `session.start()` 完成前公开 `starting_session`，SIGINT、SIGTERM、shutdown 和外部 ROS 关闭可直接设置其启动取消事件，并唤醒 topic 预检查。启动容量扫描使用同一取消事件，文件遍历在目录项之间检查取消；取消不会跳过正常启动时的全量容量扫描或磁盘上限检查。启动日志按阶段输出 `session startup stage=<name> state=started/completed/failed/cancelled` 和耗时，阶段包括 `storage_reconcile`、`storage_limit_check`、`disk_free_check`、`session_directory_create`、`topic_precheck`、`nodes_setup`、`session_bind`、`sample_workers_start` 和 `monitor_threads_start`。如果在创建会话目录前取消，状态记为 `STOPPED`，不创建空会话目录；目录创建后取消则释放已创建资源并写入 `STOPPED` 摘要。取消本身不设置 `last_error`；清理或摘要写入失败仍报告 `FAILED`。取消是协作式的，可在目录项之间中断扫描，但不能强制打断单次阻塞的文件系统系统调用、节点初始化或已提交的磁盘写入。
+退出请求入队时同时取消正在创建的 session：SessionManager 在 `session.start()` 完成前公开 `starting_session`，SIGINT、SIGTERM、shutdown 和外部 ROS 关闭可直接设置其启动取消事件。启动容量扫描使用同一取消事件，文件遍历在目录项之间检查取消；取消不会跳过正常启动时的全量容量扫描或磁盘上限检查。启动日志按阶段输出 `session startup stage=<name> state=started/completed/failed/cancelled` 和耗时，阶段包括 `storage_reconcile`、`storage_limit_check`、`disk_free_check`、`session_directory_create`、`nodes_setup`、`session_bind`、`sample_workers_start` 和 `monitor_threads_start`。如果在创建会话目录前取消，状态记为 `STOPPED`，不创建空会话目录；目录创建后取消则释放已创建资源并写入 `STOPPED` 摘要。取消本身不设置 `last_error`；清理或摘要写入失败仍报告 `FAILED`。取消是协作式的，可在目录项之间中断扫描，但不能强制打断单次阻塞的文件系统系统调用、节点初始化或已提交的磁盘写入。
 
 ROS2 节点使用独立 Context 和 Executor。应用处理信号，Context 关闭或 Executor 失败进入应用控制队列（`end_reason: ros_shutdown`）。会话收尾后退出 Executor，再销毁节点和 Context。同名 ROS2 节点可在图中并存，采集进程互斥由本机锁保证。
 
@@ -55,7 +55,7 @@ ROS2 节点使用独立 Context 和 Executor。应用处理信号，Context 关�
 
 ### 离线配置检查
 
-`inspect --config CFG [--pipeline NAME]` 复用 `load_app_config`，先校验整个文件再生成摘要。输出包含程序版本、配置及输出路径、存储限制、标定路径、配置中的 ROS 节点名和控制/状态 topic、topic 数量及 pipeline 描述和主数据源；指定 pipeline 时增加预检查、QoS、停止条件、节点和边，以及适用的连续性和运行参数。省略的接口显示为未配置。
+`inspect --config CFG [--pipeline NAME]` 复用 `load_app_config`，先校验整个文件再生成摘要。输出包含程序版本、配置及输出路径、存储限制、标定路径、配置中的 ROS 节点名和控制/状态 topic、topic 数量及 pipeline 描述和主数据源；指定 pipeline 时增加输入清单、QoS、停止条件、节点和边，以及适用的连续性和运行参数。省略的接口显示为未配置。
 
 静态检查包括结构、引用、节点类型、起止节点、环路、可达性和已实现的节点参数约束。它不导入节点实现、不获取实例锁、不连接 ROS、不读取标定或模型、不创建目录或会话；成功时明确说明 topic 在线情况、消息包、标定/模型加载及 CUDA 未检查。配置错误或未知 pipeline 返回非零；其他 pipeline 的错误也不会被跳过。初始化与查看实现分别位于 `config_templates.py` 和 `config_summary.py`。
 
@@ -65,7 +65,7 @@ ROS2 节点使用独立 Context 和 Executor。应用处理信号，Context 关�
 
 `RosAdapter` 订阅所有配置的 `ros.topics`。活动 session 绑定后，符合该会话接纳条件的帧进入 `SessionInputCache`；手动暂停及停止时不接收新帧，连续采集排空或输入恢复期间不接纳缓存帧。`main_source` 消息触发主帧事件，按配置延时处理；配置 `recording_gate` 时先由会话查询统一门控状态，未就绪不入队。普通队列满时尝试丢弃最旧事件；连续采集按反压策略排空；`sample_workers` 消费主帧，`node_workers` 执行 DAG 节点。
 
-缓存的 `max_age_sec` 以接收时间计算，在该 topic 收到新帧时清理旧缓存；普通匹配查询不主动按接收时间淘汰帧，门控预热另外检查历史的新鲜度。时间同步、车速筛选和运动补偿使用消息源时间戳，因此相关传感器需要一致的时间基准。`main_frame_delay_ms` 从主帧被会话接收时起计算，不是源时间修正，也不等于消息 AGE。
+缓存的 `max_age_sec` 以接收时间计算，在该 topic 收到新帧时清理旧缓存；普通匹配查询不主动按接收时间淘汰帧。时间同步、车速筛选和运动补偿使用消息源时间戳，因此相关传感器需要一致的时间基准。`main_frame_delay_ms` 从主帧被会话接收时起计算，不是源时间修正，也不等于消息 AGE。
 
 `DagExecutor` 只在前驱全部返回 `OK` 后提交后继。非 `OK` 结果停止该样本后续调度并请求取消；已提交任务等待返回。节点异常转为 `FAIL_SAMPLE`。数据、元信息和节点计时通过 `SampleContext` 传递。
 
@@ -86,7 +86,7 @@ ROS2 节点使用独立 Context 和 Executor。应用处理信号，Context 关�
 | `ros.topics.<key>.speed_field` / `speed_unit` | `vehicle_status` 必填。点分隔字段路径，单位为 `m/s` 或 `km/h` |
 | `cache.defaults_by_role` / `cache.topic_overrides` | 按 role 定义每个 topic 的 `max_frames`、`max_age_sec`，再按 topic 覆盖 |
 | `runtime` | 线程、队列、延时、超时配置 |
-| `pipelines.<name>` | `main_source`、`nodes`、`edges`，以及可选 `description`、`topics`/`time_delay_ms`、`runtime`、`continuity` 和 `stop_conditions` |
+| `pipelines.<name>` | `main_source`、`nodes`、`edges`，以及可选 `description`、`topics`、兼容字段 `time_delay_ms`、`runtime`、`continuity` 和 `stop_conditions` |
 
 `data_collect_dag status` 的运行摘要包含采集进程版本、已加载配置及标定的绝对路径、输出根目录和当前／最近会话目录；路径随会话生命周期更新，容量准入失败不报告未创建的会话目录。字段、兼容性及失败语义见 [ROS 状态消息](ros_external_system_architecture.md#状态消息)。查询不读取配置或扫描数据目录。
 
@@ -153,16 +153,16 @@ pipelines:
 - `main_source` 必须是 `ros.topics` 中已定义的 topic key。
 - `nodes` 中必须恰有一个 `type: start` 和一个 `type: end`；`edges` 引用的节点必须存在；图必须无环，且每个节点都可从 start 到达并可到达 end。
 - 每个节点要求 `node_id` 和 `type`，可配置 `inputs`、`outputs` 和 `config`；`inputs` / `outputs` 的值是样本上下文中的键名。
-- 可选 `topics` 必须与正整数 `time_delay_ms` **同时提供**。每次启动 session 时，系统在该时间窗口内等待所有列出的 topic 各收到至少一条新消息；超时则本次启动失败。省略这对字段时不做 topic 前置检查。
+- 可选 `topics` 为输入清单，可独立配置；`time_delay_ms` 兼容读取并静态校验，不触发输入预检查。
 - `stop_conditions.max_duration_sec` 和 `max_saved_samples` 都可省略；达到条件后结束当前 session，状态为 `COMPLETED`。持续时间不累计暂停时间。
 - 缓存必须为每个 topic 提供 `max_frames` 与 `max_age_sec`，由 `defaults_by_role` 与 `topic_overrides` 合并；同名 override 覆盖对应默认字段。
 - 可选 `runtime` 逐字段覆盖全局运行参数。可选 `continuity` 配合图中的唯一 `record_group` 节点启用分段、异步保存和输入恢复；`recording_gate` 为可选节点，其结构和配置约束见 [连续原始采集](#连续原始采集)。
 
 ### Demo pipeline
 
-`demo/cfg.yaml` 的实际处理和输出如下。所有预检查窗口均为 600000 ms（10 分钟）；连续采集不做 FPS 限频，原图指未去畸变、以 JPEG 编码保存的图像。
+`demo/cfg.yaml` 的实际处理和输出如下。所有 pipeline 均无输入预检查或预热；连续采集不做 FPS 限频，原图指未去畸变、以 JPEG 编码保存的图像。
 
-| Pipeline | 图像 | 点云 | 保存数据集 | 预检查 topic 数 | 活动时长上限 |
+| Pipeline | 图像 | 点云 | 保存数据集 | 输入清单 topic 数 | 活动时长上限 |
 | --- | --- | --- | --- | ---: | ---: |
 | `init` | 仅同步 | 仅同步 | 不保存 | 15 | 2 秒 |
 | `x2` | 五路原图 | 五路 PointCloud2 原始字段（`/rslidar_points`） | 完整组及独立定位 | 12 | 无 |
@@ -171,7 +171,7 @@ pipelines:
 
 四个示例均不使用推理包。自定义 DAG 仍可使用 Xtreme1、图像去畸变、点云变换及 YOLO 等内置节点。会话完成后程序保持可控制状态，不自动退出。
 
-`x2` 与 `x2_v2` 只在主雷达 key、topic 及相应同步和保存引用上不同；其他配置相同。两套配置分别使用 `top_lidar` 和 `top_lidar_scope`，存储名均为 `top_lidar`。`x2_v2_lidar_only` 不要求相机、定位或车速在线；全局 `ros.topics` 的消息类型仍须可解析。`init` 预检查车速但不按速度筛选。配置不热加载，修改后须重新启动。
+`x2` 与 `x2_v2` 只在主雷达 key、topic 及相应同步和保存引用上不同；其他配置相同。两套配置分别使用 `top_lidar` 和 `top_lidar_scope`，存储名均为 `top_lidar`。`x2_v2_lidar_only` 不要求相机、定位或车速在线；全局 `ros.topics` 的消息类型仍须可解析。`init` 不按速度筛选，也不等待输入就绪。配置不热加载，修改后须重新启动。
 
 ## 3. 内置节点
 
@@ -228,7 +228,7 @@ pipelines:
 
 采集运行时目前只接受相机标定 `dist_model: equidistant`，要求 `dist_coeffs` 含四个有限数值，顺序为 OpenCV fisheye 的 `[k1, k2, k3, k4]`。加载标定时会校验 `images` 中的每一项，即使选中的 pipeline 不去畸变也要通过此校验。`image_undistort` 使用 OpenCV fisheye 映射；输入与标定宽高比一致时缩放内参，宽高比不一致时跳过该样本。`write_debug_artifacts: true` 将诊断图像和参数写入会话的 `diagnostics/undistort/` 目录，默认值为 `false`。图像处理经 `opencv_compat.py` 按需导入 `cv2`，可复用系统 OpenCV；安装方式见 [README](../README.md#环境要求)。
 
-车型标定位于 `demo/calibration/<car-id>/cali.json`，仓库 YAML 默认指向 SA4。`init` 按所选车辆标定识别唯一参考雷达：包含 `sensor2base` 且不含辅助雷达字段 `sensor2lidar0` 的条目。保持 `top_lidar`（`/rslidar_points`）和 `top_lidar_scope`（`/tanway/scope`）的独立定义及三个采集 DAG 不变，只将检查用 `init` pipeline 的主雷达预检查和同步 source 选择为与标定匹配的 key；无法唯一识别或不匹配模板则导出前失败。`python3 tools/toolkit.py calibration convert VEHICLE_DIR -o OUTPUT` 读取外部车型目录并生成标定 JSON，来源及双向矩阵规则见 [标定转换](../tools/README.md#标定转换)。全部解析成功后自动创建输出父目录；省略 `-o` 时写入输入车型目录内的 `cali.json`。`tools/cali_parser.py` 委托同一实现。
+车型标定位于 `demo/calibration/<car-id>/cali.json`，仓库 YAML 默认指向 SA4。`init` 按所选车辆标定识别唯一参考雷达：包含 `sensor2base` 且不含辅助雷达字段 `sensor2lidar0` 的条目。保持 `top_lidar`（`/rslidar_points`）和 `top_lidar_scope`（`/tanway/scope`）的独立定义及三个采集 DAG 不变，只将检查用 `init` pipeline 的主雷达输入清单和同步 source 选择为与标定匹配的 key；无法唯一识别或不匹配模板则导出前失败。`python3 tools/toolkit.py calibration convert VEHICLE_DIR -o OUTPUT` 读取外部车型目录并生成标定 JSON，来源及双向矩阵规则见 [标定转换](../tools/README.md#标定转换)。全部解析成功后自动创建输出父目录；省略 `-o` 时写入输入车型目录内的 `cali.json`。`tools/cali_parser.py` 委托同一实现。
 
 `bash tools/batch_cali_parser.sh [OPTIONS] [CAR_ID ...]` 批量调用同一转换入口，将结果写入 `<output-root>/<小写 car-id>/cali.json`。其默认车辆列表是待转换目标，不代表这些车辆全部已有随包标定；`init` 可导出的车型以实际模板资源为准。输入来源、覆盖行为和预演参数见 [批量标定转换](../tools/README.md#批量标定转换)。
 
@@ -259,32 +259,32 @@ JPEG 质量为 95。ASCII PCD 字段为 `x y z intensity has_intensity`：有效
 
 `session_summary.json` 记录 session id、pipeline、开始/结束时间、`STOPPED` / `COMPLETED` / `FAILED` 状态、原因、计数、输出路径和错误。setup 失败与正常停止的文件差异见 [控制与会话](#控制与会话)。指标和 ROS 状态字段见 [外部接口](ros_external_system_architecture.md)。
 
+所有 pipeline 的 `topics` 是输入清单，可独立配置。`time_delay_ms` 可兼容读取并静态校验，但不触发输入等待。应用仍加载配置中的消息类型和标定；会话仍检查存储并初始化节点。无输入也正常创建会话目录及 RAW 元数据，正常停止写入零样本索引和会话摘要，不因缺少消息而记为 setup_failed。
+
 ### 连续原始采集
 
-一次成功启动的采集任务为一个 Session；一次以主帧触发的 DAG 执行为一个 Sample；Session 中每段由按序提交的完整媒体组及其连续定位覆盖组成的数据称为 Recording。Recording 的时长按首末成功提交主帧的源时间差计算，不含预热、排空或片段间隔。正常关闭、无保存错误且达到 `continuity.target_sec` 的片段标记 `meets_target: true`。目标时长不是定时切段周期，也不保证在缺帧、用户停止或资源限制时每段都达标。
+一次成功启动的采集任务为一个 Session；一次以主帧触发的 DAG 执行为一个 Sample；Session 中每段由按序提交的完整媒体组及其连续定位覆盖组成的数据称为 Recording。Recording 的时长按首末成功提交主帧的源时间差计算，不含排空或片段间隔。正常关闭、无保存错误且达到 `continuity.target_sec` 的片段标记 `meets_target: true`。目标时长不是定时切段周期，也不保证在缺帧、用户停止或资源限制时每段都达标。
 
-`recording_gate` 是可选的普通 DAG 节点，复用 BaseNode、节点注册表及 DagExecutor；状态和资源管理属于 RecordingRuntime，SessionRuntime 在主帧入队前查询同一门控，节点执行时再次检查输入代次及门控状态，最终由按序接纳逻辑原子检查容量。未配置该节点的自定义连续 Pipeline 保留原有分段行为。配置门控时必须有 `continuity` 和唯一的 `record_group`，门控最多一个且为 start 的唯一后继（其唯一前驱为 start）；主数据源、全部保存媒体及指定的定位源必须列入 Pipeline 的 `topics`。节点不声明 inputs/outputs，唯一配置项为 `warmup_ms`，默认 500，须为有限正数且转换后至少一纳秒。
+`recording_gate` 是可选的普通 DAG 节点，复用 BaseNode、节点注册表及 DagExecutor；状态和资源管理属于 RecordingRuntime，SessionRuntime 在主帧入队前查询同一门控，节点执行时再次检查输入代次及门控状态，最终由按序接纳逻辑原子检查容量。未配置该节点的自定义连续 Pipeline 保留原有分段行为。配置门控时必须有 `continuity` 和唯一的 `record_group`，门控最多一个且为 start 的唯一后继（其唯一前驱为 start）；主数据源、全部保存媒体及指定的定位源必须列入 Pipeline 的 `topics`。节点不声明 inputs/outputs。`config.warmup_ms` 可兼容读取并静态校验，但不参与运行；新模板省略该字段。
 
 ```yaml
 - node_id: recording_gate
   type: recording_gate
-  config:
-    warmup_ms: 500
 ```
 
-门控预热不是固定睡眠：启动或重置输入代次后，等待旧片段及媒体、定位保存任务全部排空，同时检查预检查列表各路缓存的连续源时间历史、最新观测的新鲜度及定位前端保护时间。媒体和状态使用 `max_gap_ms` 检查历史连续性，定位使用 `pose_max_gap_ms`；历史长度须达到 `warmup_ms`。满足条件后才允许新的主帧入队，后续仍由同步及定位节点进行精确匹配。等待门控期间不生成新的 Sample，外部状态仍为 RUNNING；排空时到达的数据计入接收/丢弃统计但不进入同步缓存。
+门控只检查错误、排空和旧保存任务是否释放，不检查输入连续历史、源时间相对落后量、接收新鲜度或定位保护区。首个主帧即可尝试执行 DAG；媒体同步、车速年龄及定位覆盖由实际节点在配置的有界预算内检查。无主帧时不会产生 Sample，会话保持 RUNNING，仍遵循停止条件；数据到达后继续处理。输入诊断由用户按需运行 [timing 和 sync](ros_tools.md)。排空期间不接纳新样本，外部状态仍为 RUNNING。
 
-[统一配置](../demo/cfg.yaml) 中的 `x2` 与 `x2_v2` 预检查五相机、五雷达、定位和车速。DAG 由 start → recording_gate → speed_gate → 分层 time_sync → record_group → end 组成。其他相机与主相机匹配，主雷达与主相机匹配，角雷达与已匹配的主雷达匹配，具体窗口见下表。通过边与上下文键声明依赖。主雷达没匹配时，依赖它的角雷达未执行，诊断区分同步失败及上游阻塞。两者的车速阈值为 0，仍需有效车速；缺少定位时不能完成 RAW 录制。录包缺少车速时，可从图和预检查列表移除车速，连接 recording_gate 到原车速节点的各后继。
+[统一配置](../demo/cfg.yaml) 中的 `x2` 与 `x2_v2` 输入清单包含五相机、五雷达、定位和车速。DAG 由 start → recording_gate → speed_gate → 分层 time_sync → record_group → end 组成。其他相机与主相机匹配，主雷达与主相机匹配，角雷达与已匹配的主雷达匹配，具体窗口见下表。通过边与上下文键声明依赖。主雷达没匹配时，依赖它的角雷达未执行，诊断区分同步失败及上游阻塞。两者的车速阈值为 0，仍需有效车速；缺少定位时不能完成 RAW 录制。录包缺少车速时，可从图和输入清单移除车速，连接 recording_gate 到原车速节点的各后继。
 
 `time_sync.config.min_offset_ms` 和 `max_offset_ms` 为闭区间，表示消息源时间减参考时间。可用负值、正值或不对称区间。两者的窗口匹配在当前缓存中有合格候选时立即返回最近候选，等距取较早者；无候选且最新源时间到达窗口上界时可提前报告缺失。各节点的等待截止时间从主帧进入会话计算，含主帧延迟、排队和上游依赖耗时，不逐节点叠加。该规则对应两者的有界 time_sync、speed_gate 和 record_group；普通 nearest 节点仍使用各自的等待实现。
 
 `record_group.inputs` 通过上下文键取各路处理结果，`config.sources` 指定对应媒体 topic key，要求非空且唯一、与输入名称集合一致；点云保留原始 PointCloud2。节点 setup 按实际 topic 检查全部录制相机的标定、畸变参数及双向外参，并检查各录制雷达的 `sensor2base`（有限 4×4 齐次矩阵）；缺失或无效时 session setup 失败，不生成 RAW 标定快照或接纳媒体。此时会话目录及日志可能已经创建，尝试写入 `setup_failed` 会话摘要，不写样本索引。可在保存前插入筛选或图像处理节点，用处理后点云的 Pipeline 可连接 Xtreme1 保存节点。指定 `pose_source` 后，每组需要从最早媒体时间减 `pose_padding_ms` 到最晚媒体时间加该值的定位覆盖，轨迹内相邻源时间差不得超过 `pose_max_gap_ms`。每段独立写入覆盖所需的定位样本并去重，实际定位频率取决于输入；相邻片段的插值保护区可能引用同一源观测。每段拥有自己的局部坐标原点和 CSV。
 
-按序处理出现普通同步/速度失败、观测复用、媒体或主帧断层或队列反压时，仍按原有保护机制关闭周期、重置输入代次、排空已接纳的完整组并重新预热。定位 `pose_gap` 单独作为 Recording 边界处理：完整媒体组自身的定位覆盖超限时，只跳过该组并关闭当前 Recording，不关闭 gate、不清空输入缓存、不改变输入代次；后续定位覆盖合格的完整组直接开始新的 Recording。若单组定位覆盖合格、但其首个新定位点与上一 Recording 的末个定位点间隔超限，则关闭上一段并直接用当前完整组开始下一段。`pose_timeout` 等其他失败仍走原有保护机制。只有真正重置输入代次时，旧代次的在途结果才会被丢弃。会话级错误和取消按停止流程处理。手动暂停、源时间重置或输入恢复也可结束片段并重置缓存，门控开启前等待旧任务排空。门控不补造缺失观测，不放宽同步或定位连续性阈值。
+按序处理出现普通同步/速度失败、观测复用、媒体或主帧断层或队列反压时，仍按原有保护机制关闭周期、重置输入代次、排空已接纳的完整组后继续处理。定位 `pose_gap` 单独作为 Recording 边界处理：完整媒体组自身的定位覆盖超限时，只跳过该组并关闭当前 Recording，不关闭 gate、不清空输入缓存、不改变输入代次；后续定位覆盖合格的完整组直接开始新的 Recording。若单组定位覆盖合格、但其首个新定位点与上一 Recording 的末个定位点间隔超限，则关闭上一段并直接用当前完整组开始下一段。`pose_timeout` 等其他失败仍走原有保护机制。只有真正重置输入代次时，旧代次的在途结果才会被丢弃。会话级错误和取消按停止流程处理。手动暂停、源时间重置或输入恢复也可结束片段并重置缓存，门控开启前等待旧任务排空。门控不补造缺失观测，不放宽同步或定位连续性阈值。
 
 #### 纯雷达连续采集
 
-`x2_v2_lidar_only` 复用连续采集机制，以 `top_lidar_scope`（`/tanway/scope`）为主帧，四路角雷达分别在主帧 ±20 ms 内匹配；每路匹配最多等待 1000 ms，缺少任一路便不保存该组。只对五路雷达进行预检查和连续性预热（500 ms），无速度门控、FPS 限频、相机或定位依赖，不执行坐标变换、融合或运动补偿。连续性间隔、目标时长、反压与输入恢复沿用 `x2` 和 `x2_v2` 的配置和语义。
+`x2_v2_lidar_only` 复用连续采集机制，以 `top_lidar_scope`（`/tanway/scope`）为主帧，四路角雷达分别在主帧 ±20 ms 内匹配；每路匹配最多等待 1000 ms，缺少任一路便不保存该组。只接纳五路雷达输入，无速度门控、FPS 限频、相机或定位依赖，不执行坐标变换、融合或运动补偿。连续性间隔、目标时长、反压与输入恢复沿用 `x2` 和 `x2_v2` 的配置和语义。
 
 会话 setup 创建 RAW 元数据；成功提交完整组时，将五路 PointCloud2 原始数据及字段描述分别写入 `raw_recordings/<recording>/frames/<frame>/lidars/<sensor_name>.npz`，并写组索引；不写 JPEG 或轨迹 CSV。正常停止关闭片段并写会话摘要，失败残留遵循本节连续采集契约。目标 10 秒用于片段达标判断，不是定时切段或自动停止。此纯雷达输出保留原始点云，可通过 [Custom nuScenes 导出](../tools/README.md#custom-nuscenes-导出) 按外参静态融合为 `base_link` 点云，不执行运动补偿。导出不修改采集文件；topic 改名可通过 `--lidar-calibration-map` 显式映射。可用 `--lidar-calibration PATH` 指定新的雷达外参文件（车辆模板或 RAW 快照 JSON）重新计算静态融合或运动补偿，原始相机标定和采集数据保持不变。指定文件必须覆盖全部录制雷达，校验失败不回退旧外参；导出报告记录实际来源、绝对路径及 SHA-256。
 
@@ -298,7 +298,6 @@ JPEG 质量为 95。ASCII PCD 字段为 `x y z intensity has_intensity`：有效
 | `runtime.main_frame_queue_size` | 24 | 待执行主帧；在途 DAG 受 sample_workers 限制 |
 | `runtime.main_frame_delay_ms` | 50 | 主帧接收后最早启动 DAG 的延时，毫秒 |
 | `runtime.stop_timeout_sec` | 60 | 停止排空期限，秒 |
-| `recording_gate.config.warmup_ms` | 500 | 开启门控所需的连续源时间历史，毫秒 |
 | `time_sync.config.min_offset_ms / max_offset_ms` | [-20, 20] / [-50, 50] / [-20, 20] | 其他相机/主雷达/角雷达分别相对其参考源的闭区间，毫秒 |
 | `speed_gate / time_sync / record_group.config.wait_timeout_ms` | 1000 | 从主帧接收起算的共用等待预算，毫秒 |
 | `record_group.config.pose_padding_ms / pose_max_gap_ms` | 80 / 150 | 定位覆盖的两端保护区及最大源时间间隔，毫秒 |
@@ -309,7 +308,7 @@ JPEG 质量为 95。ASCII PCD 字段为 `x y z intensity has_intensity`：有效
 | `continuity.max_gap_ms / target_sec` | 150 / 10 | 主帧及各路已选媒体的切段间隔与验收目标 |
 | `continuity.recover_after_sec / recovery_interval_sec` | 2 / 5 | 单路不再推进的确认时间与重试间隔，前者 0 关闭自动重建 |
 
-ROS 回调读取所需字段、更新输入时钟和缓存、检查门控及入队，不执行媒体编码或磁盘写入。标准 Image 和 PointCloud2 订阅直接使用 CDR 字节缓冲，媒体数据作为视图传给处理及写入节点；其他类型使用 ROS 类型支持。DAG 并行处理，结果按主帧入队顺序交给保存队列。定位与媒体分线程；索引只按序发布已完成 JPEG、NPZ、定位写入及组元数据的组。主帧队列、在途完整组数、媒体缓冲字节数和定位保存队列分别限制资源使用；反压原因分别为 `main_frame_queue_full`、`save_queue_full`、`save_buffer_full`、`pose_queue_full`。单组超过媒体或定位硬预算时报告失败。反压排空已接纳任务及片段元数据后恢复；配置门控时还需重新预热。已接纳组不会因后续溢出被替换。门控按预热历史估计输入速率，结合首组载荷估算无写入进展时覆盖 target_sec 所需的组数、字节数和定位数；估算不足仅产生 `recording_gate_capacity_warning` 告警，不阻止门控开放，也不替代硬预算检查。
+ROS 回调读取所需字段、更新输入时钟和缓存、检查门控及入队，不执行媒体编码或磁盘写入。标准 Image 和 PointCloud2 订阅直接使用 CDR 字节缓冲，媒体数据作为视图传给处理及写入节点；其他类型使用 ROS 类型支持。DAG 并行处理，结果按主帧入队顺序交给保存队列。定位与媒体分线程；索引只按序发布已完成 JPEG、NPZ、定位写入及组元数据的组。主帧队列、在途完整组数、媒体缓冲字节数和定位保存队列分别限制资源使用；反压原因分别为 `main_frame_queue_full`、`save_queue_full`、`save_buffer_full`、`pose_queue_full`。单组超过媒体或定位硬预算时报告失败。反压排空已接纳任务及片段元数据后恢复。已接纳组不会因后续溢出被替换。
 
 源时间明显回退时切段并清缓存，其他流回退前仍属于旧周期。小幅乱序和重复源时间计数后丢弃。时钟新鲜但落在窗口外、缓存淘汰、DAG 等待超时和写盘反压各自计数。自动恢复只在有其他输入持续推进、至少一路持续静默或源时间不再推进时请求重建订阅，资源排空时不会重建；全部静默时关闭片段，等待源恢复。
 
@@ -358,7 +357,6 @@ RAW manifest 使用 `format_version: 2`。`recordings.jsonl` 含每段的首末�
 | --- | --- |
 | `recording_gate_opened / recording_gate_closed` | 门控状态转换次数；一次开启不保证创建片段，正常结束也不要求两者相等 |
 | `recording_gate_wait_main_frames` | 主帧进入缓存后因准备门控未通过而未入队的次数，不含排空期间已被丢弃的所有主帧 |
-| `recording_gate_capacity_warning` | 估算无写入进展时缓冲不足以覆盖目标时长的次数 |
 | `groups_matched / save_admitted` | 按序处理的完整匹配组数和实际接纳保存组数 |
 | `dag_results_discarded` | 代次已失效或取消后被丢弃的在途 DAG 结果 |
 | `recordings / recordings_meeting_target` | 写入片段结束记录的数量及达标数量 |
@@ -371,8 +369,8 @@ RAW manifest 使用 `format_version: 2`。`recordings.jsonl` 含每段的首末�
 #### SA9 部署和验证
 
 1. 用系统 Python 3.10 的 venv 安装，加载 Humble 及车辆消息工作空间，再执行 `data_collect_dag init data_collect_config --car-id SA9`。根据 `ros2 topic list -t`、`ros2 topic info -v TOPIC`、`ros2 interface show TYPE` 核对模板的实车相机接线、雷达和消息 QoS、车速字段及单位。核对定位和雷达所用时钟基准、点时间单位、坐标系、标定 topic 与相机方向；尤其检查 `image4` 至 `image7` 的物理位置。
-2. 将 `output.root_dir` 设到实际采集盘，按可用磁盘调整容量参数。ROS QoS 以发布端为准，使用 `inspect --config CONFIG --pipeline x2` 校验配置；测试时可缩短预检查窗口，并用真实录包或 [全尺寸模拟数据源](../tools/README.md#模拟数据源) 运行独立 DDS 域。
-3. 运行 `x2`，用 [Jetson 性能监测](../tools/README.md#jetson-性能监测) 同时记录 CPU、内存与磁盘。先确认全部必需输入正常，再持续采集数分钟并测试暂停、恢复和停止。正常连续输入且资源充足时预期一个持续增长的 Recording；仅写入吞吐不足时观察反压、排空、重新预热的周期。对照每段 `closed`、`meets_target`、`duration_sec` 和 `end_reason`，检查 `index.jsonl` 的首末跨度、每路相邻媒体时间、观测不复用、十路文件和 CSV 覆盖。分别计算全部成功提交组、达标片段内提交组占测试窗口实际输入主帧数的比例；停止时尾段不足目标仍保留诊断。
+2. 将 `output.root_dir` 设到实际采集盘，按可用磁盘调整容量参数。ROS QoS 以发布端为准，使用 `inspect --config CONFIG --pipeline x2` 校验配置；测试时用真实录包或 [全尺寸模拟数据源](../tools/README.md#模拟数据源) 运行独立 DDS 域。
+3. 运行 `x2`，用 [Jetson 性能监测](../tools/README.md#jetson-性能监测) 同时记录 CPU、内存与磁盘。先确认全部必需输入正常，再持续采集数分钟并测试暂停、恢复和停止。正常连续输入且资源充足时预期一个持续增长的 Recording；仅写入吞吐不足时观察反压、排空、恢复接纳的周期。对照每段 `closed`、`meets_target`、`duration_sec` 和 `end_reason`，检查 `index.jsonl` 的首末跨度、每路相邻媒体时间、观测不复用、十路文件和 CSV 覆盖。分别计算全部成功提交组、达标片段内提交组占测试窗口实际输入主帧数的比例；停止时尾段不足目标仍保留诊断。
    需要排查定位断层或同步偏差时，使用 [ROS 时间诊断与录包](ros_tools.md#退出码与-sa9-排查)，分别观察空载及实际采集负载。
 4. 以实测单组媒体字节、磁盘余量和 Jetson 可用内存选取保存预算。以首末源时间差为准，稳定 10 Hz 下从空队列开始、完全没有组提交进展时，要达到 10 秒至少需容纳 101 组，还须满足字节和定位队列预算。按四张 1920×1080、一张 1920×1536 的 BGR8 及约 4.8 MB 点云举例，101 组约 3.6 GiB；实车输入编码不同，实际组字节不能用解码后 BGR8 大小直接代替。为 DDS、同步缓存、编码、系统和同机任务另留余量。先用队列峰值、同步失败和编码／写入计时定位瓶颈，再改 DDS 深度、DAG／媒体线程或磁盘，保持同步和连续阈值。
 5. 停止并确认状态收尾，运行 [离线导出的 dry-run](../tools/README.md#custom-nuscenes-导出) 验证逐点时间与定位覆盖，通过后再导出并查看标定投影。

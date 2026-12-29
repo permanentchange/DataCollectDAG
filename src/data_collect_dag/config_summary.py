@@ -43,13 +43,12 @@ def format_config(config: AppConfig, pipeline_name: Optional[str] = None) -> str
             f"Pipeline: {pipeline.name}",
             f"Description: {pipeline.description or '(no description)'}",
             f"Main source: {pipeline.main_source}",
-            "Precheck topics:",
+            "Pipeline inputs:",
         ])
         for key in pipeline.topics:
             rows.append(f"  {key}: {config.topics[key].topic}")
         if not pipeline.topics:
             rows.append("  not configured")
-        rows.append(f"Precheck wait: {display(pipeline.time_delay_ms)} ms")
         stop = pipeline.stop_conditions
         if pipeline.continuity:
             rows.append(f"Continuity: {vars(pipeline.continuity)}")

@@ -26,10 +26,6 @@ ROS_MASTER_WAIT_TIMEOUT_SEC = 5.0
 ROS_MASTER_PROBE_TIMEOUT_SEC = 0.5
 ROS_MASTER_RETRY_INTERVAL_SEC = 0.2
 RUNTIME_SUMMARY_INTERVAL_SEC = 1.0
-TOPIC_PRECHECK_CANCEL_INTERVAL_SEC = 0.1
-
-
-from data_collect_dag.ros_adapter import TopicPrecheckCancelled
 
 
 class _TimeoutTransport(Transport):
@@ -71,9 +67,6 @@ class RosAdapter:
         self._services = []
         self._rospy = None
         self._last_runtime_summary_log_monotonic: Optional[float] = None
-        self._topic_message_condition = threading.Condition()
-        self._topic_message_counts: Dict[str, int] = {topic_key: 0 for topic_key in topics}
-        self._topic_wait_cancel_reason: Optional[str] = None
         self._logger = logging.getLogger("data_collect_dag.ros")
 
     def bind_app(
@@ -101,31 +94,6 @@ class RosAdapter:
     def unbind_session(self, session: Any) -> None:
         if self._session is session:
             self._session = None
-
-    def cancel_topic_waits(self, reason: str) -> None:
-        # Called from the signal path as well as ROS callbacks. Do not acquire
-        # transport/session locks here; the waiter checks this flag periodically.
-        if self._topic_wait_cancel_reason is None:
-            self._topic_wait_cancel_reason = reason
-
-    def wait_for_topic_messages(self, topic_keys: Sequence[str], timeout_ms: int) -> List[str]:
-        deadline = time.monotonic() + timeout_ms / 1000.0
-        with self._topic_message_condition:
-            initial_counts = {topic_key: self._topic_message_counts.get(topic_key, 0) for topic_key in topic_keys}
-            while True:
-                if self._topic_wait_cancel_reason is not None or self.is_shutdown():
-                    raise TopicPrecheckCancelled(self._topic_wait_cancel_reason or "ros_shutdown")
-                missing = [
-                    topic_key
-                    for topic_key in topic_keys
-                    if self._topic_message_counts.get(topic_key, 0) <= initial_counts[topic_key]
-                ]
-                if not missing:
-                    return []
-                remaining = deadline - time.monotonic()
-                if remaining <= 0:
-                    return missing
-                self._topic_message_condition.wait(timeout=min(remaining, TOPIC_PRECHECK_CANCEL_INTERVAL_SEC))
 
     def start(self) -> None:
         from data_collect_dag.ros_env import validate_runtime
@@ -369,18 +337,9 @@ class RosAdapter:
         if generation is None:
             generation = self._callback_generations.get(topic_key, 0)
 
-        latched_publishers = set()
         def callback(msg: Any) -> None:
-            connection = getattr(msg, "_connection_header", {}) or {}
-            caller = connection.get("callerid")
-            if connection.get("latching") == "1" and caller not in latched_publishers:
-                latched_publishers.add(caller)
-                return
             if self._subscription_stop.is_set() or generation != self._callback_generations.get(topic_key, 0):
                 return
-            with self._topic_message_condition:
-                self._topic_message_counts[topic_key] = self._topic_message_counts.get(topic_key, 0) + 1
-                self._topic_message_condition.notify_all()
             session = self._session
             if session is None or not session.wants_frame(topic_key):
                 return

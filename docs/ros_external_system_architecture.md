@@ -57,12 +57,12 @@ ros2 topic pub --once --qos-reliability reliable --qos-durability volatile /data
 | --- | --- |
 | 静态检查 | inspect 校验整个配置，不检查在线 topic、消息包、标定／模型或 CUDA，不创建输出 |
 | 应用启动 | 获取锁、解析配置、加载并校验标定、初始化 ROS2、解析全部配置消息类型；失败在终端或后台日志报告，进程返回非零 |
-| 会话 setup | 容量准入、创建目录、topic 预检查和节点初始化；失败通常保持进程运行，报告 IDLE/FAILED |
+| 会话 setup | 容量准入、创建目录和节点初始化；失败通常保持进程运行，报告 IDLE/FAILED |
 | 会话运行／停止 | 在途任务收尾，写索引和摘要；清理或写入失败记 FAILED，并通过日志及 last_error 报告 |
 
-配置中的所有消息类型均须具有可加载的 ROS2 类型支持。pipeline 的 `topics` 和 `time_delay_ms` 同时配置或同时省略。预检查仅统计窗口内新收到的原始消息；对使用 `transient_local` 的配置，临时使用 `volatile` 订阅来确认新发布。类型、发现和 QoS 问题在超时时结合端点信息报告。
+配置中的所有消息类型均须具有可加载的 ROS 类型支持。所有 pipeline 均无 topic 消息预检查或输入预热；`topics` 用作输入清单。兼容字段和启动写入契约见 [运行参考](architecture.md#连续原始采集)。输入发现、QoS、时间和同步诊断由用户按需运行 [ROS 工具](ros_tools.md)。
 
-容量准入失败不创建会话目录；目录创建失败不写摘要。目录创建后的 setup 失败尝试写 setup_failed 摘要，不写 saved_samples.json。启动预检查可被 shutdown、SIGINT/SIGTERM 或外部 ROS 关闭取消，检查取消标记间隔至多 100 ms；正常取消写 STOPPED 摘要及退出原因，不写样本索引。取消不强行中断节点初始化或磁盘写入。
+容量准入失败不创建会话目录；目录创建失败不写摘要。目录创建后的 setup 失败尝试写 setup_failed 摘要，不写 saved_samples.json。启动可被 shutdown、SIGINT/SIGTERM 或外部 ROS 关闭取消；目录创建后正常取消写 STOPPED 摘要及退出原因，不写样本索引。取消不强行中断节点初始化或磁盘写入。
 
 shutdown、信号、Context 关闭或 Executor 失败均进入应用控制队列。正常收尾的 `end_reason` 分别为 `external_shutdown`、`signal_<编号>` 和 `ros_shutdown`。会话收尾后停止发布状态并释放本机锁。
 
@@ -70,15 +70,15 @@ shutdown、信号、Context 关闭或 Executor 失败均进入应用控制队列
 
 所有 Pipeline 使用相同控制协议。连续采集的 samples_saved 在完整媒体、对应定位及组索引提交后增加，包含未达到目标时长的片段内成功保存的组。一次 Session 可包含多个 Recording；门控、同步失败、源时间断层、队列反压和手动暂停均可能影响片段边界。
 
-`recording_gate` 使用会话内部状态，不新增 ROS 命令、状态字段或状态枚举。启动预检查尚未完成时不代表会话已进入 RUNNING；预检查通过后的门控等待、自动排空及重新预热均保持 RUNNING。只有手动暂停使用 PAUSED；正常结束后为 IDLE。可通过会话日志及结束后的片段目录确认门控活动，而不能仅凭 RUNNING 判断正在接纳完整组。
+`recording_gate` 使用会话内部状态，不新增 ROS 命令、状态字段或状态枚举。自动排空和资源准入等待保持 RUNNING，不等待输入预热。只有手动暂停使用 PAUSED；正常结束后为 IDLE。可通过会话日志及结束后的片段目录确认门控活动，而不能仅凭 RUNNING 判断正在接纳完整组。
 
 | 操作或阶段 | 外部 tool_state | 连续采集行为 |
 | --- | --- | --- |
-| 启动后等待输入预热 | RUNNING | 门控关闭，符合条件后开始接纳主帧 |
+| 启动完成 | RUNNING | 主帧到达后直接尝试 DAG，无输入时计数为零 |
 | 正常连续采集 | RUNNING | 按序接纳完整组，异步提交 |
 | 自动切段、排空及恢复 | RUNNING | 结束当前片段，按门控策略恢复 |
 | 手动 pause | PAUSED | 不接收新帧，结束当前片段并重置输入代次；已接纳的保存继续 |
-| 手动 resume | RUNNING | 已有任务排空且输入预热后允许新片段 |
+| 手动 resume | RUNNING | 已有任务排空后允许新片段 |
 | 正常 stop 完成 | IDLE | 结束当前 Session，控制接口保留 |
 
 stop、shutdown 与正常信号退出均停止接收并尝试在停止期限内完成待处理主帧及已接纳任务。写入异常或排空超时报告 FAILED，片段结束原因与实际源时间跨度写入文件。定位覆盖、队列及指标见 [连续原始采集](architecture.md#连续原始采集)。

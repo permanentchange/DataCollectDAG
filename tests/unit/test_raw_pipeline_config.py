@@ -17,7 +17,7 @@ def test_lidar_only_template_has_only_five_lidar_inputs(tmp_path, ros_version):
     assert pipeline.main_source == "top_lidar_scope"
     assert len(lidars) == 5 and set(pipeline.topics) == lidars
     assert pipeline.successors["start"] == ["recording_gate"]
-    assert pipeline.nodes_by_id["recording_gate"].config["warmup_ms"] == 500
+    assert pipeline.nodes_by_id["recording_gate"].config == {}
     syncs = [node for node in pipeline.nodes_by_id.values() if node.node_type == "time_sync"]
     assert {node.config["source"] for node in syncs} == lidars - {"top_lidar_scope"}
     for node in syncs:

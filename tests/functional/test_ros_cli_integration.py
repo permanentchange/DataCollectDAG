@@ -166,22 +166,22 @@ def test_real_ros_cli_lifecycle(tmp_path, ros_env, background):
         assert len(list((tmp_path / "output").glob("*/saved_samples.json"))) == 2
 
 
-def test_signal_cancels_startup_wait(tmp_path, ros_env):
+def test_signal_stops_session_without_sensor_input(tmp_path, ros_env):
     raw = minimal_config(tmp_path)
     raw["ros"]["control"] = {"status_topic": "/data_collect/status"}
     raw["pipelines"]["init"].update(topics=["camera"], time_delay_ms=600000)
     config = write_payload(tmp_path, raw)
     with (tmp_path / "collector.log").open("w") as log, collector(ros_env, config, False, log) as (process, pid):
-        wait_status(ros_env, "IDLE")
+        wait_status(ros_env, "RUNNING")
         wait_until(lambda: any((tmp_path / "output").glob("*/debug.log")))
         os.kill(pid, signal.SIGTERM)
         wait_process_exit(process, pid)
-        assert not list((tmp_path / "output").glob("*/saved_samples.json"))
+        assert list((tmp_path / "output").glob("*/saved_samples.json"))
         summary, = (tmp_path / "output").glob("*/session_summary.json")
         assert json.loads(summary.read_text())["end_reason"] == "signal_15"
 
 
-def test_qos_precheck_reports_incompatible_publisher(tmp_path, ros_env):
+def test_incompatible_publisher_does_not_block_session_start(tmp_path, ros_env):
     from data_collect_dag.ros_env import qos_profile, ros_node
     from sensor_msgs.msg import Image
 
@@ -193,7 +193,7 @@ def test_qos_precheck_reports_incompatible_publisher(tmp_path, ros_env):
     with ros_node("dcd_test_camera") as node:
         node.create_publisher(Image, "/camera", qos_profile(1, "best_effort", "volatile"))
         with (tmp_path / "collector.log").open("w") as log, collector(ros_env, config, False, log):
-            wait_status(ros_env, "IDLE", error="incompatible QoS")
+            wait_status(ros_env, "RUNNING")
 
 
 def test_live_timing_reports_source_gaps_in_callback_order(tmp_path, ros_env):
@@ -440,7 +440,7 @@ def test_custom_static_processing_dag_saves_samples(tmp_path, ros_env):
     assert json.loads(report.read_text())["metrics"]["samples_saved"] > 0
 
 
-def test_retained_sensor_sample_does_not_satisfy_precheck(tmp_path, ros_env):
+def test_retained_sensor_does_not_require_a_precheck_probe(tmp_path, ros_env):
     from data_collect_dag.ros_env import qos_profile, ros_node
     from sensor_msgs.msg import Image
 
@@ -455,4 +455,4 @@ def test_retained_sensor_sample_does_not_satisfy_precheck(tmp_path, ros_env):
         image.header.stamp = node.get_clock().now().to_msg()
         publisher.publish(image)
         with (tmp_path / "collector.log").open("w") as log, collector(ros_env, config, False, log):
-            wait_status(ros_env, "IDLE", error="no new message")
+            wait_status(ros_env, "RUNNING")

@@ -52,7 +52,7 @@ def test_summary_and_pipeline_details(config_file, monkeypatch, capsys):
         assert expected in output
     assert inspect(path, monkeypatch, "custom") == 0
     output = capsys.readouterr().out
-    for expected in ("camera: /custom/image", "750 ms", "Max saved samples: 3", "begin: start", "begin -> finish"):
+    for expected in ("camera: /custom/image", "Pipeline inputs:", "Max saved samples: 3", "begin: start", "begin -> finish"):
         assert expected in output
     assert not (path.parent / "never-created").exists()
 

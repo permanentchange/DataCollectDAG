@@ -329,12 +329,12 @@ def _parse_pipelines(raw_pipelines: Dict[str, Any], topics: Dict[str, TopicConfi
         if len(end_nodes) != 1:
             raise ConfigError(f"pipeline {name} must contain exactly one end node")
         _validate_pipeline_graph(name, nodes_by_id, predecessors, successors, start_nodes[0], end_nodes[0])
-        precheck_topics, time_delay_ms = _parse_pipeline_topic_precheck(name, payload, topics)
+        pipeline_topics, time_delay_ms = _parse_pipeline_topics(name, payload, topics)
         continuity = _parse_continuity(name, payload.get("continuity"))
         sinks = [node for node in nodes_by_id.values() if node.node_type == "record_group"]
         if (continuity is not None and len(sinks) != 1) or (sinks and continuity is None):
             raise ConfigError(f"pipeline {name}: continuity requires exactly one record_group node")
-        if sinks and set(sinks[0].config["sources"]) - {main_source, *precheck_topics}:
+        if sinks and set(sinks[0].config["sources"]) - {main_source, *pipeline_topics}:
             raise ConfigError(f"pipeline {name}: list all record_group sources in topics")
         gates = [node for node in nodes_by_id.values() if node.node_type == "recording_gate"]
         if gates:
@@ -346,7 +346,7 @@ def _parse_pipelines(raw_pipelines: Dict[str, Any], topics: Dict[str, TopicConfi
             required = {main_source, *sinks[0].config["sources"]}
             if sinks[0].config.get("pose_source"):
                 required.add(sinks[0].config["pose_source"])
-            if required - set(precheck_topics):
+            if required - set(pipeline_topics):
                 raise ConfigError(f"pipeline {name}: list all recording_gate inputs in topics")
         pipelines[name] = PipelineDefinition(
             name=name,
@@ -358,7 +358,7 @@ def _parse_pipelines(raw_pipelines: Dict[str, Any], topics: Dict[str, TopicConfi
             start_node_id=start_nodes[0],
             end_node_id=end_nodes[0],
             stop_conditions=_parse_stop_conditions(name, payload.get("stop_conditions") or {}),
-            topics=precheck_topics,
+            topics=pipeline_topics,
             time_delay_ms=time_delay_ms,
             continuity=continuity,
             runtime=_parse_runtime(_mapping(payload["runtime"], f"pipeline {name}.runtime"), runtime)
@@ -385,7 +385,7 @@ def _parse_continuity(name: str, value: Any) -> Optional[ContinuityConfig]:
     return ContinuityConfig(**values)
 
 
-def _parse_pipeline_topic_precheck(
+def _parse_pipeline_topics(
     pipeline_name: str, payload: Dict[str, Any], configured_topics: Dict[str, TopicConfig]
 ) -> Tuple[List[str], Optional[int]]:
     has_topics = "topics" in payload
@@ -410,7 +410,7 @@ def _parse_pipeline_topic_precheck(
         raise ConfigError(f"pipeline {pipeline_name} topics must not contain duplicates")
 
     if not has_time_delay:
-        raise ConfigError(f"pipeline {pipeline_name} topics requires time_delay_ms")
+        return topic_keys, None
     time_delay_ms = payload["time_delay_ms"]
     if isinstance(time_delay_ms, bool) or not isinstance(time_delay_ms, int) or time_delay_ms <= 0:
         raise ConfigError(f"pipeline {pipeline_name} time_delay_ms must be a positive integer")

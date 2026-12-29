@@ -38,13 +38,13 @@ def test_lidar_only_saves_without_camera_pose_or_speed(tmp_path, monkeypatch, ro
         assert timeout_ms == 600000
         return []
 
-    monkeypatch.setattr(adapter, "wait_for_topic_messages", precheck)
+    adapter.wait_for_topic_messages = precheck
     session = SessionRuntime(config, pipeline, load_calibration(config.calibration_path),
                              adapter, StatusManager(), queue.Queue().put)
     expected = {}
     session.start()
     try:
-        # Five warmup periods, seven complete groups, then one incomplete group.
+        # Twelve complete groups from the first frame, then one incomplete group.
         for index in range(13):
             reference = 1_700_000_000_000_000_000 + index * 100_000_000
             order = [key for key in pipeline.topics if key != pipeline.main_source] + [pipeline.main_source]
@@ -68,8 +68,8 @@ def test_lidar_only_saves_without_camera_pose_or_speed(tmp_path, monkeypatch, ro
     finally:
         session.stop()
 
-    assert set(checked) == set(pipeline.topics)
-    assert session.metrics.metrics.samples_saved == 7
+    assert checked == []
+    assert session.metrics.metrics.samples_saved == 12
     assert session.metrics.metrics.samples_failed == 0
     assert session.metrics.metrics.samples_skipped >= 1
     manifest = json.loads((session.recording.root / "manifest.json").read_text())
@@ -82,7 +82,7 @@ def test_lidar_only_saves_without_camera_pose_or_speed(tmp_path, monkeypatch, ro
     assert row["closed"] and not row["error"] and row["poses"] == 0
     recording = session.recording.root / row["token"]
     entries = [json.loads(line) for line in (recording / "index.jsonl").read_text().splitlines()]
-    assert len(entries) == 7
+    assert len(entries) == 12
     for entry in entries:
         group_path = recording / entry["filename"]
         group = json.loads(group_path.read_text())
@@ -102,5 +102,5 @@ def test_lidar_only_saves_without_camera_pose_or_speed(tmp_path, monkeypatch, ro
     from data_collect_dag.nuscenes_export import export_dataset
 
     report = export_dataset(session.session_root, tmp_path / 'delivery')
-    assert report['saved'] == 7 and not report['skipped']
+    assert report['saved'] == 12 and not report['skipped']
     assert report['pointcloud_processing'] == 'static_fusion'

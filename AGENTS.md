@@ -77,18 +77,18 @@ PYTHONPATH=src python3 -m data_collect_dag inspect --config demo/cfg.yaml --pipe
 - start 必须先验证名称再停止活动会话。ROS 关闭通知进入标准库命令队列，启动阶段关闭后不得再启动 pipeline。
 - setup 失败与正常停止共用资源释放，但保持摘要语义不同。容量准入失败不创建会话目录；目录创建后 setup 失败尝试写 setup_failed 摘要，不写样本索引；正常停止尝试写两者，失败通过日志／状态报告。
 - recent_session_status 保留最近结束结果，启动不清空；RUNNING 与先前 STOPPED 可并存。发布命令成功仅表示异步提交，IDLE 不保证输出写入成功。
-- inspect 完整静态验证，不导入运行时／节点、不读取外部资源。应用启动必须加载 calibration.path，逐项验证所有相机：仅 equidistant、四个有限系数。topic 预检查只计新消息且发生在转换前，不验证同步、时间戳或速度；连续采集门控的预热及精确匹配发生在会话启动后，不新增外部状态或命令。
+- inspect 完整静态验证，不导入运行时／节点、不读取外部资源。应用启动必须加载 calibration.path，逐项验证所有相机：仅 equidistant、四个有限系数。所有 pipeline 均无 topic 输入预检查或连续历史预热，输入诊断由 tools ros timing/sync 承担；recording_gate 仅检查错误、排空和资源释放，精确同步及定位覆盖由实际 DAG 节点检查，不新增外部状态或命令。
 
 ### Demo 与输出
 
 - demo 默认 SA4，仅保留 `init`、`x2`、`x2_v2`、`x2_v2_lidar_only`，均无推理依赖。`top_lidar` 固定 `/rslidar_points`，`top_lidar_scope` 固定 `/tanway/scope`，存储名都为 `top_lidar`；`init --car-id` 只适配检查 pipeline 的主雷达 key，不改采集 DAG。
-- 两种五相机五雷达连续采集都要求有效车速（阈值为 0）和定位；纯雷达只需要五路点云。`init` 预检查状态但停车仍同步；自定义 Xtreme1、FPS 和 YOLO 节点仍保持支持。
+- 两种五相机五雷达连续采集都要求有效车速（阈值为 0）和定位；纯雷达只需要五路点云。`init` 无输入预检查且停车仍同步；自定义 Xtreme1、FPS 和 YOLO 节点仍保持支持。
 - saved 计数按样本，不按保存节点。自定义多保存节点 DAG 的共享 save_result 保留最后成功节点的元数据；summary.save_outputs 汇总成功保存节点的相机 JSON、PCD 路径。
 
 ### 连续采集
 
 - 连续采集使用普通 DAG 节点及现有调度器；recording_gate 为可选的 start 唯一后继，状态由 RecordingRuntime 维护，SessionRuntime 入队前检查同一状态，按序接纳仍须原子检查容量。保持同步窗口及源时间连续性，不复用媒体观测，不伪造缺帧；旧输入代次未接纳结果不得进入新片段。
-- Session 可包含多个 Recording；target_sec 按首末已提交主帧源时间差验收，不是自动切段周期或绝对保证。门控与反压的已接纳组排空、缓存重置和预热语义见 [连续原始采集](docs/architecture.md#连续原始采集)；自动门控关闭不等于手动 PAUSED。新配置变更同步连续采集参数参考表和一致性测试。
+- Session 可包含多个 Recording；target_sec 按首末已提交主帧源时间差验收，不是自动切段周期或绝对保证。门控与反压的已接纳组排空、缓存重置和恢复准入语义见 [连续原始采集](docs/architecture.md#连续原始采集)；自动门控关闭不等于手动 PAUSED。新配置变更同步连续采集参数参考表和一致性测试。
 - 区分全部成功提交组与达标片段内组，保持格式版本 2、片段索引和关闭/错误标记语义。导出不修改原始数据，默认使用已关闭且无错误片段，`--meets-target-only` 才要求达标；无合格片段时失败，报告片段和候选组的排除情况。离线按观测独立标记有效性，保留部分有效 sample，全部无效或参考时间异常的 sample 排除后按原始索引连续范围生成 scene，不生成空 recording/scene；报告须区分无效观测、整帧排除及实际交付连续性。
 
 ### 工具

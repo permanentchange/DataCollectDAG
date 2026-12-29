@@ -26,7 +26,7 @@ from data_collect_dag.models import (
     utc_now_iso,
 )
 from data_collect_dag.node_registry import load_node_type
-from data_collect_dag.ros_adapter import RosAdapter, TopicPrecheckCancelled
+from data_collect_dag.ros_adapter import RosAdapter, StartupCancelled
 from data_collect_dag.sample_context import SampleContext
 from data_collect_dag.status import StatusManager
 from data_collect_dag.storage import StorageError, StorageTracker, check_disk_free
@@ -119,11 +119,10 @@ class SessionRuntime:
         if self._startup_cancel_reason is None:
             self._startup_cancel_reason = reason
         self._startup_cancel_event.set()
-        self.ros_adapter.cancel_topic_waits(reason)
 
     def _raise_if_startup_cancelled(self) -> None:
         if self._startup_cancel_event.is_set():
-            raise TopicPrecheckCancelled(self._startup_cancel_reason or "external_shutdown")
+            raise StartupCancelled(self._startup_cancel_reason or "external_shutdown")
 
     def _run_startup_stage(self, name: str, operation: Callable[[], Any]) -> Any:
         started = time.monotonic()
@@ -133,7 +132,7 @@ class SessionRuntime:
         )
         try:
             result = operation()
-        except TopicPrecheckCancelled as exc:
+        except StartupCancelled as exc:
             elapsed = time.monotonic() - started
             self.metrics.duration("startup/" + name, elapsed)
             self.logger.info(
@@ -222,7 +221,7 @@ class SessionRuntime:
                 "session_directory_create",
                 lambda: self.session_root.mkdir(parents=True, exist_ok=False),
             )
-        except TopicPrecheckCancelled as exc:
+        except StartupCancelled as exc:
             self.logger.info(
                 "session startup cancelled before session directory session_id=%s reason=%s",
                 self.session_id, exc.reason,
@@ -244,7 +243,6 @@ class SessionRuntime:
             self._log_handler = self._run_startup_stage(
                 "session_log_attach", lambda: attach_session_log_file(self.session_root / "debug.log"),
             )
-            self._run_startup_stage("topic_precheck", self._precheck_topics)
             self._raise_if_startup_cancelled()
             self._run_startup_stage("nodes_setup", self._build_nodes)
             self._raise_if_startup_cancelled()
@@ -275,7 +273,7 @@ class SessionRuntime:
                 self.session_id, self.pipeline.name,
             )
         except Exception as exc:
-            cancelled = isinstance(exc, TopicPrecheckCancelled)
+            cancelled = isinstance(exc, StartupCancelled)
             if cancelled:
                 self.logger.info("session startup cancelled session_id=%s reason=%s", self.session_id, exc.reason)
             else:
@@ -312,19 +310,6 @@ class SessionRuntime:
             if cleanup_errors:
                 raise RuntimeError(self._last_error) from exc
             raise
-
-    def _precheck_topics(self) -> None:
-        if not self.pipeline.topics:
-            return
-        missing_topics = self.ros_adapter.wait_for_topic_messages(
-            self.pipeline.topics,
-            self.pipeline.time_delay_ms,
-        )
-        if missing_topics:
-            missing = ", ".join(sorted(missing_topics))
-            raise RuntimeError(
-                f"topic precheck timed out after {self.pipeline.time_delay_ms} ms; missing topics: {missing}"
-            )
 
     def stop(self, *, reason: str = "external_stop", status: RecentSessionStatus = RecentSessionStatus.STOPPED) -> None:
         self.logger.info("stopping session session_id=%s reason=%s status=%s", self.session_id, reason, status.value)
@@ -470,7 +455,7 @@ class SessionRuntime:
                 self.metrics.cache_dropped(topic_key, reason)
             if topic_key == self.pipeline.main_source:
                 if (self.recording is not None
-                        and not self.recording.prepare_gate(frame.meta.source_timestamp_ns, now)):
+                        and not self.recording.prepare_gate()):
                     self.metrics.count("recording_gate_wait_main_frames")
                     return
                 event = MainFrameEvent(frame, now + max(0, self.runtime.main_frame_delay_ms / 1000),
@@ -637,7 +622,7 @@ class SessionRuntime:
                 if outcome.status == NodeResult.SKIP_SAMPLE and reason == "pose_gap":
                     # A pose gap invalidates this media group and ends only the
                     # current Recording. Keep the input cache, gate and generation
-                    # so later complete groups can resume without a full warmup.
+                    # so later complete groups can resume directly.
                     self.recording.boundary("pose_gap")
                 elif reason != "recording_gate_closed":
                     if self.recording.gate_enabled and outcome.status not in {
@@ -645,7 +630,7 @@ class SessionRuntime:
                     }:
                         # Other ordered failures close the cycle. Clearing the
                         # generation discards later in-flight work, not admitted
-                        # saves. Reopen only after drain and fresh input warmup.
+                        # saves. Reopen only after old tasks have drained.
                         self.recording.backpressure(reason)
                     else:
                         self.recording.boundary(reason)
@@ -1020,7 +1005,7 @@ class SessionManager:
             raise KeyError(f"unknown pipeline: {pipeline_name}")
         with self._lock:
             if self._startup_cancel_reason is not None:
-                raise TopicPrecheckCancelled(self._startup_cancel_reason)
+                raise StartupCancelled(self._startup_cancel_reason)
             if self._starting:
                 raise RuntimeError("a session startup is already in progress")
             self._starting = True
@@ -1030,7 +1015,7 @@ class SessionManager:
                 self.stop(reason="replaced_by_new_start", status=RecentSessionStatus.STOPPED)
             with self._lock:
                 if self._startup_cancel_reason is not None:
-                    raise TopicPrecheckCancelled(self._startup_cancel_reason)
+                    raise StartupCancelled(self._startup_cancel_reason)
             self.logger.info("starting session for pipeline=%s", pipeline_name)
             session = SessionRuntime(
                 app_config=self.app_config,

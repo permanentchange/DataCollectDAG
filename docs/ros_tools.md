@@ -1,6 +1,8 @@
 # ROS 时间诊断与原始消息录包
 
-安装 DataCollectDAG 后，从任意目录运行 `data_collect_dag tools ros`。在线诊断、读取 bag 和录包需加载 ROS2 Humble；诊断所选 topic 使用自定义类型时，还需加载相应消息工作空间。在线工具使用当前 `ROS_DOMAIN_ID` 和独立节点，可以在采集程序停止时使用。额外订阅全尺寸图像和点云会占用 DDS、CPU 及内存带宽，排查接收性能时可先只订阅定位或使用录包。
+安装 DataCollectDAG 后，从任意目录运行 `data_collect_dag tools ros`。在线诊断、读取 bag 和录包需加载对应 ROS 环境；诊断所选 topic 使用自定义类型时，还需加载相应消息工作空间。主采集程序不执行输入预检查或输入预热。持续无样本时，可由用户手动运行 timing 检查各路时间，再运行 sync 检查源时间匹配。实际采集仍检查每组同步、定位覆盖与写入资源。
+
+在线工具使用当前 `ROS_DOMAIN_ID` 和独立节点，可以在采集程序停止时使用。额外订阅全尺寸图像和点云会占用 DDS、CPU 及内存带宽，排查接收性能时可先只订阅定位或使用录包。
 
 三个命令都要求 `--config CFG`。用 `--topic TOPIC [TOPIC ...]` 指定配置 key 或 ROS topic 名称，或用 `--pipeline NAME` 从配置选择输入；两者互斥。timing 和 record 省略选择时使用配置中的所有 topic。相对名称和私有名称按采集节点及其命名空间解析。诊断的 QoS 使用配置中的订阅参数；录包使用 rosbag2 的发布端 QoS 适配。
 

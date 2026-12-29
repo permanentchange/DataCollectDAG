@@ -55,7 +55,7 @@ def collection(tmp_path, monkeypatch, request):
         clouds = calibration["pointclouds"]
         clouds["/tanway/scope"] = clouds.pop("/rslidar_points")
     adapter = RosAdapter(cfg.topics, cfg.ros_node_name, cfg.control)
-    monkeypatch.setattr(adapter, "wait_for_topic_messages", lambda *args: [])
+    adapter.wait_for_topic_messages = lambda *args: pytest.fail("unexpected input precheck")
     commands = queue.Queue()
     session = SessionRuntime(cfg, pipeline, calibration, adapter, StatusManager(), commands.put)
     return session, commands
@@ -257,9 +257,8 @@ def test_two_long_recordings_with_blocked_media_and_out_of_order_work(collection
     later_job_started = threading.Event()
     original = session.recording._media.write
     delay_key = session.pipeline.main_source
-    warmup_frames = 5 if session.recording.gate_enabled else 0
     starts = [EPOCH, EPOCH + 14_000_000_000]
-    first_stamp = {start + warmup_frames * PERIOD_NS for start in starts}
+    first_stamp = set(starts)
 
     def delay_first(directory, key, frame):
         stamp = frame.meta.source_timestamp_ns
@@ -275,7 +274,7 @@ def test_two_long_recordings_with_blocked_media_and_out_of_order_work(collection
         for start in starts:
             permit.clear()
             later_job_started.clear()
-            for i in range(102 + warmup_frames):
+            for i in range(102):
                 feed(session, start + i * PERIOD_NS)
             assert later_job_started.wait(2)
             assert session.recording.draining
@@ -433,40 +432,28 @@ def test_recording_gate_normal_input_stays_in_one_recording(collection):
     finally:
         session.stop()
     [row] = segments(session)
-    assert row["saved"] == 102 and row["meets_target"]
+    assert row["saved"] == 107 and row["meets_target"]
     assert row["end_reason"] == "external_stop"
     verify_segment(session, row)
 
 
 @pytest.mark.parametrize("collection", [True], indirect=True)
-def test_recording_gate_drains_and_rewarms_after_sync_failure(collection):
+def test_recording_gate_resumes_immediately_after_drain(collection):
     session, _ = collection
     session.start()
     try:
-        for i in range(6):
-            feed(session, EPOCH + i * PERIOD_NS)
+        feed(session, EPOCH)
         assert session.recording.gate_open
-        feed(session, EPOCH + 6 * PERIOD_NS, missing="top_lidar")
+        feed(session, EPOCH + PERIOD_NS, missing="top_lidar")
         wait_until(lambda: not session.recording.draining, timeout=3)
-        assert not session.recording.gate_open
-        sequence = session._next_sequence
         start = EPOCH + 20 * PERIOD_NS
-        for i in range(5):
-            feed(session, start + i * PERIOD_NS)
-            assert session._next_sequence == sequence
-        feed(session, start + 5 * PERIOD_NS)
+        sequence = session._next_sequence
+        feed(session, start)
+        assert session._next_sequence == sequence + 1
         assert session.recording.gate_open
     finally:
         session.stop()
-    rows = segments(session)
-    assert [row["end_reason"] for row in rows] == ["sync_top_lidar_not_matched", "external_stop"]
-    assert [row["saved"] for row in rows] == [1, 1]
-    assert not any(row["meets_target"] for row in rows)
-    output = session.session_root.parent / "invalid_delivery"
-    with pytest.raises(ValueError, match="no closed recordings meeting target_sec"):
-        export_dataset(session.session_root, output, meets_target_only=True)
-    assert not output.exists()
-    assert not output.with_name(output.name + ".partial").exists()
+    assert [row["saved"] for row in segments(session)] == [1, 1]
 
 
 @pytest.mark.parametrize("collection", [True], indirect=True)
@@ -490,7 +477,7 @@ def test_recording_gate_splits_on_pose_gap_without_rewarming(collection):
         assert session.recording._current is None
         assert session._next_commit == session._next_sequence
 
-        # The next complete group starts a new Recording without a gate warmup.
+        # The next complete group starts a new Recording directly.
         feed(session, EPOCH + 9 * PERIOD_NS)
         assert session.cache.generation == generation
         assert session.recording.gate_open and not session.recording.draining
@@ -499,7 +486,7 @@ def test_recording_gate_splits_on_pose_gap_without_rewarming(collection):
 
     rows = segments(session)
     assert [row["end_reason"] for row in rows] == ["pose_gap", "external_stop"]
-    assert [row["saved"] for row in rows] == [1, 1]
+    assert [row["saved"] for row in rows] == [6, 1]
     counts = session.metrics.report()["performance"]["counts"]
     assert counts["recording_gate_opened"] == 1
     assert counts.get("recording_gate_closed", 0) == 0
@@ -562,7 +549,6 @@ def test_missing_camera_fails_session_setup_with_summary(collection):
     summary = json.loads((session.session_root / "session_summary.json").read_text())
     assert summary["end_reason"] == "setup_failed"
     assert not (session.session_root / "raw_recordings").exists()
-
 
 
 def test_export_keeps_independent_observations_and_splits_scene(collection, tmp_path):
@@ -659,3 +645,23 @@ def test_export_omits_recording_when_no_sample_is_usable(collection, tmp_path):
         {"recording_token": recording["token"], "reason": "no_valid_samples"}]
     from data_collect_dag.nuscenes_export import TABLES
     assert all(json.loads((output / (name + ".json")).read_text()) == [] for name in TABLES)
+
+
+@pytest.mark.parametrize("collection", [True], indirect=True)
+def test_first_main_frame_waits_for_late_inputs_without_warmup(collection):
+    session, _ = collection
+    # A legacy warmup value must not prevent the first sample from entering DAG.
+    session.pipeline.nodes_by_id["recording_gate"].config["warmup_ms"] = 600000
+    session.start()
+    try:
+        frame = ImageFrame(meta(session, session.pipeline.main_source, EPOCH),
+                           np.zeros((2, 2, 3), np.uint8), "bgr8", 2, 2)
+        session.accept_frame(session.pipeline.main_source, frame)
+        wait_until(lambda: session.metrics.metrics.samples_started == 1, timeout=.3)
+        time.sleep(.8)
+        feed(session, EPOCH, missing=session.pipeline.main_source)
+        wait_until(lambda: session._next_commit == 1, timeout=1)
+    finally:
+        session.stop()
+    assert session.metrics.metrics.samples_saved == 1
+    assert segments(session)[0]["saved"] == 1

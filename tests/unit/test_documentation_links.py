@@ -170,7 +170,6 @@ def test_raw_reference_parameters_match_demo():
     continuity = raw["continuity"]
     nodes = {node["node_id"]: node for node in raw["nodes"]}
     sink = next(node["config"] for node in raw["nodes"] if node["type"] == "record_group")
-    gate = next(node["config"] for node in raw["nodes"] if node["type"] == "recording_gate")
 
     def common(items):
         unique = set(items)
@@ -219,7 +218,6 @@ def test_raw_reference_parameters_match_demo():
         "runtime.main_frame_queue_size": str(runtime["main_frame_queue_size"]),
         "runtime.main_frame_delay_ms": str(runtime["main_frame_delay_ms"]),
         "runtime.stop_timeout_sec": str(runtime["stop_timeout_sec"]),
-        "recording_gate.config.warmup_ms": str(gate["warmup_ms"]),
         "time_sync.config.min_offset_ms / max_offset_ms": " / ".join(
             sync_window(ids) for ids in [camera_ids, ["sync_top_lidar"], corner_ids]
         ),

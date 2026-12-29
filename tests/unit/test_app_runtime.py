@@ -5,7 +5,7 @@ import pytest
 
 from data_collect_dag.app import AppRuntime
 from data_collect_dag.control import ControlCommand
-from data_collect_dag.ros_adapter import TopicPrecheckCancelled
+from data_collect_dag.ros_adapter import StartupCancelled
 from tests.helpers import minimal_config, wait_until, write_config
 
 
@@ -14,10 +14,6 @@ class _FakeRosAdapter:
         self.started = False
         self.stopped = False
         self.shutdown = False
-        self.cancel_reason = None
-
-    def cancel_topic_waits(self, reason):
-        self.cancel_reason = reason
 
     def start(self):
         self.started = True
@@ -166,7 +162,7 @@ def test_shutdown_callbacks_only_enqueue_shutdown(handler, reason, make_runtime)
     assert runtime.session_manager.stop_calls == []
     command = runtime.command_queue.get(timeout=0.1)
     assert command.kind == "shutdown" and command.reason == reason
-    assert runtime.ros_adapter.cancel_reason == reason
+    assert runtime.session_manager.startup_cancel_calls == [reason]
 
 
 @pytest.mark.parametrize("notification", ["hook", "poll"])
@@ -264,7 +260,6 @@ def test_shutdown_request_cancels_startup_immediately_and_is_deduplicated(make_r
 
     runtime._submit_command(ControlCommand(kind="shutdown", reason="signal_2"))
     assert manager.startup_cancel_calls == ["signal_2"]
-    assert runtime.ros_adapter.cancel_reason == "signal_2"
     command = runtime.command_queue.get_nowait()
     assert command.kind == "shutdown" and command.reason == "signal_2"
 
@@ -283,7 +278,7 @@ def test_shutdown_during_blocked_session_start_cancels_before_control_dispatch(m
         def start(self, _pipeline_name):
             self.started.set()
             assert self.cancelled.wait(2)
-            raise TopicPrecheckCancelled("signal_2")
+            raise StartupCancelled("signal_2")
 
         def cancel_startup(self, _reason):
             self.cancelled.set()

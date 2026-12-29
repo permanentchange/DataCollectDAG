@@ -4,7 +4,6 @@ from __future__ import annotations
 from concurrent.futures import Future
 from dataclasses import dataclass
 import json
-import math
 from pathlib import Path
 from queue import Queue
 import threading
@@ -63,9 +62,6 @@ class RecordingRuntime:
                      if node.node_type == "recording_gate"), None)
         self.gate_enabled = gate is not None
         self.gate_open = not self.gate_enabled
-        self._warmup_ns = int(gate.config.get("warmup_ms", 500) * 1e6) if gate else 0
-        self._min_groups = self._min_pose_rows = 0
-        self._capacity_checked = False
         self._current = None
         self._last_media = {}
         self._last_main_ns = None
@@ -100,7 +96,7 @@ class RecordingRuntime:
             raise
         session.metrics.save_output(str(self.catalog))
 
-    def prepare_gate(self, stamp: int, now: float) -> bool:
+    def prepare_gate(self) -> bool:
         """Called under the session condition before a main event is enqueued."""
         if self.error or self.draining:
             return False
@@ -109,29 +105,9 @@ class RecordingRuntime:
         # Also wait for older recordings closed by manual pause/input recovery.
         if self._segments or self._groups or self._poses:
             return False
-        histories = {}
-        for key in self.session._sources:
-            is_pose = key == self.pose_source
-            history = self.session.cache.continuous_history(
-                key, stamp, int(now * 1e9), self._warmup_ns,
-                self.pose_gap_ns if is_pose else int(self.config.max_gap_ms * 1e6),
-                self.pose_padding_ns if is_pose else 0,
-            )
-            if history is None:
-                return False
-            histories[key] = history
-        count, span = histories[self.main_source]
-        self._min_groups = math.ceil(self.config.target_sec * (count - 1) * 1e9 / span) + 1
-        self._min_pose_rows = 0
-        if self.pose_source:
-            count, span = histories[self.pose_source]
-            self._min_pose_rows = math.ceil(
-                (self.config.target_sec + 2 * self.pose_padding_ns / 1e9) * (count - 1) * 1e9 / span
-            ) + 2
-        self._capacity_checked = False
         self.gate_open = True
         self.session.metrics.count("recording_gate_opened")
-        self.session.logger.info("recording gate opened after continuous input warmup")
+        self.session.logger.info("recording admission ready")
         return True
 
     def close_gate(self) -> None:
@@ -144,25 +120,6 @@ class RecordingRuntime:
         with self.condition:
             return (self.gate_open and not self.draining and not self.error
                     and generation == self.session.cache.generation)
-
-    def _check_gate_capacity(self, batch: MediaBatch) -> None:
-        if not self.gate_enabled or self._capacity_checked:
-            return
-        self._capacity_checked = True
-        # Estimate using warmup rates and first group size. Actual payload sizes
-        # and rates may vary; admission still enforces each hard capacity.
-        needed_bytes = self._min_groups * batch.bytes
-        if (self._min_groups > self.config.save_queue_size
-                or needed_bytes > self.config.save_buffer_mib * 1024**2
-                or self._min_pose_rows > self.config.pose_queue_size):
-            self.session.metrics.count("recording_gate_capacity_warning")
-            self.session.logger.warning(
-                "recording buffer may not cover target_sec=%s without writer progress: "
-                "estimated groups=%d bytes=%d poses=%d; limits=%d/%d/%d",
-                self.config.target_sec, self._min_groups, needed_bytes, self._min_pose_rows,
-                self.config.save_queue_size, self.config.save_buffer_mib * 1024**2,
-                self.config.pose_queue_size,
-            )
 
     def admit(self, stamp: int, batch: MediaBatch) -> Optional[str]:
         """Called in source order under the session condition, with no disk I/O."""
@@ -192,7 +149,6 @@ class RecordingRuntime:
                     if self.gate_enabled:
                         return self.backpressure("media_timestamp_gap")
                     self.boundary("media_timestamp_gap")
-        self._check_gate_capacity(batch)
         size = batch.bytes
         budget = self.config.save_buffer_mib * 1024**2
         if size > budget or len(batch.poses) > self.config.pose_queue_size:

@@ -52,7 +52,7 @@ def test_raw_pipeline_saves_synced_original_images_and_pointclouds(tmp_path, mon
         assert timeout_ms == 600000
         prechecked_topics.extend(topic_keys)
         return []
-    monkeypatch.setattr(adapter, "wait_for_topic_messages", precheck)
+    adapter.wait_for_topic_messages = precheck
     session = SessionRuntime(config, pipeline, calibration,
                              adapter, status,
                              command_callback=lambda command: None)
@@ -143,8 +143,7 @@ def test_raw_pipeline_saves_synced_original_images_and_pointclouds(tmp_path, mon
         "speed_gate_speed_not_matched": 2, "speed_gate_below_min_speed": 1, "speed_gate_invalid_speed": 1,
     }
     if pipeline_name == "fps_undist_nomotion":
-        assert set(prechecked_topics) == set(frames)
-        assert len(prechecked_topics) == 11
+        assert prechecked_topics == []
         expected_points = []
         expected_intensities = []
         inputs = pipeline.nodes_by_id["aggregate_pointclouds"].config["required_inputs"]
@@ -176,7 +175,7 @@ def test_init_synchronizes_at_zero_speed(tmp_path, monkeypatch):
     def precheck(topics, timeout_ms):
         prechecked.extend(topics)
         return []
-    monkeypatch.setattr(adapter, "wait_for_topic_messages", precheck)
+    adapter.wait_for_topic_messages = precheck
     status = StatusManager()
     session = SessionRuntime(config, pipeline, load_calibration(config.calibration_path), adapter, status,
                              command_callback=lambda command: None)
@@ -184,7 +183,7 @@ def test_init_synchronizes_at_zero_speed(tmp_path, monkeypatch):
     offsets = {}
     session.start()
     try:
-        assert "iccp_status" in prechecked
+        assert prechecked == []
         original = session._nodes["end"].run
         def end(sample):
             offsets.update(sample.metadata.get("time_offsets_ms", {}))
