@@ -65,6 +65,7 @@ class AppRuntime:
         self._stop_event = threading.Event()
         self._control_stop_event = threading.Event()
         self._shutdown_requested = False
+        self._shutdown_lock = threading.Lock()
         self._control_thread = threading.Thread(target=self._control_loop, name="control-thread", daemon=True)
         self.ros_adapter.bind_app(
             status_callback=self.status_manager.snapshot,
@@ -134,8 +135,17 @@ class AppRuntime:
 
     def _submit_command(self, command: ControlCommand) -> None:
         if command.kind == "shutdown":
-            self._shutdown_requested = True
-            self.ros_adapter.cancel_topic_waits(command.reason or "external_shutdown")
+            with self._shutdown_lock:
+                if self._shutdown_requested:
+                    return
+                self._shutdown_requested = True
+            reason = command.reason or "external_shutdown"
+            # Cancel a session that is still being constructed immediately; the
+            # shutdown command itself remains serialized on the control thread.
+            cancel_startup = getattr(self.session_manager, "cancel_startup", None)
+            if cancel_startup is not None:
+                cancel_startup(reason)
+            self.ros_adapter.cancel_topic_waits(reason)
         self.command_queue.put(command)
 
     def _control_loop(self) -> None:
@@ -154,6 +164,9 @@ class AppRuntime:
 
     def _dispatch_command(self, command: ControlCommand) -> None:
         if self._stop_event.is_set():
+            return
+        if self._shutdown_requested and command.kind != "shutdown":
+            self.logger.debug("ignoring queued command kind=%s after shutdown request", command.kind)
             return
         if command.kind == "start":
             if self._shutdown_requested:
