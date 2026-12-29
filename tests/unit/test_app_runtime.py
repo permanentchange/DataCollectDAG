@@ -5,6 +5,7 @@ import pytest
 
 from data_collect_dag.app import AppRuntime
 from data_collect_dag.control import ControlCommand
+from data_collect_dag.ros_adapter import TopicPrecheckCancelled
 from tests.helpers import minimal_config, wait_until, write_config
 
 
@@ -50,10 +51,14 @@ class _SuccessfulSessionManager:
         self.started = threading.Event()
         self.start_attempts = []
         self.stop_calls = []
+        self.startup_cancel_calls = []
 
     def start(self, _pipeline_name):
         self.start_attempts.append(_pipeline_name)
         self.started.set()
+
+    def cancel_startup(self, reason):
+        self.startup_cancel_calls.append(reason)
 
     def stop(self, **kwargs):
         self.stop_calls.append(kwargs)
@@ -251,6 +256,53 @@ def test_adapter_start_failure_still_cleans_up_partial_resources(monkeypatch, ma
     assert runtime.ros_adapter.stopped
     assert runtime._control_thread.ident is None
     assert runtime.session_manager.start_attempts == []
+
+
+def test_shutdown_request_cancels_startup_immediately_and_is_deduplicated(make_runtime):
+    manager = _SuccessfulSessionManager()
+    runtime = make_runtime(manager)
+
+    runtime._submit_command(ControlCommand(kind="shutdown", reason="signal_2"))
+    assert manager.startup_cancel_calls == ["signal_2"]
+    assert runtime.ros_adapter.cancel_reason == "signal_2"
+    command = runtime.command_queue.get_nowait()
+    assert command.kind == "shutdown" and command.reason == "signal_2"
+
+    runtime._submit_command(ControlCommand(kind="shutdown", reason="signal_2"))
+    assert runtime.command_queue.empty()
+    assert manager.startup_cancel_calls == ["signal_2"]
+
+
+def test_shutdown_during_blocked_session_start_cancels_before_control_dispatch(make_runtime, running_runtime):
+    class _BlockingSessionManager:
+        def __init__(self):
+            self.started = threading.Event()
+            self.cancelled = threading.Event()
+            self.stop_calls = []
+
+        def start(self, _pipeline_name):
+            self.started.set()
+            assert self.cancelled.wait(2)
+            raise TopicPrecheckCancelled("signal_2")
+
+        def cancel_startup(self, _reason):
+            self.cancelled.set()
+
+        def stop(self, **kwargs):
+            self.stop_calls.append(kwargs)
+
+    manager = _BlockingSessionManager()
+    runtime = make_runtime(manager)
+    with running_runtime(runtime):
+        assert manager.started.wait(2)
+        runtime._submit_command(ControlCommand(kind="shutdown", reason="signal_2"))
+        wait_until(runtime._stop_event.is_set)
+
+    assert manager.cancelled.is_set()
+    assert len(manager.stop_calls) == 1
+    assert manager.stop_calls[0]["reason"] == "signal_2"
+    assert runtime.ros_adapter.stopped
+    assert not runtime._control_thread.is_alive()
 
 
 def test_duplicate_shutdown_dispatch_does_not_repeat_cleanup(make_runtime):
