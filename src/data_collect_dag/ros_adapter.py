@@ -15,6 +15,7 @@ from data_collect_dag.ros_messages import deserialize_message, frame_from_ros_me
 
 
 RUNTIME_SUMMARY_INTERVAL_SEC = 1.0
+POSE_ROLES = frozenset({"localization", "odometry"})
 
 
 class StartupCancelled(RuntimeError):
@@ -54,6 +55,10 @@ class RosAdapter:
         self._executor = None
         self._executor_thread: Optional[threading.Thread] = None
         self._executor_actions: "queue.SimpleQueue[Callable[[], None]]" = queue.SimpleQueue()
+        self._pose_node = None
+        self._pose_executor = None
+        self._pose_executor_thread: Optional[threading.Thread] = None
+        self._pose_executor_actions: "queue.SimpleQueue[Callable[[], None]]" = queue.SimpleQueue()
         self._status_publisher = None
         self._last_runtime_summary_log_monotonic: Optional[float] = None
         self._logger = logging.getLogger("data_collect_dag.ros")
@@ -78,13 +83,25 @@ class RosAdapter:
         self._ros_shutdown_callback = ros_shutdown_callback
 
     def bind_session(self, session: Any) -> None:
-        self._session = session
+        with self._subscription_lock:
+            self._session = session
 
     def unbind_session(self, session: Any) -> None:
-        if self._session is session:
-            self._session = None
+        with self._subscription_lock:
+            if self._session is session:
+                self._session = None
 
     def start(self) -> None:
+        try:
+            self._start_runtime()
+        except BaseException:
+            try:
+                self.stop()
+            except Exception:
+                self._logger.exception("failed to clean up ROS adapter startup")
+            raise
+
+    def _start_runtime(self) -> None:
         rclpy = import_ros_module("rclpy")
         from rclpy.clock import Clock, ClockType
         from rclpy.executors import SingleThreadedExecutor
@@ -99,6 +116,12 @@ class RosAdapter:
         self._context.on_shutdown(self._on_ros_shutdown)
         self._executor = SingleThreadedExecutor(context=self._context)
         self._executor.add_node(self._node)
+        if any(topic.role in POSE_ROLES for topic in self._topics.values()):
+            self._pose_node = rclpy.create_node(
+                name + "_pose", namespace=namespace or "/", context=self._context, use_global_arguments=False,
+            )
+            self._pose_executor = SingleThreadedExecutor(context=self._context)
+            self._pose_executor.add_node(self._pose_node)
         self._message_classes = self._resolve_topic_message_classes()
         for key in self._topics:
             self._media_subscribers[key] = self._subscribe_media(key)
@@ -117,25 +140,34 @@ class RosAdapter:
                 self._node.create_service(Trigger, name, callback)
         self._executor_thread = threading.Thread(target=self._spin, name="ros-executor", daemon=True)
         self._executor_thread.start()
+        if self._pose_executor is not None:
+            self._pose_executor_thread = threading.Thread(
+                target=self._spin, args=(True,), name="ros-pose-executor", daemon=True,
+            )
+            self._pose_executor_thread.start()
 
-    def _enqueue_executor_action(self, action: Callable[[], None]) -> None:
-        self._executor_actions.put(action)
-        self._executor.wake()
+    def _enqueue_executor_action(self, action: Callable[[], None], pose: bool = False) -> None:
+        actions = self._pose_executor_actions if pose else self._executor_actions
+        executor = self._pose_executor if pose else self._executor
+        actions.put(action)
+        executor.wake()
 
-    def _spin(self) -> None:
+    def _spin(self, pose: bool = False) -> None:
+        executor = self._pose_executor if pose else self._executor
+        actions = self._pose_executor_actions if pose else self._executor_actions
         try:
             while not self._subscription_stop.is_set() and self._context.ok():
                 while not self._subscription_stop.is_set():
                     try:
-                        action = self._executor_actions.get_nowait()
+                        action = actions.get_nowait()
                     except queue.Empty:
                         break
                     action()
                 if not self._subscription_stop.is_set():
-                    self._executor.spin_once(timeout_sec=0.1)
+                    executor.spin_once(timeout_sec=0.1)
         except Exception:
             if not self._subscription_stop.is_set() and self._context.ok():
-                self._logger.exception("ROS executor failed")
+                self._logger.exception("ROS %sexecutor failed", "pose " if pose else "")
                 self._on_ros_shutdown()
 
     def is_shutdown(self) -> bool:
@@ -149,23 +181,50 @@ class RosAdapter:
 
     def stop(self) -> None:
         self._subscription_stop.set()
-        if self._executor_thread is not None and self._executor_thread.ident is not None:
-            self._executor.wake()
-            self._executor_thread.join(timeout=5.0)
-            if self._executor_thread.is_alive():
-                raise RuntimeError("ROS executor did not stop within 5 seconds")
-            self._executor_thread = None
-        if self._executor is not None:
-            self._executor.shutdown(timeout_sec=1.0)
-            self._executor = None
-        try:
-            if self._node is not None:
-                self._node.destroy_node()
-                self._node = None
-        finally:
-            if self._context is not None:
+        errors = []
+        prefixes = ("", "pose_")
+        for prefix in prefixes:
+            executor = getattr(self, f"_{prefix}executor")
+            if executor is not None:
+                try:
+                    executor.wake()
+                except Exception as exc:
+                    errors.append(f"{prefix}executor wake: {exc}")
+        deadline = time.monotonic() + 5.0
+        for prefix in prefixes:
+            thread = getattr(self, f"_{prefix}executor_thread")
+            if thread is not None and thread.ident is not None:
+                thread.join(timeout=max(0.0, deadline - time.monotonic()))
+                if thread.is_alive():
+                    errors.append(f"ROS {prefix}executor did not stop within 5 seconds")
+                    continue
+            setattr(self, f"_{prefix}executor_thread", None)
+            executor = getattr(self, f"_{prefix}executor")
+            if executor is not None:
+                try:
+                    if not executor.shutdown(timeout_sec=1.0):
+                        errors.append(f"ROS {prefix}executor shutdown timed out")
+                        continue
+                    setattr(self, f"_{prefix}executor", None)
+                except Exception as exc:
+                    errors.append(f"{prefix}executor shutdown: {exc}")
+                    continue
+            node = getattr(self, f"_{prefix}node")
+            if node is not None:
+                try:
+                    node.destroy_node()
+                    setattr(self, f"_{prefix}node", None)
+                except Exception as exc:
+                    errors.append(f"{prefix}node destruction: {exc}")
+        if self._context is not None:
+            try:
                 self._context.try_shutdown()
-                self._context = None
+                if self._executor is None and self._pose_executor is None:
+                    self._context = None
+            except Exception as exc:
+                errors.append(f"ROS context shutdown: {exc}")
+        if errors:
+            raise RuntimeError("; ".join(errors))
 
     def publish_status(self) -> str:
         snapshot = self._get_status_snapshot()
@@ -223,6 +282,9 @@ class RosAdapter:
             return
         session.accept_frame(topic_key, frame)
 
+    def _input_node(self, key: str) -> Any:
+        return self._pose_node if self._topics[key].role in POSE_ROLES else self._node
+
     def _subscribe_media(self, key: str) -> Any:
         topic = self._topics[key]
         generation = self._callback_generations.get(key, 0)
@@ -237,25 +299,50 @@ class RosAdapter:
         args = (self._message_classes[key], topic.topic, self._make_topic_callback(key, topic, generation),
                 qos_profile(qos.depth, qos.reliability, qos.durability))
         raw = STANDARD_MEDIA.get(topic.role) == topic.msg_type
+        node = self._input_node(key)
         try:
-            return self._node.create_subscription(*args, raw=raw,
-                                                  event_callbacks=events.SubscriptionEventCallbacks(message_lost=lost))
+            return node.create_subscription(*args, raw=raw,
+                                            event_callbacks=events.SubscriptionEventCallbacks(message_lost=lost))
         except events.UnsupportedEventTypeError:
             self._logger.debug("middleware does not expose message-lost events topic=%s", topic.topic)
-            return self._node.create_subscription(*args, raw=raw)
+            return node.create_subscription(*args, raw=raw)
 
     def request_input_recovery(self, session: Any, topic_keys: Sequence[str]) -> bool:
-        """Queue one asynchronous recovery on the executor thread."""
+        """Recover each subscription on its owning executor, then report once."""
         with self._subscription_lock:
             if self._subscription_stop.is_set() or self._reconnect_busy or self._session is not session:
                 return False
             topics = {self._topics[key].topic for key in topic_keys}
             keys = [key for key, config in self._topics.items() if config.topic in topics]
             self._reconnect_busy = True
-        self._enqueue_executor_action(lambda: self._recover_inputs(session, keys))
+        groups = {pose: [key for key in keys if (self._topics[key].role in POSE_ROLES) == pose]
+                  for pose in (False, True)}
+        groups = {pose: keys for pose, keys in groups.items() if keys}
+        pending = max(1, len(groups))
+        errors = []
+
+        def complete(failures: List[str]) -> None:
+            nonlocal pending
+            with self._subscription_lock:
+                errors.extend(failures)
+                pending -= 1
+                if pending:
+                    return
+                self._reconnect_busy = False
+            error = ", ".join(errors) or None
+            if error:
+                self._logger.warning("input subscription recovery failed: %s", error)
+            session.inputs_recovered(error)
+
+        if not groups:
+            complete([])
+        for pose, keys in groups.items():
+            self._enqueue_executor_action(
+                lambda keys=keys: self._recover_inputs(session, keys, complete), pose=pose,
+            )
         return True
 
-    def _recover_inputs(self, session: Any, keys: Sequence[str]) -> None:
+    def _recover_inputs(self, session: Any, keys: Sequence[str], complete: Callable[[List[str]], None]) -> None:
         errors = []
         try:
             if self._session is session and session.recovery_ready():
@@ -269,25 +356,22 @@ class RosAdapter:
         except Exception as exc:
             errors.append(str(exc))
         finally:
-            with self._subscription_lock:
-                self._reconnect_busy = False
-            error = ", ".join(errors) or None
-            if error:
-                self._logger.warning("input subscription recovery failed: %s", error)
-            session.inputs_recovered(error)
+            complete(errors)
 
     def _restart_input(self, key: str) -> None:
-        generation = self._callback_generations.get(key, 0)
-        self._callback_generations[key] = generation + 1
+        with self._subscription_lock:
+            generation = self._callback_generations.get(key, 0)
+            self._callback_generations[key] = generation + 1
         try:
             replacement = self._subscribe_media(key)
         except Exception:
-            self._callback_generations[key] = generation
+            with self._subscription_lock:
+                self._callback_generations[key] = generation
             raise
         old = self._media_subscribers.get(key)
         self._media_subscribers[key] = replacement
         if old is not None:
-            self._node.destroy_subscription(old)
+            self._input_node(key).destroy_subscription(old)
 
     def _make_topic_callback(self, topic_key: str, topic_config: TopicConfig, generation: Optional[int] = None):
         if generation is None:
@@ -299,6 +383,8 @@ class RosAdapter:
             session = self._session
             if session is None or not session.wants_frame(topic_key):
                 return
+            started = time.monotonic()
+            dispatch_wait = None
             try:
                 if isinstance(msg, bytes) and STANDARD_MEDIA.get(topic_config.role) == topic_config.msg_type:
                     msg = read_standard_media(topic_config.role, msg) or deserialize_message(topic_config.msg_type, msg)
@@ -308,7 +394,9 @@ class RosAdapter:
                 )
                 # Serialize the final check/admission with generation changes.
                 # No ROS transport operation runs while holding this lock.
+                waiting = time.monotonic()
                 with self._subscription_lock:
+                    dispatch_wait = time.monotonic() - waiting
                     if (self._session is session and not self._subscription_stop.is_set()
                             and generation == self._callback_generations.get(topic_key, 0)):
                         session.accept_frame(topic_key, frame)
@@ -318,6 +406,10 @@ class RosAdapter:
                     session.metrics.error()
                     session.metrics.count(f"invalid_input/{topic_key}")
                     session.status_manager.update_metrics(session.metrics.metrics)
+            finally:
+                session.metrics.duration(f"ros_callback/{topic_key}", time.monotonic() - started)
+                if dispatch_wait is not None:
+                    session.metrics.duration(f"ros_dispatch_lock_wait/{topic_key}", dispatch_wait)
 
         return callback
 

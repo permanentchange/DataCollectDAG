@@ -96,14 +96,25 @@ data_collect_dag tools ros record \
 
 诊断返回 0 表示观测完成且没有触发已检查的异常，3 表示有需核查结果，包括无数据、选中 topic 的源时间异常、已配置阈值超限或同步缺口。参数解析错误返回 2，配置、依赖、读取和写入失败返回 1；主动中断的诊断尽量输出部分结果并返回 130 或 143。录包在正常收尾且检查通过时返回 0，子进程异常时保留其退出状态。
 
-1. 在与 SA9 采集相同的 DDS 域加载 Humble 和车辆消息工作空间。先用 `ros2 topic info /localization -v` 等命令核对必需输入是否有发布者、消息类型及 QoS；没有发现发布者时优先排查定位服务和 ROS 发现，不靠延长同步超时解决。定位缺失时 `x2` 和 `x2_v2` 不具备完整录制条件。
+1. 在与 SA9 采集相同的 DDS 域加载 Humble 和车辆消息工作空间。先用 `ros2 topic info /localization -v` 等命令核对必需输入是否有发布者、消息类型及 QoS；没有发现发布者时优先排查定位服务和 ROS 发现，不靠延长同步超时解决。定位缺失时 `x2` 和 `x2_v2` 仍可保存完整媒体组，导出时需要定位连续覆盖。
 2. 暂停其他高负载诊断或停止采集程序，使用 timing 对全部 `x2` 输入建立基准；只有确认共用时基后才加入 --compare-clock。再用 sync 检查实际 DAG 的分层匹配。必要时录制同一批输入，用 timing --bag 和 sync --bag 检查相同时间范围。
 3. 按以下表格评估参数，结合完整源时间序列和接收条件，每次尽量只改变一项配置。默认值以 [连续采集参数表](architecture.md#队列写入和观测) 为准。
 4. 在实际采集负载下重复验证，检查 session_summary.json 的 performance、skip_reasons、drop_reasons 及 recordings.jsonl 的片段时长、结束原因和 meets_target。基准诊断良好不等于实际写入吞吐满足要求；额外订阅本身会影响负载。需区分 DDS 前缺帧、接收侧丢失、同步缓存问题、门控暂停及写入反压。
 
+定位漏收对照必须在主采集出现 `RUNNING` 后，于另一终端运行下面的命令，诊断完成后再停止采集：
+
+```bash
+data_collect_dag tools ros timing \
+  --config ~/data_collect_config/cfg.yaml \
+  --topic localization --duration 30 --gap-ms 150 \
+  --json localization_during_capture.json
+```
+
+按 JSON 中 first_source_ns、last_source_ns 截取该 Session 的 `raw_recordings/odom.csv`，比较同一源时间范围的条数和超过 150 ms 的间隔。再对照 `session_summary.json` 的定位 received_messages、poses_written、定位队列峰值和错误计数。回调耗时和分发锁等待的含义见 [队列、写入和观测](architecture.md#队列写入和观测)。接收数等于写入数只能证明已接收定位写入完成，不能证明上游每条消息都被接收。
+
 | 诊断指标 | 配置判断 |
 | --- | --- |
-| Source interval、source_thresholds、largest_source_intervals | 媒体的 max_gap_ms 和定位的 pose_max_gap_ms；不要为了掩盖一个缺失周期而任意放宽阈值 |
+| Source interval、source_thresholds、largest_source_intervals | 核对源时间缺口，媒体同步参考 max_gap_ms，定位交付连续性由 export 的 --max-pose-gap-ms 判定 |
 | Receive interval、receive_thresholds | 接收抖动及 DDS 深度需求；不直接作为源时间断层 |
 | Receive minus source / AGE | 在共同时基下估计各路相对到达先后，结合缓存历史和主帧延迟评估 main_frame_delay_ms、wait_timeout_ms |
 | Signed ms、Absolute ms | 已匹配观测的源时间偏移及范围；检查各级同步窗口，考虑未匹配观测及相邻周期歧义，不把 AGE 当作同步偏移 |

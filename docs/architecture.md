@@ -45,7 +45,9 @@
 
 退出请求入队时同时取消正在创建的 session：SessionManager 在 `session.start()` 完成前公开 `starting_session`，SIGINT、SIGTERM、shutdown 和外部 ROS 关闭可直接设置其启动取消事件。启动容量扫描使用同一取消事件，文件遍历在目录项之间检查取消；取消不会跳过正常启动时的全量容量扫描或磁盘上限检查。启动日志按阶段输出 `session startup stage=<name> state=started/completed/failed/cancelled` 和耗时，阶段包括 `storage_reconcile`、`storage_limit_check`、`disk_free_check`、`session_directory_create`、`nodes_setup`、`session_bind`、`sample_workers_start` 和 `monitor_threads_start`。如果在创建会话目录前取消，状态记为 `STOPPED`，不创建空会话目录；目录创建后取消则释放已创建资源并写入 `STOPPED` 摘要。取消本身不设置 `last_error`；清理或摘要写入失败仍报告 `FAILED`。取消是协作式的，可在目录项之间中断扫描，但不能强制打断单次阻塞的文件系统系统调用、节点初始化或已提交的磁盘写入。
 
-ROS2 节点使用独立 Context 和 Executor。应用处理信号，Context 关闭或 Executor 失败进入应用控制队列（`end_reason: ros_shutdown`）。会话收尾后退出 Executor，再销毁节点和 Context。同名 ROS2 节点可在图中并存，采集进程互斥由本机锁保证。
+ROS2 adapter 使用进程独立的 Context。主节点承载媒体、其他输入和控制接口；配置中存在 `localization` 或 `odometry` 角色时，在同一 namespace、DDS 域和 Context 内创建 `<主节点名>_pose` 辅助节点，仅承载这两种角色的订阅。主节点和定位节点分别由单线程 Executor 和独立线程调度，定位接收无需等待媒体回调轮转，不需要额外配置。辅助节点不提供控制接口，进程互斥仍按主节点完整名加锁。订阅恢复在所属 Executor 上执行，一批恢复只报告一次完成结果。
+
+应用处理信号，Context 关闭或任一 Executor 失败进入应用控制队列（`end_reason: ros_shutdown`）。会话收尾后通知两个 Executor 退出，线程共用最多 5 秒的 join 预算，各 Executor shutdown 最多等待 1 秒，再销毁已退出的节点和 Context。单个退出步骤失败仍尝试清理另一路，超时通过错误报告。应用启动阶段创建 ROS 资源失败也执行相同清理，此时尚未创建采集 Session 或媒体文件。同名 ROS2 节点可在图中并存，采集进程互斥由本机锁保证。
 
 命令使用标准库 `queue.Queue` 传递，控制线程串行执行。会话目录创建后的 setup 失败与正常停止共用资源释放及摘要构造方法：请求取消、停止存储监控、解绑 session、限时等待工作线程及持续时间监控线程、逆序节点 teardown，最后等待节点线程池退出。单步清理失败继续执行后续步骤并聚合错误。目录创建前的容量检查失败直接报告 `IDLE` / `FAILED`，不创建该会话目录；目录创建失败也不会写摘要。目录创建后的 setup 失败尝试写入原因为 `setup_failed` 的失败摘要，不写 `saved_samples.json`；正常停止尝试写入样本索引和摘要，清理失败时记录 `FAILED` 及对应原因。文件写入失败通过日志和 `last_error` 报告，不能保证索引或摘要存在。
 
@@ -365,6 +367,8 @@ RAW manifest 保持 `format_version: 2`。`recordings.jsonl` 仍记录原始媒�
 | `sync_miss/<topic_key>/<reason>` | 已记录的按序处理同步缺失细分，如 outside_window、history_evicted、stream_behind |
 
 常规缓存淘汰是缓存窗口的回收计数，不等于源端丢帧。admission_paused 表示排空或输入恢复时丢弃接收帧，计入 drop_reasons；它不等于 samples_skipped。支持该事件的 RMW 另提供 `dds_message_lost/<topic_key>`；DDS 前发生的缺帧和发布端停发需结合发布端计数或录包判断。
+
+ROS2 的 `performance.timings` 还按 topic 汇总 `ros_callback/<topic_key>` 和 `ros_dispatch_lock_wait/<topic_key>`，均为秒，包含 count、total_sec 和 max_sec。前者从活动会话的输入回调开始转换到分发完成，包含后者及 Session 接纳等待；后者仅计会话和订阅代次检查所用分发锁的等待。ROS 类型支持在回调之前的反序列化、DDS 排队及未进入回调的消息不包含在内。定位独立写入的接收数、`poses_written`、`pose_queue_full`、`pose_write_errors` 与 CSV 源时间共同用于核对缺失发生位置；定位队列深度和媒体保存队列深度分别统计。
 
 #### SA9 部署和验证
 

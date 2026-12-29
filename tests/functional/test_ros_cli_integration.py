@@ -394,7 +394,7 @@ def test_reliable_large_input_and_subscription_recovery(ros_env):
                         TopicQoS(1, "reliable", "volatile"))
     adapter = RosAdapter({"camera": topic}, "dcd_test_large_input", ControlConfig())
     session = SimpleNamespace(recovery_ready=lambda: True, inputs_recovered=Mock(),
-                              wants_frame=lambda _: True, accept_frame=Mock())
+                              wants_frame=lambda _: True, accept_frame=Mock(), metrics=Mock())
     adapter.bind_session(session)
     try:
         adapter.start()
