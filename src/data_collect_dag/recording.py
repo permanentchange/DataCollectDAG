@@ -263,9 +263,8 @@ class RecordingRuntime:
                 "start_timestamp_ns": str(record.first_ns) if record.saved else None,
                 "duration_sec": duration, "saved": record.saved, "pose_file": "../odom.csv" if self.pose_source else None,
                 "meets_target": not record.error and not self._abort.is_set() and duration >= self.config.target_sec,
-                "error": record.error, "map_from_odom": (
-                    self.localization.file.origin.tolist() if self.localization is not None
-                    and self.localization.file.origin is not None else None),
+                "error": record.error,
+                "map_from_odom": self.localization.map_from_odom if self.localization is not None else None,
             }
             record.directory.mkdir(exist_ok=True)
             write_json(record.directory / "recording_meta.json", meta, self.tracker)

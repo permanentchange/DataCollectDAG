@@ -9,7 +9,7 @@ from queue import Empty, Full
 import signal
 import threading
 import time
-from typing import Any, Iterator
+from typing import Any, Iterator, List, Optional
 
 from data_collect_dag.io_utils import write_json
 from data_collect_dag.metrics import MetricsRecorder
@@ -67,8 +67,7 @@ def _pose_worker(control: Any, reports: Any, spec: Any, root: Path, capacity: in
         return {"sequence": sequence, "metrics": metrics.report(),
                 "error": error or (writer.error if writer is not None else None),
                 "poses": writer.rows if writer is not None else 0,
-                "map_from_odom": (writer.file.origin.tolist()
-                                  if writer is not None and writer.file.origin is not None else None)}
+                "map_from_odom": writer.map_from_odom if writer is not None else None}
 
     def receive(message: Any) -> None:
         nonlocal last_stamp
@@ -197,6 +196,10 @@ class PoseProcessWriter:
         # Live ROS poses are written by the child. Extra DAG consumers can still
         # receive their own copy in the parent without duplicating this file.
         return
+
+    @property
+    def map_from_odom(self) -> Optional[List[List[float]]]:
+        return self._last_snapshot.get("map_from_odom")
 
     def _failure(self, message: str) -> None:
         message = message or "pose process control channel closed without a final report"

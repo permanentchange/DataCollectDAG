@@ -9,7 +9,7 @@ import math
 from pathlib import Path
 import shutil
 import time
-from typing import Any, Dict, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 import uuid
 
 import numpy as np
@@ -214,6 +214,11 @@ class LocalizationWriter:
         self.thread = threading.Thread(target=self._run, name="localization-writer", daemon=True)
         self.thread.start()
 
+    @property
+    def map_from_odom(self) -> Optional[List[List[float]]]:
+        origin = self.file.origin
+        return origin.tolist() if origin is not None else None
+
     def append(self, frame: LocalizationFrame) -> None:
         from queue import Full
         if self.stopping.is_set():
@@ -251,7 +256,7 @@ class LocalizationWriter:
                 self.file.handle.close()
                 write_json(self.root / "pose_meta.json", {
                     "poses": self.rows, "error": self.error,
-                    "map_from_odom": self.file.origin.tolist() if self.file.origin is not None else None,
+                    "map_from_odom": self.map_from_odom,
                 }, self.tracker)
                 if self.tracker:
                     self.tracker.refresh(self.root / "odom.csv")

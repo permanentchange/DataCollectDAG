@@ -336,7 +336,7 @@ raw_recordings/
         └── lidars/<sensor_name>.npz
 ```
 
-组内 `frame.json` 保存源与接收时间、ROS frame ID、实际参考 key 和偏移、相对媒体路径、图像尺寸。相机保留输入几何并编码为质量 95 的 JPEG，雷达 NPZ 保留 PointCloud2 原字节、字段和布局。共享定位 CSV 用 `timestamp_ns,x,y,z,qw,qx,qy,qz,pose_segment,receive_timestamp_ns`，`pose_meta.json` 中的 `map_from_odom` 保存共享定位局部系到地图的变换。媒体和组元数据写好后重命名临时目录并追加 `index.jsonl`，此时才增加 `samples_saved`。停止时停止接收，排空后写 `closed: true`。失败或超时会报告 FAILED，可能留下未关闭目录和临时文件。索引使用文件系统缓存，无断电持久性承诺。
+组内 `frame.json` 保存源与接收时间、ROS frame ID、实际参考 key 和偏移、相对媒体路径、图像尺寸。相机保留输入几何并编码为质量 95 的 JPEG，雷达 NPZ 保留 PointCloud2 原字节、字段和布局。共享定位 CSV 用 `timestamp_ns,x,y,z,qw,qx,qy,qz,pose_segment,receive_timestamp_ns`，`pose_meta.json` 中的 `map_from_odom` 保存共享定位局部系到地图的变换。Recording 元数据中的同名字段仅保存收尾时已知的原点；进程统计尚未回传或没有有效定位时可为 null，不等待原点即可正常关闭媒体 Recording，最终共享原点以 `pose_meta.json` 为准。媒体和组元数据写好后重命名临时目录并追加 `index.jsonl`，此时才增加 `samples_saved`。停止时停止接收，排空后写 `closed: true`。失败或超时会报告 FAILED，可能留下未关闭目录和临时文件。索引使用文件系统缓存，无断电持久性承诺。
 
 RAW manifest 保持 `format_version: 2`。`recordings.jsonl` 仍记录原始媒体保存状态与跨度，`samples_saved` 只表示成功提交的媒体组，不表示定位已通过导出验收。共享定位按 Session 统计一次；旧的每 Recording `odom.csv` 仍可读取。无媒体时也可保存定位；正常停止关闭定位文件和元数据。导出只接收关闭且无媒体写入错误的 Recording，保留原始帧索引但允许缺号。合格 scene 按实际有效帧数、源时间跨度和定位连续性判定，详见 [工具指南](../tools/README.md#custom-nuscenes-导出)。
 

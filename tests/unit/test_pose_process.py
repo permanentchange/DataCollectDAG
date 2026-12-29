@@ -18,6 +18,7 @@ from data_collect_dag.metrics import MetricsRecorder
 from data_collect_dag.models import TopicConfig
 from data_collect_dag.pose_process import PoseProcessWriter
 from data_collect_dag.recording import RecordingRuntime
+from data_collect_dag.recording_files import LocalizationWriter
 from data_collect_dag.status import StatusManager
 from tests.helpers import wait_until
 
@@ -103,14 +104,32 @@ def test_spawned_pose_writer_runs_independently_and_merges_final_statistics(tmp_
     assert len(rows) == meta["poses"] == metrics["received_messages"]["pose"]
     assert metrics["performance"]["counts"]["poses_written"] == len(rows)
     assert meta["error"] is None and meta["map_from_odom"] is not None
+    assert writer.map_from_odom == meta["map_from_odom"]
     assert set(row["pose_segment"] for row in rows) == {"0"}
 
 
 def test_pose_worker_ready_does_not_require_input(tmp_path):
     writer = _new_writer(tmp_path, _empty_transport)
+    assert writer.map_from_odom is None
     writer.close(time.monotonic() + 2)
+    assert writer.map_from_odom is None
     assert _rows(tmp_path) == []
     assert json.loads((tmp_path / "pose_meta.json").read_text())["poses"] == 0
+
+
+def test_thread_pose_writer_exposes_known_and_unknown_origin(tmp_path):
+    session = _session()
+    writer = LocalizationWriter(tmp_path, 32, None, session.metrics, session.logger)
+    try:
+        assert writer.map_from_odom is None
+        writer.append(SimpleNamespace(position_xyz=[1., 2., 3.], quaternion_xyzw=[0., 0., 0., 1.],
+                                      meta=SimpleNamespace(source_timestamp_ns=10**9, receive_timestamp_ns=10**9)))
+        wait_until(lambda: writer.rows == 1)
+        assert writer.map_from_odom == [[1., 0., 0., 1.], [0., 1., 0., 2.],
+                                        [0., 0., 1., 3.], [0., 0., 0., 1.]]
+    finally:
+        writer.close(time.monotonic() + 2)
+    assert writer.map_from_odom == json.loads((tmp_path / "pose_meta.json").read_text())["map_from_odom"]
 
 
 def test_recording_drains_media_before_stopping_pose_process(tmp_path):
