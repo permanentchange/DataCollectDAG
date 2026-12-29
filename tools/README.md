@@ -65,7 +65,7 @@ data_collect_dag tools stats ~/DATA_COLLECT/SESSION_ID --summary-only
 使用 [统一模板](../demo/cfg.yaml) 的 `x2`、`x2_v2` 或 `x2_v2_lidar_only` pipeline 完成并停止会话后，`raw` 模式使用会话保存的 manifest 和标定导出，支持整个 Session 或单个 Recording：
 
 ```bash
-# 导出整个 Session 下所有已关闭且无错误的 Recording（包含短片段）
+# 从整个 Session 中已关闭且无错误的 Recording 筛选完整连续 scene
 data_collect_dag tools export ~/DATA_COLLECT/SESSION_ID -o ~/DATA_COLLECT/SESSION_ID_nuscenes
 
 # 只导出某一个 Recording
@@ -92,6 +92,26 @@ data_collect_dag tools export \
 | `--lidar-name NAME` | 融合雷达目录及 channel 名；省略时 `raw` 使用 `LIDAR_FUSED`，`nus` 保留现有名称 |
 | `--lidar-calibration PATH` | 仅 `raw`：使用指定 JSON 的全部录制雷达外参，默认读取采集快照 |
 | `--lidar-calibration-map KEY=CALIBRATION_TOPIC` | 仅 `raw`，可重复：按逻辑雷达名映射到本次选用的标定 topic |
+| `--min-scene-sec SEC` | `raw` 最小交付 scene 源时间跨度，默认 10；可设为 0 |
+| `--max-frame-gap-sec SEC` | 相邻有效主帧源时间差超过此值时切段，默认 2，须大于 0 |
+| `--max-pose-gap-ms MS` | 定位源时间连续性上限，默认 150，须大于 0 |
+| `--pose-padding-ms MS` | 媒体源时间范围两侧需要的定位覆盖，默认 80，可设为 0 |
+
+两个 CLI 导出入口默认向 stderr 输出阶段日志，每 2 秒输出一次当前状态，stdout 仍只有最终 JSON 摘要。日志示例：
+
+```text
+export event=progress stage=preflight elapsed_sec=42.0 stage_elapsed_sec=40.0 recording=RECORDING_ID recording_number=1/1 groups=53/1061 valid=50 excluded=3 frame_index=53 sensor=top_lidar operation=motion_compensation operation_elapsed_sec=1.2
+```
+
+`stage` 依次包括 prepare（来源及标定检查）、index（读取媒体索引）、preflight（完整预检）、select（连续 scene 筛选）、write（正式输出）和 publish（发布目录及报告）。多 Recording 分别显示进度，正式输出前会再次出现 index；dry-run 到 select 结束。`groups` 是当前 Recording 当前阶段已遍历组数／总数，索引尚未读完时总数显示 `?`；`valid`、`excluded` 为该阶段保留和排除的数量。preflight 的 valid 尚未应用最短 scene 时长筛选，最终交付数量以摘要 saved 为准。`frame_index` 为 RAW 原始帧索引；`sensor`、`operation` 和 operation_elapsed_sec 表示当前传感器、操作及其持续时间，单组处理较慢时仍输出心跳。
+
+event=recording_completed 给出每个 Recording 在该阶段的最终计数，event=completed／failed／interrupted 分别表示正常完成、失败和主动中断。日志不估计剩余时间。`--mode nus` 显示重命名阶段及耗时，不提供逐组进度。Python 的 export_dataset／run_export 默认静默，可选 progress 回调接收状态增量字典（阶段、Recording、组数、传感器及操作），不包含点云或图像数组。
+
+RAW 预检会读取点云并执行运动补偿，预检结束前不创建交付目录；正式输出会再次计算合格组。dry-run 同样可能耗时较长。需要分别保存摘要和进度时：
+
+```bash
+data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR > export_summary.json 2> export_progress.log
+```
 
 以下采集快照、融合和筛选说明均适用于 `raw` 模式。
 
@@ -106,7 +126,7 @@ data_collect_dag tools export RAW_SESSION -o DELIVERY_DIR \
 
 未指定的相机保留原名；最终相机和融合雷达名称须唯一，且为非空单层目录名。录制快照保存媒体名称、topic、各组实际同步关系及标定，后续配置编辑不修改已录制组。导出按组读取已选媒体，不跨组重新匹配。
 
-含相机或声明了 `pose_source` 时，五路点云通过位置插值、四元数 SLERP 补偿至参考源时刻的 `base_link`。逐点时间来自 `timestamp` 字段，识别秒／纳秒量级；缺失雷达媒体、点时间、位姿覆盖或跨位姿段会使融合观测无效，报告保留原因；不会输出少于五路的融合点云。非有限 XYZ 和无效点时间只从派生融合点云移除，原始 NPZ 不变；任一路无有效点也使融合观测无效。相机逐路独立检查，某一路观测失败不会丢弃其他有效观测。在线媒体齐全不保证位姿足以导出。
+含相机或声明了 `pose_source` 时，五路点云通过位置插值、四元数 SLERP 补偿至参考源时刻的 `base_link`。逐点时间来自 `timestamp` 字段，识别秒／纳秒量级；缺失雷达媒体、点时间、位姿覆盖或跨位姿段会使融合观测无效，报告保留原因；不会输出少于五路的融合点云。非有限 XYZ 和无效点时间只从派生融合点云移除，原始 NPZ 不变；任一路无有效点也使融合观测无效。相机逐路独立检查，任一相机或融合观测无效时整组排除。在线媒体齐全不保证位姿足以导出。
 
 零相机且未配置定位源时，导出器自动按五路雷达的 sensor-to-base 外参静态融合到 `base_link`，每组生成一个二进制 XYZ PCD；不要求 `odom.csv` 或逐点时间，不执行运动补偿。非有限 XYZ 从派生点云移除，任一路无有效点、文件缺失或损坏会排除该组。已经声明定位源的数据仍要求有效轨迹，不能因轨迹缺失自动回退到静态融合。
 
@@ -150,13 +170,13 @@ Session 模式检查全部 Recording，单段模式仅检查指定目录；输�
 | `meets_target_only` | 是否启用了目标时长筛选 |
 | `excluded_recordings` | 被排除的片段及原因：`recording_error` 或 `recording_below_target`（仅启用目标筛选时）、`no_valid_samples`（无可用 sample） |
 | `candidates` | 通过片段筛选后待处理的候选组数 |
-| `saved` | 实际保留的 sample 数（包括部分观测有效的 sample） |
-| `partial_samples` | 已保留但至少一路观测无效的 sample 数 |
+| `saved` | 实际交付的完整有效 sample 数 |
+| `partial_samples` | 兼容字段；当前完整有效 scene 导出为 0 |
 | `skipped` | 整帧排除记录；终端显示数量，旁路报告保留明细 |
-| `invalid_observations` | 保留 sample 内的无效观测明细（帧索引、通道、原因）；终端显示数量 |
+| `invalid_observations` | 兼容字段；当前无效观测导致整组排除，原因写入 skipped |
 | `scenes` | 实际 scene 的索引范围、sample 数、全部观测有效的 sample 数、首末参考时间差（秒）及最大相邻参考时间间隔（毫秒）；终端显示数量 |
 
-dry-run 执行相同的片段筛选和点云处理检查，不创建交付目录及旁路报告；无达标片段时同样报错。采集片段达标不表示离线导出后仍满足同样的连续时长，转换不跨片段拼接，按整帧排除处重新切分 scene，但不自动按离线目标时长二次筛选。交付前检查 `partial_samples`、无效观测、scene 连续性及实际媒体。
+dry-run 执行相同的片段筛选和点云处理检查，不创建交付目录及旁路报告；没有满足 min_scene_sec 的 scene 时同样报错。采集片段达标不表示离线导出后仍满足同样的连续时长，转换不跨 Recording 拼接。整组排除后按相邻有效主帧的 max_frame_gap_sec 和定位连续性判断是否切段，再按 min_scene_sec 筛选完整连续区间。交付前检查 skipped、scene 连续性及实际媒体。
 
 ### 已有交付目录重新命名
 

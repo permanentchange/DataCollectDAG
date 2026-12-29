@@ -10,7 +10,7 @@ import os
 import sys
 from pathlib import Path
 import uuid
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 from zipfile import BadZipFile
 
 import numpy as np
@@ -26,6 +26,29 @@ from data_collect_dag.transforms import quaternion_to_rotation_matrix, quaternio
 
 
 TABLES = ("recording", "scene", "sensor", "calibrated_sensor", "sample", "sample_data", "ego_pose")
+ProgressCallback = Optional[Callable[[Dict[str, Any]], None]]
+
+
+def _progress(callback: ProgressCallback, **event: Any) -> None:
+    if callback is not None:
+        try:
+            callback(event)
+        except Exception as exc:
+            # Observation error handlers must not mistake a callback failure
+            # for corrupt media and silently exclude otherwise valid groups.
+            raise RuntimeError(f"export progress callback failed: {exc}") from exc
+
+
+def _progress_frames(rows, report, callback: ProgressCallback):
+    """Count visited groups even when validation or scene selection skips one."""
+    before = report["saved"]
+    for processed, row in enumerate(rows):
+        _progress(callback, processed=processed, frame_index=row["frame_index"],
+                  operation="validate", sensor=None)
+        yield row
+        valid = report["saved"] - before
+        _progress(callback, processed=processed + 1, valid=valid, excluded=processed + 1 - valid,
+                  operation=None, sensor=None)
 
 
 def _json(path: Path) -> Any:
@@ -231,7 +254,8 @@ def export_dataset(source: Path, output: Path, dry_run: bool = False,
                    lidar_calibration_map: Optional[Dict[str, str]] = None,
                    lidar_calibration: Optional[Path] = None, mode: str = "raw",
                    min_scene_sec: float = 10, max_frame_gap_sec: float = 2,
-                   max_pose_gap_ms: float = 150, pose_padding_ms: float = 80) -> Dict[str, Any]:
+                   max_pose_gap_ms: float = 150, pose_padding_ms: float = 80,
+                   progress: ProgressCallback = None) -> Dict[str, Any]:
     """Export RAW inputs, or rename an existing delivery with explicit mode=nus."""
     if mode not in ("raw", "nus"):
         raise ValueError("export mode must be raw or nus")
@@ -239,7 +263,9 @@ def export_dataset(source: Path, output: Path, dry_run: bool = False,
         if meets_target_only or lidar_calibration_map or lidar_calibration is not None:
             raise ValueError("--meets-target-only, --lidar-calibration and --lidar-calibration-map require --mode raw")
         from data_collect_dag.nuscenes_delivery import rename_delivery
+        _progress(progress, stage="rename", operation="rename_delivery")
         return rename_delivery(source, output, dry_run, camera_map, lidar_name)
+    _progress(progress, stage="prepare", operation="validate_source")
     limits = (min_scene_sec, max_frame_gap_sec, max_pose_gap_ms, pose_padding_ms)
     if (not all(np.isfinite(x) for x in limits) or min_scene_sec < 0 or pose_padding_ms < 0
             or max_frame_gap_sec <= 0 or max_pose_gap_ms <= 0):
@@ -366,14 +392,21 @@ def export_dataset(source: Path, output: Path, dry_run: bool = False,
         "invalid_observations": [], "scenes": [], "excluded_recordings": excluded,
     }
     # Preflight first: no output media or tables for rejected intervals.
-    for directory in eligible:
+    for number, directory in enumerate(eligible, 1):
+        _progress(progress, stage="index", phase="preflight", recording=directory.name,
+                  recording_index=number, recordings_total=len(eligible), processed=0, total=None,
+                  valid=0, excluded=0, operation="read_index", sensor=None, frame_index=None)
         _export_recording(directory, manifest, output_names, topics, calibration, tables,
-                          None, report, extrinsics, static_fusion)
+                          None, report, extrinsics, static_fusion, progress=progress)
     tables.close()
     qualified = [row for row in report["scenes"] if row["duration_sec"] >= min_scene_sec]
     report["excluded_scenes"] = [dict(row, reason="below_min_scene_sec") for row in report["scenes"]
                                  if row["duration_sec"] < min_scene_sec]
     report["scenes"] = qualified
+    selected = sum(row["samples"] for row in qualified)
+    _progress(progress, stage="select", phase=None, recording=None, processed=report["candidates"],
+              total=report["candidates"], valid=selected, excluded=report["candidates"]-selected,
+              operation="filter_scenes", sensor=None, frame_index=None)
     if not qualified:
         raise ValueError("no qualifying continuous scenes: " + json.dumps(report, ensure_ascii=False))
     if dry_run:
@@ -383,12 +416,20 @@ def export_dataset(source: Path, output: Path, dry_run: bool = False,
     tables = _Tables(partial)
     emitted = dict(report, saved=0, scenes=[], skipped=[], invalid_observations=[], excluded_recordings=[])
     try:
-        for directory in eligible:
+        for number, directory in enumerate(eligible, 1):
+            _progress(progress, stage="index", phase="write", recording=directory.name,
+                      recording_index=number, recordings_total=len(eligible), processed=0, total=None,
+                      valid=0, excluded=0, operation="read_index", sensor=None, frame_index=None)
             _export_recording(directory, manifest, output_names, topics, calibration, tables,
-                              partial, emitted, extrinsics, static_fusion, qualified)
+                              partial, emitted, extrinsics, static_fusion, qualified, progress=progress)
     finally:
+        if sys.exc_info()[0] is None:
+            _progress(progress, operation="close_tables", sensor=None)
         tables.close()
     report["saved"] = emitted["saved"]
+    _progress(progress, stage="publish", phase=None, recording=None, processed=report["candidates"],
+              total=report["candidates"], valid=report["saved"], excluded=report["candidates"]-report["saved"],
+              operation="publish_delivery", sensor=None, frame_index=None)
     partial.rename(output)
     with report_path.open("x", encoding="utf-8") as handle:
         json.dump(report, handle, ensure_ascii=False, indent=2)
@@ -463,7 +504,8 @@ def _scene_record(recording, start, end, first_stamp, last_stamp, complete, max_
 
 
 def _export_recording(directory, manifest, names, topics, calibration, tables, output, report,
-                      extrinsics, static_fusion, qualified=None):
+                      extrinsics, static_fusion, qualified=None, progress: ProgressCallback = None):
+    before_saved = report["saved"]
     recording = _json(directory / "recording_meta.json")["token"]
     capture = manifest["recording"]
     cameras, lidars = capture["cameras"], capture["lidars"]
@@ -484,8 +526,13 @@ def _export_recording(directory, manifest, names, topics, calibration, tables, o
                     row["filename"] = (path.parent.relative_to(directory) / row["filename"]).as_posix()
             main.append({"token": group["token"], "frame_index": group["frame_index"],
                          "timestamp_ns": group["reference_timestamp_ns"], "matched": matched})
+            _progress(progress, processed=len(main), frame_index=group["frame_index"])
+    _progress(progress, stage="preflight" if output is None else "write", phase=None,
+              total=len(main), processed=0, valid=0, excluded=0, operation="read_poses",
+              sensor=None, frame_index=None)
     if not main:
         report["excluded_recordings"].append({"recording_token": recording, "reason": "no_valid_samples"})
+        _progress(progress, event="recording_completed", processed=len(main), valid=0, excluded=len(main), operation=None)
         return
     try:
         pose_path = directory.parent / capture["pose_file"] if capture.get("pose_file") else directory / "odom.csv"
@@ -496,6 +543,7 @@ def _export_recording(directory, manifest, names, topics, calibration, tables, o
         report["skipped"].extend({"recording_token": recording, "frame_index": row["frame_index"],
                                   "reason": str(exc)} for row in main)
         report["excluded_recordings"].append({"recording_token": recording, "reason": "no_valid_samples"})
+        _progress(progress, event="recording_completed", processed=len(main), valid=0, excluded=len(main), operation=None)
         return
 
     delivered = cameras + [None]
@@ -515,7 +563,7 @@ def _export_recording(directory, manifest, names, topics, calibration, tables, o
             tables.add("scene", row)
             report["scenes"].append(stats)
 
-    for reference in main:
+    for reference in _progress_frames(main, report, progress):
         index = reference["frame_index"]
         report["candidates"] += 1
         try:
@@ -560,7 +608,9 @@ def _export_recording(directory, manifest, names, topics, calibration, tables, o
                     row = matched.get(key)
                     if row is None:
                         raise ValueError("lidar observation missing")
+                    _progress(progress, sensor=key, operation="read_cloud")
                     message = load_raw_cloud(directory / row["filename"])
+                    _progress(progress, sensor=key, operation="static_fusion" if static_fusion else "motion_compensation")
                     if static_fusion:
                         points = _static_cloud(message, extrinsics[key])
                     else:
@@ -576,6 +626,7 @@ def _export_recording(directory, manifest, names, topics, calibration, tables, o
         # Each camera has its own timestamp, pose and validity.
         resolved = {}
         for key in cameras:
+            _progress(progress, sensor=key, operation="validate_image")
             resolved[key] = _camera_observation(
                 directory, recording, key, sensors[key], matched.get(key),
                 calibration["images"][topics[key]], trajectory, calibrations)
@@ -596,6 +647,7 @@ def _export_recording(directory, manifest, names, topics, calibration, tables, o
 
         fusion_path = Path("samples") / names[None] / (sample + ".pcd") if cloud is not None else None
         if output is not None and fusion_path is not None:
+            _progress(progress, sensor=None, operation="write_pcd")
             _binary_pcd(output / fusion_path, cloud)
 
         for key in delivered:
@@ -619,6 +671,7 @@ def _export_recording(directory, manifest, names, topics, calibration, tables, o
                 row = matched[key]
                 relative = Path("samples") / names[key] / (row["token"] + ".jpg")
                 if output is not None:
+                    _progress(progress, sensor=key, operation="link_image")
                     path = output / relative
                     path.parent.mkdir(parents=True, exist_ok=True)
                     if not path.exists():
@@ -655,6 +708,9 @@ def _export_recording(directory, manifest, names, topics, calibration, tables, o
         previous_segment = segment
 
     close_scene()
+    valid = report["saved"] - before_saved
+    _progress(progress, event="recording_completed", processed=len(main), valid=valid,
+              excluded=len(main)-valid, operation=None, sensor=None)
     if not recording_written:
         report["excluded_recordings"].append({"recording_token": recording, "reason": "no_valid_samples"})
 
@@ -678,7 +734,8 @@ def run_export(source: Path, output: Path, dry_run: bool = False,
                meets_target_only: bool = False, lidar_calibration_map_items=(),
                lidar_calibration: Optional[Path] = None, mode: str = "raw",
                    min_scene_sec: float = 10, max_frame_gap_sec: float = 2,
-                   max_pose_gap_ms: float = 150, pose_padding_ms: float = 80) -> Dict[str, Any]:
+                   max_pose_gap_ms: float = 150, pose_padding_ms: float = 80,
+                   progress: ProgressCallback = None) -> Dict[str, Any]:
     """Shared export entry used by the installed CLI and compatibility script."""
     return export_dataset(
         source, output, dry_run,
@@ -688,7 +745,7 @@ def run_export(source: Path, output: Path, dry_run: bool = False,
         lidar_calibration_map=parse_camera_map(lidar_calibration_map_items, "--lidar-calibration-map"),
         lidar_calibration=lidar_calibration,
         mode=mode, min_scene_sec=min_scene_sec, max_frame_gap_sec=max_frame_gap_sec,
-        max_pose_gap_ms=max_pose_gap_ms, pose_padding_ms=pose_padding_ms,
+        max_pose_gap_ms=max_pose_gap_ms, pose_padding_ms=pose_padding_ms, progress=progress,
     )
 
 
@@ -722,12 +779,16 @@ def main() -> int:
     except ValueError as exc:
         parser.error(str(exc))
     try:
-        report = export_dataset(args.source, args.output, args.dry_run,
-                                camera_map=camera_map, lidar_name=args.lidar_name,
-                                meets_target_only=args.meets_target_only, lidar_calibration_map=lidar_map,
-                                lidar_calibration=args.lidar_calibration, mode=args.mode,
-                                min_scene_sec=args.min_scene_sec, max_frame_gap_sec=args.max_frame_gap_sec,
-                                max_pose_gap_ms=args.max_pose_gap_ms, pose_padding_ms=args.pose_padding_ms)
+        from data_collect_dag.export_progress import ExportProgressLogger
+
+        with ExportProgressLogger(args.source, args.output) as progress:
+            report = export_dataset(args.source, args.output, args.dry_run,
+                                    camera_map=camera_map, lidar_name=args.lidar_name,
+                                    meets_target_only=args.meets_target_only, lidar_calibration_map=lidar_map,
+                                    lidar_calibration=args.lidar_calibration, mode=args.mode,
+                                    min_scene_sec=args.min_scene_sec, max_frame_gap_sec=args.max_frame_gap_sec,
+                                    max_pose_gap_ms=args.max_pose_gap_ms, pose_padding_ms=args.pose_padding_ms,
+                                    progress=progress.update)
     except (ValueError, OSError, ImportError, RuntimeError) as exc:
         print("error: " + str(exc), file=sys.stderr)
         return 1

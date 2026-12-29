@@ -41,12 +41,15 @@ def _split_duration(value: str) -> int:
 def export_nuscenes(args: argparse.Namespace) -> int:
     """Export RAW data or rename a delivery without a source checkout."""
     from data_collect_dag.nuscenes_export import format_export_summary, run_export
+    from data_collect_dag.export_progress import ExportProgressLogger
 
-    report = run_export(args.source, args.output, args.dry_run,
-                        args.camera_map, args.lidar_name, args.meets_target_only,
-                        args.lidar_calibration_map, args.lidar_calibration, mode=args.mode,
-                        min_scene_sec=args.min_scene_sec, max_frame_gap_sec=args.max_frame_gap_sec,
-                        max_pose_gap_ms=args.max_pose_gap_ms, pose_padding_ms=args.pose_padding_ms)
+    with ExportProgressLogger(args.source, args.output) as progress:
+        report = run_export(args.source, args.output, args.dry_run,
+                            args.camera_map, args.lidar_name, args.meets_target_only,
+                            args.lidar_calibration_map, args.lidar_calibration, mode=args.mode,
+                            min_scene_sec=args.min_scene_sec, max_frame_gap_sec=args.max_frame_gap_sec,
+                            max_pose_gap_ms=args.max_pose_gap_ms, pose_padding_ms=args.pose_padding_ms,
+                            progress=progress.update)
     print(format_export_summary(report))
     return 0
 

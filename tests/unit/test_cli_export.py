@@ -52,8 +52,12 @@ def test_export_dispatches_to_shared_exporter(monkeypatch, capsys):
     assert args[5] is False
     assert args[6] == ["top_lidar=/rslidar_points"]
     assert args[7].as_posix() == "/data/cali.json"
-    assert kwargs == {"mode": "raw"}
-    assert capsys.readouterr().out.strip() == '{"candidates": 3, "saved": 2, "skipped": 1}'
+    assert callable(kwargs.pop("progress"))
+    assert kwargs == {"mode": "raw", "min_scene_sec": 10, "max_frame_gap_sec": 2,
+                      "max_pose_gap_ms": 150, "pose_padding_ms": 80}
+    captured = capsys.readouterr()
+    assert captured.out.strip() == '{"candidates": 3, "saved": 2, "skipped": 1}'
+    assert "export event=started" in captured.err and "export event=completed" in captured.err
 
 
 def test_export_help_does_not_import_optional_ros_or_visualization_dependencies(monkeypatch, capsys):
